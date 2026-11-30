@@ -171,8 +171,7 @@ export function formatDailySummaryText(report: DailySummaryReport): string {
     lines.push('🏠 โอน / คาดการณ์โอนวันนี้:');
     for (const item of s.transfersToday.slice(0, 6)) {
       const projPrefix = showSalesProjectPrefix ? `[${item.projectName}] ` : '';
-      const custPart = item.customerName ? ` (${item.customerName})` : '';
-      lines.push(`  - ${projPrefix}แปลง ${item.plotLabel}${custPart}: ${formatTransferReadiness(item)}`);
+      lines.push(`  - ${projPrefix}แปลง ${item.plotLabel}: ${formatTransferReadiness(item)}`);
     }
   }
 

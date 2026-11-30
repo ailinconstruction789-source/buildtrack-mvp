@@ -1,9 +1,35 @@
 import { NextResponse } from 'next/server';
 import {
-  collectDailySummaryReport,
+  computeDailySummaryReport,
   createLineSummarySupabaseClient,
+  fetchDailySummaryRawData,
 } from '@/lib/line/dailySummaryData';
 import { formatDailySummaryText } from '@/lib/line/dailySummaryFormatter';
+import {
+  buildDelayedPlotsReport,
+  buildExpectedTransfersReport,
+  buildFollowUpReport,
+  buildHandoverDefectsReport,
+  buildMonthlyBookingsReport,
+  buildMonthlyTransfersReport,
+  buildPlotDetailReport,
+  buildQcCommandReport,
+  buildStockReport,
+  parseLineCommand,
+  type ParsedLineCommand,
+} from '@/lib/line/lineCommands';
+import {
+  formatBookingsCommand,
+  formatDelayedPlotsCommand,
+  formatExpectedTransfersCommand,
+  formatFollowUpCommand,
+  formatHandoverDefectsCommand,
+  formatHelpCommand,
+  formatPlotDetailCommand,
+  formatQcCommand,
+  formatStockCommand,
+  formatTransfersCommand,
+} from '@/lib/line/lineCommandFormatters';
 import {
   replyLineTextMessage,
   verifyLineSignature,
@@ -28,8 +54,48 @@ interface LineWebhookEvent {
   };
 }
 
-const GROUP_ID_COMMANDS = new Set(['/groupid', 'groupid', 'ดู group id', 'ขอ group id']);
-const SUMMARY_COMMANDS = new Set(['/summary', 'สรุปวันนี้', 'สรุปรายวัน', 'สรุปงานวันนี้']);
+async function executeOperationalCommand(cmd: Exclude<ParsedLineCommand, { kind: 'help' } | { kind: 'group_id' }>): Promise<string> {
+  if (cmd.kind === 'plot_detail' && !cmd.query.trim()) {
+    return formatPlotDetailCommand({
+      reportDate: '',
+      query: '',
+      matches: [],
+      totalMatched: 0,
+    });
+  }
+
+  const supabase = createLineSummarySupabaseClient();
+  const raw = await fetchDailySummaryRawData(supabase);
+
+  switch (cmd.kind) {
+    case 'summary': {
+      const appUrl =
+        process.env.NEXT_PUBLIC_APP_URL ??
+        (process.env.VERCEL_PROJECT_PRODUCTION_URL
+          ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+          : null);
+      return formatDailySummaryText(computeDailySummaryReport(raw, { appUrl }));
+    }
+    case 'qc':
+      return formatQcCommand(buildQcCommandReport(raw));
+    case 'transfers':
+      return formatTransfersCommand(buildMonthlyTransfersReport(raw));
+    case 'bookings':
+      return formatBookingsCommand(buildMonthlyBookingsReport(raw));
+    case 'expected_transfers':
+      return formatExpectedTransfersCommand(buildExpectedTransfersReport(raw));
+    case 'handover_defects':
+      return formatHandoverDefectsCommand(buildHandoverDefectsReport(raw));
+    case 'delayed':
+      return formatDelayedPlotsCommand(buildDelayedPlotsReport(raw));
+    case 'stock':
+      return formatStockCommand(buildStockReport(raw));
+    case 'follow_up':
+      return formatFollowUpCommand(buildFollowUpReport(raw));
+    case 'plot_detail':
+      return formatPlotDetailCommand(buildPlotDetailReport(raw, cmd.query));
+  }
+}
 
 export async function POST(request: Request) {
   const channelSecret = process.env.LINE_CHANNEL_SECRET?.trim() || '';
@@ -70,13 +136,17 @@ export async function POST(request: Request) {
       continue;
     }
 
-    const text = (event.message.text || '').trim();
-    const normalized = text.toLowerCase();
+    const command = parseLineCommand(event.message.text || '');
+    if (!command) {
+      // Strictly ignore any message without a recognized "/" slash command
+      continue;
+    }
+
     const sourceId =
       event.source?.groupId || event.source?.roomId || event.source?.userId || '';
 
-    // 1. Helper command to discover LINE Group ID during setup
-    if (GROUP_ID_COMMANDS.has(normalized)) {
+    // 1. Setup helper command: /groupid
+    if (command.kind === 'group_id') {
       const sourceLabel =
         event.source?.type === 'group'
           ? `LINE Group ID:\n${event.source.groupId}`
@@ -93,38 +163,47 @@ export async function POST(request: Request) {
       continue;
     }
 
-    // 2. On-demand summary command (free via replyToken; restricted to configured LINE_GROUP_ID)
-    if (SUMMARY_COMMANDS.has(normalized)) {
-      if (!configuredGroupId || sourceId !== configuredGroupId) {
-        await replyLineTextMessage({
-          channelAccessToken,
-          replyToken: event.replyToken,
-          text: '🔒 คำสั่งนี้ใช้งานได้เฉพาะในกลุ่มกลางที่ตั้งค่าไว้ใน LINE_GROUP_ID เท่านั้นครับ',
-        });
-        handled++;
+    // 2. Help menu command: /คำสั่ง or /help (restricted to configured group if set)
+    if (command.kind === 'help') {
+      if (configuredGroupId && sourceId !== configuredGroupId) {
         continue;
       }
+      await replyLineTextMessage({
+        channelAccessToken,
+        replyToken: event.replyToken,
+        text: formatHelpCommand(),
+      });
+      handled++;
+      continue;
+    }
 
-      try {
-        const supabase = createLineSummarySupabaseClient();
-        const report = await collectDailySummaryReport(supabase);
-        const summaryText = formatDailySummaryText(report);
+    // 3. Operational data commands (strictly restricted to configured LINE_GROUP_ID)
+    if (!configuredGroupId || sourceId !== configuredGroupId) {
+      await replyLineTextMessage({
+        channelAccessToken,
+        replyToken: event.replyToken,
+        text: '🔒 คำสั่งนี้ใช้งานได้เฉพาะในกลุ่มกลางที่ตั้งค่าไว้ใน LINE_GROUP_ID เท่านั้นครับ',
+      });
+      handled++;
+      continue;
+    }
 
-        await replyLineTextMessage({
-          channelAccessToken,
-          replyToken: event.replyToken,
-          text: summaryText,
-        });
-        handled++;
-      } catch (err: unknown) {
-        const errMsg = err instanceof Error ? err.message : 'ไม่สามารถดึงข้อมูลสรุปได้';
-        await replyLineTextMessage({
-          channelAccessToken,
-          replyToken: event.replyToken,
-          text: `⚠️ เกิดข้อผิดพลาดในการดึงข้อมูลสรุป: ${errMsg}`,
-        });
-        handled++;
-      }
+    try {
+      const replyText = await executeOperationalCommand(command);
+      await replyLineTextMessage({
+        channelAccessToken,
+        replyToken: event.replyToken,
+        text: replyText,
+      });
+      handled++;
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : 'ไม่สามารถดึงข้อมูลได้';
+      await replyLineTextMessage({
+        channelAccessToken,
+        replyToken: event.replyToken,
+        text: `⚠️ เกิดข้อผิดพลาดในการดึงข้อมูล: ${errMsg}`,
+      });
+      handled++;
     }
   }
 

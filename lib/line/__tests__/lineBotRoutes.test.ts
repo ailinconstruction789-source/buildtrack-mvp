@@ -86,7 +86,82 @@ describe('LINE webhook route', () => {
     expect(sent.messages[0].text).toContain('C1234567890abcdef');
   });
 
-  it('blocks สรุปวันนี้ when sent outside the configured LINE_GROUP_ID', async () => {
+  it('strictly ignores messages without a "/" prefix so normal group chat never triggers the bot', async () => {
+    process.env.LINE_CHANNEL_SECRET = 'secret_test';
+    process.env.LINE_CHANNEL_ACCESS_TOKEN = 'token_test';
+    process.env.LINE_GROUP_ID = 'C_ALLOWED_GROUP';
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('{}', { status: 200 }));
+
+    const body = JSON.stringify({
+      events: [
+        {
+          type: 'message',
+          replyToken: 'reply_tok_plain',
+          source: { type: 'group', groupId: 'C_ALLOWED_GROUP' },
+          message: { type: 'text', text: 'สรุปวันนี้' },
+        },
+        {
+          type: 'message',
+          replyToken: 'reply_tok_plain2',
+          source: { type: 'group', groupId: 'C_ALLOWED_GROUP' },
+          message: { type: 'text', text: 'เดี๋ยวไปเก็บงานแปลง 12 นะครับ' },
+        },
+      ],
+    });
+
+    const req = new Request('https://example.com/api/line/webhook', {
+      method: 'POST',
+      headers: { 'x-line-signature': signBody(body, 'secret_test') },
+      body,
+    });
+
+    const res = await webhookPost(req);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, handled: 0 });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('replies with command menu for /คำสั่ง inside the configured group', async () => {
+    process.env.LINE_CHANNEL_SECRET = 'secret_test';
+    process.env.LINE_CHANNEL_ACCESS_TOKEN = 'token_test';
+    process.env.LINE_GROUP_ID = 'C_ALLOWED_GROUP';
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('{}', { status: 200 }));
+
+    const body = JSON.stringify({
+      events: [
+        {
+          type: 'message',
+          replyToken: 'reply_tok_help',
+          source: { type: 'group', groupId: 'C_ALLOWED_GROUP' },
+          message: { type: 'text', text: '/คำสั่ง' },
+        },
+      ],
+    });
+
+    const req = new Request('https://example.com/api/line/webhook', {
+      method: 'POST',
+      headers: { 'x-line-signature': signBody(body, 'secret_test') },
+      body,
+    });
+
+    const res = await webhookPost(req);
+    expect(res.status).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [, init] = fetchSpy.mock.calls[0];
+    const sent = JSON.parse(String(init?.body));
+    expect(sent.messages[0].text).toContain('/qc');
+    expect(sent.messages[0].text).toContain('/เก็บงาน');
+    expect(sent.messages[0].text).toContain('/คาดโอน');
+    expect(sent.messages[0].text).toContain('/แปลง');
+  });
+
+  it('blocks /สรุป when sent outside the configured LINE_GROUP_ID', async () => {
     process.env.LINE_CHANNEL_SECRET = 'secret_test';
     process.env.LINE_CHANNEL_ACCESS_TOKEN = 'token_test';
     process.env.LINE_GROUP_ID = 'C_ALLOWED_GROUP';
@@ -101,7 +176,7 @@ describe('LINE webhook route', () => {
           type: 'message',
           replyToken: 'reply_tok_2',
           source: { type: 'group', groupId: 'C_OTHER_GROUP' },
-          message: { type: 'text', text: 'สรุปวันนี้' },
+          message: { type: 'text', text: '/สรุป' },
         },
       ],
     });

@@ -235,7 +235,8 @@ describe('computeDailySummaryReport & formatDailySummaryText', () => {
     expect(text).toContain('Lead ใหม่ 1 | เข้าชม 2 | จอง 1');
     expect(text).toContain('คงเหลือยังไม่โอน: 1 แปลง (ไอลิน 6: 1)');
     expect(text).toContain('ค้างติดตาม (ยังไม่ติดต่อ >24 ชม.): 1 ราย');
-    expect(text).toContain('แปลง B-04 (คุณวิชัย): โอนสำเร็จ ✅');
+    expect(text).toContain('แปลง B-04: โอนสำเร็จ ✅');
+    expect(text).not.toContain('คุณวิชัย');
     expect(text).toContain('แปลง A-12 (3 ธ.ค.): รอแก้ Defect 2 รายการ, งานก่อสร้าง 80%');
     expect(text).toContain('🔗 ดูรายละเอียดเพิ่มเติม: https://buildtrack.vercel.app');
   });

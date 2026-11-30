@@ -32,7 +32,14 @@ export interface RawPlotRow {
   is_completed?: boolean | null;
   progress?: number | null;
   sale_status?: string | null;
+  has_customer?: boolean | null;
   foreman_name?: string | null;
+  handover_status?: string | null;
+  handover_foreman_name?: string | null;
+  inspection_round1_date?: string | null;
+  inspection_round1_status?: string | null;
+  inspection_round2_date?: string | null;
+  inspection_round2_status?: string | null;
 }
 
 export interface RawTaskTemplateRow {
@@ -75,6 +82,9 @@ export interface RawInspectionQueueRow {
   plot_id: string | number;
   task_template_id: string | number;
   project_name?: string | null;
+  task_name?: string | null;
+  foreman?: string | null;
+  isUrgent?: boolean | null;
   statusFor?: string | null;
   created_at?: string | null;
 }
@@ -103,8 +113,16 @@ export interface RawQcLeaveRow {
 export interface RawDefectRow {
   id?: string;
   plot_id: string | number;
+  description?: string | null;
   status?: string | null;
   created_at?: string | null;
+  planned_start?: string | null;
+  planned_end?: string | null;
+  progress?: number | null;
+  foreman_name?: string | null;
+  defect_stage?: string | null;
+  handover_cycle?: number | null;
+  inspection_round?: number | null;
 }
 
 export interface RawMaterialRequestRow {
@@ -118,12 +136,15 @@ export interface RawLeadRow {
   id: string | number;
   project_name?: string | null;
   customer_name?: string | null;
+  agent_name?: string | null;
+  closing_agent?: string | null;
   status?: string | null;
   crm_status?: string | null;
   lead_date?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
   contacted_date?: string | null;
+  appointment_date?: string | null;
   actual_visit_date?: string | null;
   booking_date?: string | null;
   loan_approved_date?: string | null;
@@ -286,16 +307,16 @@ async function safeSelectProjects(supabase: SupabaseClient): Promise<RawProjectR
   return (fallback.data || []) as RawProjectRow[];
 }
 
-function isPlotCompleted(plot: RawPlotRow): boolean {
+export function isPlotCompleted(plot: RawPlotRow): boolean {
   return Boolean(plot?.is_completed) || plot?.sale_status === 'transferred';
 }
 
-function isDefectOpen(defect: RawDefectRow): boolean {
+export function isDefectOpen(defect: RawDefectRow): boolean {
   const status = String(defect?.status || '').toLowerCase().trim();
   return !['resolved', 'closed', 'completed', 'done', 'cancelled'].includes(status);
 }
 
-function isCancelledStatus(status: unknown, crmStatus?: unknown): boolean {
+export function isCancelledStatus(status: unknown, crmStatus?: unknown): boolean {
   const s = String(status || '').toLowerCase();
   const c = String(crmStatus || '').toLowerCase();
   return (
@@ -307,7 +328,7 @@ function isCancelledStatus(status: unknown, crmStatus?: unknown): boolean {
   );
 }
 
-function isTransferredStatus(status: unknown, crmStatus?: unknown, crmStage?: unknown): boolean {
+export function isTransferredStatus(status: unknown, crmStatus?: unknown, crmStage?: unknown): boolean {
   const s = String(status || '').toLowerCase();
   const c = String(crmStatus || '').toLowerCase();
   const st = String(crmStage || '').toLowerCase();
@@ -321,7 +342,7 @@ function isTransferredStatus(status: unknown, crmStatus?: unknown, crmStage?: un
   );
 }
 
-function computeTaskPlannedProgress(plannedStart: unknown, plannedEnd: unknown, todayStr: string): number {
+export function computeTaskPlannedProgress(plannedStart: unknown, plannedEnd: unknown, todayStr: string): number {
   const startStr = toBangkokDateString(plannedStart as string | null);
   const endStr = toBangkokDateString(plannedEnd as string | null);
   if (!startStr || !endStr) return 0;
@@ -351,7 +372,7 @@ function isQcRejectionAction(action: string): boolean {
   );
 }
 
-function buildInspectionQueueFallback(
+export function buildInspectionQueueFallback(
   assignments: RawAssignmentRow[],
   plotById: Map<string, RawPlotRow>,
 ): RawInspectionQueueRow[] {
@@ -378,6 +399,7 @@ function buildInspectionQueueFallback(
         plot_id: a.plot_id,
         task_template_id: a.task_template_id,
         project_name: plot.project_name,
+        foreman: plot.foreman_name,
         statusFor,
         created_at: a.latest_update_created_at,
       });
@@ -412,7 +434,7 @@ function emptyConstructionMetrics(projectName: string): ProjectConstructionMetri
   };
 }
 
-function normalizeProjectKey(name: unknown): string {
+export function normalizeProjectKey(name: unknown): string {
   return String(name || '').trim().replace(/\s+/g, '').toLowerCase();
 }
 
@@ -1166,12 +1188,12 @@ export function computeDailySummaryReport(
 }
 
 /**
- * Fetches live operational data from Supabase and builds the DailySummaryReport.
+ * Fetches live operational raw tables from Supabase (shared by daily summary & interactive slash commands).
  */
-export async function collectDailySummaryReport(
+export async function fetchDailySummaryRawData(
   supabase: SupabaseClient,
   options: DailySummaryOptions = {},
-): Promise<DailySummaryReport> {
+): Promise<DailySummaryRawData> {
   const window = getBangkokDayWindow(options.reportDate);
 
   const [
@@ -1195,7 +1217,7 @@ export async function collectDailySummaryReport(
     fetchAllRows<RawPlotRow>(
       supabase,
       'plots',
-      'id, plot_name, project_name, house_type_id, is_completed, sale_status, foreman_name',
+      'id, plot_name, project_name, house_type_id, is_completed, sale_status, has_customer, foreman_name, handover_status, handover_foreman_name, inspection_round1_date, inspection_round1_status, inspection_round2_date, inspection_round2_status',
     ),
     fetchAllRows<RawTaskTemplateRow>(
       supabase,
@@ -1224,7 +1246,7 @@ export async function collectDailySummaryReport(
     fetchAllRows<RawInspectionQueueRow>(
       supabase,
       'vw_inspection_queue',
-      'plot_id, task_template_id, project_name, statusFor, created_at',
+      'plot_id, task_template_id, project_name, task_name, foreman, isUrgent, statusFor, created_at',
       { optional: true },
     ),
     fetchAllRows<RawQcInspectionRow>(
@@ -1242,9 +1264,12 @@ export async function collectDailySummaryReport(
         applyFilter: (q) => q.eq('status', 'approved').gte('end_date', window.dateStr),
       },
     ),
-    fetchAllRows<RawDefectRow>(supabase, 'defects', 'id, plot_id, status, created_at', {
-      optional: true,
-    }),
+    fetchAllRows<RawDefectRow>(
+      supabase,
+      'defects',
+      'id, plot_id, description, status, created_at, planned_start, planned_end, progress, foreman_name, defect_stage, handover_cycle, inspection_round',
+      { optional: true },
+    ),
     fetchAllRows<RawMaterialRequestRow>(
       supabase,
       'task_material_requests',
@@ -1257,7 +1282,7 @@ export async function collectDailySummaryReport(
     fetchAllRows<RawLeadRow>(
       supabase,
       'leads',
-      'id, project_name, customer_name, status, crm_status, lead_date, created_at, updated_at, contacted_date, actual_visit_date, booking_date, loan_approved_date, transferred_date, interested_plot_id, interested_plot_name',
+      'id, project_name, customer_name, agent_name, closing_agent, status, crm_status, lead_date, created_at, updated_at, contacted_date, appointment_date, actual_visit_date, booking_date, loan_approved_date, transferred_date, interested_plot_id, interested_plot_name',
       { optional: true },
     ),
     fetchAllRows<RawSaleRow>(
@@ -1301,6 +1326,36 @@ export async function collectDailySummaryReport(
         )
       : [];
 
+  return {
+    projects,
+    plots,
+    taskTemplates,
+    assignments,
+    schedules,
+    todayUpdates,
+    recentUpdatesBeforeToday,
+    inspectionQueue,
+    qcInspections,
+    qcLeaves,
+    defects,
+    materialRequests,
+    leads,
+    sales,
+    leadVisits,
+    customerVoices,
+  };
+}
+
+/**
+ * Fetches live operational data from Supabase and builds the DailySummaryReport.
+ */
+export async function collectDailySummaryReport(
+  supabase: SupabaseClient,
+  options: DailySummaryOptions = {},
+): Promise<DailySummaryReport> {
+  const window = getBangkokDayWindow(options.reportDate);
+  const raw = await fetchDailySummaryRawData(supabase, options);
+
   const resolvedAppUrl =
     options.appUrl ??
     process.env.NEXT_PUBLIC_APP_URL ??
@@ -1308,29 +1363,9 @@ export async function collectDailySummaryReport(
       ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
       : null);
 
-  return computeDailySummaryReport(
-    {
-      projects,
-      plots,
-      taskTemplates,
-      assignments,
-      schedules,
-      todayUpdates,
-      recentUpdatesBeforeToday,
-      inspectionQueue,
-      qcInspections,
-      qcLeaves,
-      defects,
-      materialRequests,
-      leads,
-      sales,
-      leadVisits,
-      customerVoices,
-    },
-    {
-      reportDate: window.dateStr,
-      projectFilter: options.projectFilter,
-      appUrl: resolvedAppUrl,
-    },
-  );
+  return computeDailySummaryReport(raw, {
+    reportDate: window.dateStr,
+    projectFilter: options.projectFilter,
+    appUrl: resolvedAppUrl,
+  });
 }
