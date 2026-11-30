@@ -1,10 +1,50 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
+import {
+  computeDailySummaryReport,
+  createLineSummarySupabaseClient,
+  fetchDailySummaryRawData,
+} from '@/lib/line/dailySummaryData';
 import { dispatchLineDailySummary } from '@/lib/line/dailySummaryDispatcher';
+import { formatDailySummaryText } from '@/lib/line/dailySummaryFormatter';
+import {
+  buildDelayedPlotsReport,
+  buildExpectedTransfersReport,
+  buildFollowUpReport,
+  buildHandoverDefectsReport,
+  buildMonthlyBookingsReport,
+  buildMonthlyTransfersReport,
+  buildPlotDetailReport,
+  buildQcCommandReport,
+  buildStockReport,
+  parseLineCommand,
+  type ParsedLineCommand,
+} from '@/lib/line/lineCommands';
+import {
+  formatBookingsCommand,
+  formatDelayedPlotsCommand,
+  formatExpectedTransfersCommand,
+  formatFollowUpCommand,
+  formatHandoverDefectsCommand,
+  formatHelpCommand,
+  formatPlotDetailCommand,
+  formatQcCommand,
+  formatStockCommand,
+  formatTransfersCommand,
+} from '@/lib/line/lineCommandFormatters';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
+
+const UTF8_JSON_HEADERS = {
+  'Cache-Control': 'no-store',
+  'Content-Type': 'application/json; charset=utf-8',
+};
+
+function jsonUtf8(body: unknown, status = 200) {
+  return NextResponse.json(body, { status, headers: UTF8_JSON_HEADERS });
+}
 
 function timingSafeSecretEqual(provided: string, expected: string): boolean {
   const a = Buffer.from(provided, 'utf8');
@@ -35,12 +75,123 @@ function isAuthorizedCronRequest(request: Request): boolean {
   return false;
 }
 
+function resolvePreviewCommand(rawCmd: string, plotQuery?: string): ParsedLineCommand | null {
+  const clean = rawCmd.trim();
+  if (!clean) return null;
+
+  const direct = parseLineCommand(clean.startsWith('/') ? clean : `/${clean}`);
+  if (direct) {
+    if (direct.kind === 'plot_detail' && !direct.query && plotQuery) {
+      return { kind: 'plot_detail', query: plotQuery.trim() };
+    }
+    return direct;
+  }
+
+  switch (clean.toLowerCase()) {
+    case 'summary':
+      return { kind: 'summary' };
+    case 'qc':
+      return { kind: 'qc' };
+    case 'transfers':
+      return { kind: 'transfers' };
+    case 'bookings':
+      return { kind: 'bookings' };
+    case 'expected_transfers':
+    case 'expected':
+    case 'matrix':
+      return { kind: 'expected_transfers' };
+    case 'handover':
+    case 'handover_defects':
+    case 'defects':
+      return { kind: 'handover_defects' };
+    case 'delayed':
+      return { kind: 'delayed' };
+    case 'stock':
+      return { kind: 'stock' };
+    case 'followup':
+    case 'follow_up':
+      return { kind: 'follow_up' };
+    case 'plot':
+    case 'plot_detail':
+      return { kind: 'plot_detail', query: (plotQuery || '').trim() };
+    case 'help':
+      return { kind: 'help' };
+    default:
+      return null;
+  }
+}
+
+async function runDryRunCommandPreview(
+  cmd: ParsedLineCommand,
+  dateParam: string | undefined,
+  projectFilter: string | null,
+) {
+  if (cmd.kind === 'help') {
+    return { command: cmd.kind, message: formatHelpCommand() };
+  }
+  if (cmd.kind === 'group_id') {
+    return { command: cmd.kind, message: 'Use /groupid directly inside a LINE group.' };
+  }
+
+  const supabase = createLineSummarySupabaseClient();
+  const raw = await fetchDailySummaryRawData(supabase, { reportDate: dateParam });
+
+  switch (cmd.kind) {
+    case 'summary': {
+      const appUrl =
+        process.env.NEXT_PUBLIC_APP_URL ??
+        (process.env.VERCEL_PROJECT_PRODUCTION_URL
+          ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+          : null);
+      const report = computeDailySummaryReport(raw, {
+        reportDate: dateParam,
+        projectFilter,
+        appUrl,
+      });
+      return { command: cmd.kind, message: formatDailySummaryText(report), report };
+    }
+    case 'qc': {
+      const report = buildQcCommandReport(raw, dateParam);
+      return { command: cmd.kind, message: formatQcCommand(report), report };
+    }
+    case 'transfers': {
+      const report = buildMonthlyTransfersReport(raw, dateParam);
+      return { command: cmd.kind, message: formatTransfersCommand(report), report };
+    }
+    case 'bookings': {
+      const report = buildMonthlyBookingsReport(raw, dateParam);
+      return { command: cmd.kind, message: formatBookingsCommand(report), report };
+    }
+    case 'expected_transfers': {
+      const report = buildExpectedTransfersReport(raw, dateParam);
+      return { command: cmd.kind, message: formatExpectedTransfersCommand(report), report };
+    }
+    case 'handover_defects': {
+      const report = buildHandoverDefectsReport(raw, dateParam);
+      return { command: cmd.kind, message: formatHandoverDefectsCommand(report), report };
+    }
+    case 'delayed': {
+      const report = buildDelayedPlotsReport(raw, dateParam);
+      return { command: cmd.kind, message: formatDelayedPlotsCommand(report), report };
+    }
+    case 'stock': {
+      const report = buildStockReport(raw, dateParam);
+      return { command: cmd.kind, message: formatStockCommand(report), report };
+    }
+    case 'follow_up': {
+      const report = buildFollowUpReport(raw, dateParam);
+      return { command: cmd.kind, message: formatFollowUpCommand(report), report };
+    }
+    case 'plot_detail': {
+      const report = buildPlotDetailReport(raw, cmd.query, dateParam);
+      return { command: cmd.kind, message: formatPlotDetailCommand(report), report };
+    }
+  }
+}
+
 async function handleCronRequest(request: Request, triggerSource: 'cron' | 'manual') {
   if (!isAuthorizedCronRequest(request)) {
-    return NextResponse.json(
-      { ok: false, error: 'Unauthorized: invalid or missing CRON_SECRET' },
-      { status: 401, headers: { 'Cache-Control': 'no-store' } },
-    );
+    return jsonUtf8({ ok: false, error: 'Unauthorized: invalid or missing CRON_SECRET' }, 401);
   }
 
   try {
@@ -49,12 +200,27 @@ async function handleCronRequest(request: Request, triggerSource: 'cron' | 'manu
     const force = url.searchParams.get('force') === 'true';
     const dateParam = url.searchParams.get('date') || undefined;
     const projectFilter = url.searchParams.get('project') || null;
+    const cmdParam = url.searchParams.get('cmd') || '';
+    const plotQueryParam = url.searchParams.get('q') || undefined;
 
     if (dateParam && !/^\d{4}-\d{2}-\d{2}$/.test(dateParam)) {
-      return NextResponse.json(
-        { ok: false, error: 'Invalid date parameter. Expected YYYY-MM-DD.' },
-        { status: 400, headers: { 'Cache-Control': 'no-store' } },
-      );
+      return jsonUtf8({ ok: false, error: 'Invalid date parameter. Expected YYYY-MM-DD.' }, 400);
+    }
+
+    // Dry-run preview of any slash command (e.g. ?dryRun=true&cmd=expected_transfers)
+    if (dryRun && cmdParam) {
+      const parsedCmd = resolvePreviewCommand(cmdParam, plotQueryParam);
+      if (!parsedCmd) {
+        return jsonUtf8(
+          {
+            ok: false,
+            error: `Unknown cmd "${cmdParam}". Supported: summary, qc, transfers, bookings, expected_transfers, handover, delayed, stock, followup, plot, help`,
+          },
+          400,
+        );
+      }
+      const preview = await runDryRunCommandPreview(parsedCmd, dateParam, projectFilter);
+      return jsonUtf8({ ok: true, status: 'dry_run', ...preview }, 200);
     }
 
     const result = await dispatchLineDailySummary({
@@ -65,17 +231,10 @@ async function handleCronRequest(request: Request, triggerSource: 'cron' | 'manu
       triggerSource,
     });
 
-    const httpStatus = result.ok ? 200 : 500;
-    return NextResponse.json(result, {
-      status: httpStatus,
-      headers: { 'Cache-Control': 'no-store' },
-    });
+    return jsonUtf8(result, result.ok ? 200 : 500);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Unexpected error';
-    return NextResponse.json(
-      { ok: false, error: message },
-      { status: 500, headers: { 'Cache-Control': 'no-store' } },
-    );
+    return jsonUtf8({ ok: false, error: message }, 500);
   }
 }
 

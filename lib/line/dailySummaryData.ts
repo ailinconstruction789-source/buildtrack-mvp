@@ -34,12 +34,37 @@ export interface RawPlotRow {
   sale_status?: string | null;
   has_customer?: boolean | null;
   foreman_name?: string | null;
+  highlight_note?: string | null;
+  rental_program?: string | null;
+  current_tenant_name?: string | null;
+  lease_start_date?: string | null;
+  paused_for_sale_at?: string | null;
+  registration_date?: string | null;
+  handover_cycle?: number | null;
   handover_status?: string | null;
+  handover_completed_at?: string | null;
   handover_foreman_name?: string | null;
   inspection_round1_date?: string | null;
   inspection_round1_status?: string | null;
   inspection_round2_date?: string | null;
   inspection_round2_status?: string | null;
+}
+
+export interface RawHouseTypeRow {
+  id: string | number;
+  type_name?: string | null;
+  is_infrastructure?: boolean | null;
+}
+
+export interface RawRentalContractRow {
+  id?: string | number;
+  plot_id?: string | number | null;
+  plot_name?: string | null;
+  project_name?: string | null;
+  status?: string | null;
+  lease_start_date?: string | null;
+  lease_end_date?: string | null;
+  created_at?: string | null;
 }
 
 export interface RawTaskTemplateRow {
@@ -140,6 +165,11 @@ export interface RawLeadRow {
   closing_agent?: string | null;
   status?: string | null;
   crm_status?: string | null;
+  notes?: string | null;
+  expected_transfer_date?: string | null;
+  rental_status?: string | null;
+  rental_start_date?: string | null;
+  active_rental_contract_id?: string | null;
   lead_date?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
@@ -157,11 +187,15 @@ export interface RawSaleRow {
   id: string | number;
   lead_id?: string | number | null;
   plot_id?: string | number | null;
+  plot_name?: string | null;
+  project_name?: string | null;
   contract_status?: string | null;
   crm_stage?: string | null;
   bank_status?: string | null;
+  notes?: string | null;
   expected_transfer_date?: string | null;
   transferred_at?: string | null;
+  cancelled_at?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -187,6 +221,8 @@ export interface RawCustomerVoiceRow {
 export interface DailySummaryRawData {
   projects: RawProjectRow[];
   plots: RawPlotRow[];
+  houseTypes?: RawHouseTypeRow[];
+  rentalContracts?: RawRentalContractRow[];
   taskTemplates: RawTaskTemplateRow[];
   assignments: RawAssignmentRow[];
   schedules: RawScheduleRow[];
@@ -1199,6 +1235,8 @@ export async function fetchDailySummaryRawData(
   const [
     projects,
     plots,
+    houseTypes,
+    rentalContracts,
     taskTemplates,
     assignments,
     schedules,
@@ -1217,7 +1255,16 @@ export async function fetchDailySummaryRawData(
     fetchAllRows<RawPlotRow>(
       supabase,
       'plots',
-      'id, plot_name, project_name, house_type_id, is_completed, sale_status, has_customer, foreman_name, handover_status, handover_foreman_name, inspection_round1_date, inspection_round1_status, inspection_round2_date, inspection_round2_status',
+      'id, plot_name, project_name, house_type_id, is_completed, sale_status, has_customer, foreman_name, highlight_note, rental_program, current_tenant_name, lease_start_date, paused_for_sale_at, registration_date, handover_cycle, handover_status, handover_completed_at, handover_foreman_name, inspection_round1_date, inspection_round1_status, inspection_round2_date, inspection_round2_status',
+    ),
+    fetchAllRows<RawHouseTypeRow>(supabase, 'house_types', 'id, type_name, is_infrastructure', {
+      optional: true,
+    }),
+    fetchAllRows<RawRentalContractRow>(
+      supabase,
+      'rental_contracts',
+      'id, plot_id, plot_name, project_name, status, lease_start_date, lease_end_date, created_at',
+      { optional: true },
     ),
     fetchAllRows<RawTaskTemplateRow>(
       supabase,
@@ -1282,13 +1329,13 @@ export async function fetchDailySummaryRawData(
     fetchAllRows<RawLeadRow>(
       supabase,
       'leads',
-      'id, project_name, customer_name, agent_name, closing_agent, status, crm_status, lead_date, created_at, updated_at, contacted_date, appointment_date, actual_visit_date, booking_date, loan_approved_date, transferred_date, interested_plot_id, interested_plot_name',
+      'id, project_name, customer_name, agent_name, closing_agent, status, crm_status, notes, rental_status, rental_start_date, active_rental_contract_id, lead_date, created_at, updated_at, contacted_date, appointment_date, actual_visit_date, booking_date, loan_approved_date, transferred_date, interested_plot_id, interested_plot_name',
       { optional: true },
     ),
     fetchAllRows<RawSaleRow>(
       supabase,
       'sales',
-      'id, lead_id, plot_id, contract_status, bank_status, expected_transfer_date, transferred_at, created_at, updated_at',
+      'id, lead_id, plot_id, contract_status, crm_stage, bank_status, expected_transfer_date, transferred_at, cancelled_at, created_at, updated_at',
       { optional: true },
     ),
     fetchAllRows<RawLeadVisitRow>(
@@ -1329,6 +1376,8 @@ export async function fetchDailySummaryRawData(
   return {
     projects,
     plots,
+    houseTypes,
+    rentalContracts,
     taskTemplates,
     assignments,
     schedules,

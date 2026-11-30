@@ -1,5 +1,6 @@
 import { isExternalProject } from '@/lib/projectUtils';
 import { isRelevantExecutiveProject } from '@/lib/constructionReportsIndex';
+import { extractExpectedTransferDate } from '@/lib/sales/customerDealDetails';
 import {
   diffCalendarDays,
   getBangkokDayWindow,
@@ -142,8 +143,11 @@ export interface ExpectedTransferDetailItem {
   projectName: string;
   plotLabel: string;
   expectedDate: string;
-  daysDiffFromToday: number; // <0 = overdue, 0 = today, >0 = upcoming
-  isOverdue: boolean;
+  actualTransferDate: string | null;
+  daysDiffFromToday: number;
+  isTransferred: boolean;
+  isRental: boolean;
+  isRentalContracted: boolean;
   houseProgressPct: number;
   openDefectsCount: number;
   bankStatus: string | null;
@@ -153,10 +157,10 @@ export interface ExpectedTransferDetailItem {
 export interface ExpectedTransfersReport {
   reportDate: string;
   monthLabel: string;
-  plannedThisMonthTotal: number;
-  alreadyTransferredThisMonth: number;
-  pendingThisMonth: ExpectedTransferDetailItem[];
-  overdueFromPrior: ExpectedTransferDetailItem[];
+  totalInMatrix: number;
+  waiting: ExpectedTransferDetailItem[];
+  transferred: ExpectedTransferDetailItem[];
+  rental: ExpectedTransferDetailItem[];
 }
 
 export interface HandoverPlotDefectPlan {
@@ -165,7 +169,6 @@ export interface HandoverPlotDefectPlan {
   plotLabel: string;
   expectedDate: string;
   daysDiffFromToday: number;
-  isOverdueTransfer: boolean;
   foremanName: string | null;
   handoverStatus: string | null;
   round1Date: string | null;
@@ -646,95 +649,290 @@ export function buildMonthlyBookingsReport(
   };
 }
 
+function extractMatrixExpectedDate(text?: string | null): string | null {
+  if (!text) return null;
+  const parsedCrm = extractExpectedTransferDate(text);
+  if (parsedCrm) return parsedCrm;
+
+  const isoMatch = text.match(
+    /(?:\[วันคาดว่าจะโอน:\s*([0-9]{4}-[0-9]{2}-[0-9]{2})\]|(?:วัน)?คาด(?:ว่าจะ|การณ์)?โอน[:\s]*(\d{4})-(\d{2})-(\d{2}))/,
+  );
+  if (isoMatch) {
+    return isoMatch[1] || `${isoMatch[2]}-${isoMatch[3]}-${isoMatch[4]}`;
+  }
+
+  const months: Record<string, string> = {
+    'ม.ค.': '01', 'ก.พ.': '02', 'มี.ค.': '03', 'เม.ย.': '04', 'พ.ค.': '05', 'มิ.ย.': '06',
+    'ก.ค.': '07', 'ส.ค.': '08', 'ก.ย.': '09', 'ต.ค.': '10', 'พ.ย.': '11', 'ธ.ค.': '12',
+  };
+  const match = text.match(/(?:คาดโอน|โอน|นัดโอน)\s*([0-9]{1,2})\s*([^\s]+)\s*([0-9]{2,4})/);
+  if (match) {
+    const day = String(match[1]).padStart(2, '0');
+    const mName = match[2];
+    let mNum = months[mName];
+    if (!mNum) {
+      const foundKey = Object.keys(months).find((k) => mName.includes(k.replace('.', '')));
+      if (foundKey) mNum = months[foundKey];
+    }
+    let year = Number(match[3]);
+    if (year < 100) year += 2500;
+    if (year > 2500) year -= 543;
+    if (mNum) return `${year}-${mNum}-${day}`;
+  }
+  return null;
+}
+
+/** Internal join helper only (mirrors TransferTrackingMatrixView); customer names are never exposed in outputs. */
+function extractHighlightNoteCustomerName(note?: string | null): string | null {
+  if (!note) return null;
+  const mCust = note.match(/ลูกค้า:\s*([^(]+)/);
+  if (mCust) return mCust[1].trim();
+  const mRent = note.match(/(?:เช่า|จองเช่า):[^(]*\(([^)]+)\)/);
+  if (mRent) return mRent[1].trim();
+  return null;
+}
+
+function isMatrixRentalPlot(plot: RawPlotRow): boolean {
+  return Boolean(
+    plot.current_tenant_name ||
+      plot.rental_program ||
+      (plot.sale_status || '').toLowerCase() === 'rented' ||
+      (plot.highlight_note && /เช่า:|จองเช่า:/i.test(plot.highlight_note)),
+  );
+}
+
+/**
+ * Mirrors TransferTrackingMatrixView (ตารางติดตามบ้านรอโอน) for the current Bangkok month:
+ * - Starts from qualified non-infrastructure plots in open, non-external projects
+ * - Extracts expected transfer dates from sales, leads, lead notes, sale notes, and plot highlight_note
+ * - Separates current month rows into waiting (รอโอน), transferred (โอนแล้ว), and rental (บ้านเช่า)
+ * - Excludes prior-month overdue plots so totals match the Transfer Tracking Matrix default month view 1:1
+ */
 export function buildExpectedTransfersReport(
   raw: DailySummaryRawData,
   reportDate?: string | Date,
 ): ExpectedTransfersReport {
   const window = getBangkokDayWindow(reportDate);
-  const monthEndStr = getMonthEndStr(window.dateStr);
+  const currentMonthPrefix = window.dateStr.slice(0, 7); // YYYY-MM
   const { salesKeys } = getScopedProjects(raw);
-  const { plotById, leadById, matchesSales } = buildSalesPlotAndLeadMaps(raw, salesKeys);
+  const { plotById, leadById } = buildSalesPlotAndLeadMaps(raw, salesKeys);
   const calcProgress = createPlotProgressCalculator(raw, window.dateStr);
+
+  const houseTypeById = new Map<string, { type_name?: string | null; is_infrastructure?: boolean | null }>();
+  for (const ht of raw.houseTypes || []) {
+    houseTypeById.set(String(ht.id), ht);
+  }
 
   const openDefectsByPlot = new Map<string, number>();
   for (const d of raw.defects || []) {
     if (!isDefectOpen(d)) continue;
     const pid = String(d.plot_id);
+    const plot = plotById.get(pid);
+    if (
+      plot &&
+      plot.handover_cycle !== undefined &&
+      plot.handover_cycle !== null &&
+      d.handover_cycle !== undefined &&
+      d.handover_cycle !== null &&
+      d.handover_cycle !== plot.handover_cycle
+    ) {
+      continue;
+    }
     openDefectsByPlot.set(pid, (openDefectsByPlot.get(pid) || 0) + 1);
   }
 
-  const pendingThisMonthMap = new Map<string, ExpectedTransferDetailItem>();
-  const overdueMap = new Map<string, ExpectedTransferDetailItem>();
-  const transferredThisMonthKeys = new Set<string>();
+  const allSales = raw.sales || [];
+  const allLeads = raw.leads || [];
+  const allRentals = raw.rentalContracts || [];
 
-  for (const sale of raw.sales || []) {
-    const plot = sale.plot_id ? plotById.get(String(sale.plot_id)) : null;
-    const lead = sale.lead_id ? leadById.get(String(sale.lead_id)) : null;
-    const projName = String(plot?.project_name || lead?.project_name || '').trim();
-    if (!matchesSales(projName)) continue;
-    if (isCancelledStatus(sale.contract_status, sale.crm_stage)) continue;
+  const waiting: ExpectedTransferDetailItem[] = [];
+  const transferred: ExpectedTransferDetailItem[] = [];
+  const rental: ExpectedTransferDetailItem[] = [];
 
-    const expectedDay = toBangkokDateString(sale.expected_transfer_date);
-    if (!expectedDay) continue;
+  for (const plot of plotById.values()) {
+    const ht = plot.house_type_id ? houseTypeById.get(String(plot.house_type_id)) : undefined;
+    if (ht?.is_infrastructure || ht?.type_name === 'สาธารณูปโภค') continue;
 
-    const transferred = isTransferredStatus(sale.contract_status, lead?.crm_status, sale.crm_stage);
-    const key = sale.plot_id ? `plot:${sale.plot_id}` : `sale:${sale.id}`;
+    const pProjKey = normalizeProjectKey(plot.project_name);
+    const plotLabel = String(plot.plot_name || plot.id);
 
-    if (transferred) {
-      if (expectedDay >= window.monthStartStr && expectedDay <= monthEndStr) {
-        transferredThisMonthKeys.add(key);
+    // Match sale (strict project guard matching TransferTrackingMatrixView)
+    const matchedSales = allSales.filter((s) => {
+      const sPlot = s.plot_id ? plotById.get(String(s.plot_id)) : null;
+      const saleProj = s.project_name || sPlot?.project_name;
+      if (saleProj && normalizeProjectKey(saleProj) !== pProjKey) return false;
+
+      if (String(s.plot_id) === String(plot.id)) return true;
+      if (saleProj && normalizeProjectKey(saleProj) === pProjKey) {
+        if (String(s.plot_id) === String(plot.plot_name)) return true;
+        if (s.plot_name && String(s.plot_name) === String(plot.plot_name)) return true;
+        if (String(s.plot_id) === `${plot.project_name}-${plot.plot_name}`) return true;
       }
-      continue;
-    }
+      return false;
+    });
 
-    const daysDiff = diffCalendarDays(window.dateStr, expectedDay);
-    const isOverdue = expectedDay < window.dateStr;
-    const isInThisMonth = expectedDay >= window.monthStartStr && expectedDay <= monthEndStr;
+    const activeSales = matchedSales.filter(
+      (s) => !isCancelledStatus(s.contract_status, s.crm_stage) && !s.cancelled_at,
+    );
+    const sale = activeSales[0] || matchedSales[0];
+    const saleIsCancelled = Boolean(
+      sale && (isCancelledStatus(sale.contract_status, sale.crm_stage) || sale.cancelled_at),
+    );
+    const effectiveSale = saleIsCancelled ? undefined : sale;
 
-    if (!isOverdue && !isInThisMonth) continue;
+    // Match lead (strict project guard)
+    const custFromPlot = extractHighlightNoteCustomerName(plot.highlight_note);
+    const lead = effectiveSale?.lead_id
+      ? leadById.get(String(effectiveSale.lead_id))
+      : allLeads.find((l) => {
+          if (l.project_name && normalizeProjectKey(l.project_name) !== pProjKey) return false;
+          if (isCancelledStatus(l.status, l.crm_status)) return false;
+          if (l.interested_plot_id && String(l.interested_plot_id) === String(plot.id)) return true;
+          if (l.interested_plot_name && String(l.interested_plot_name) === String(plot.plot_name)) return true;
+          if (l.interested_plot_id && String(l.interested_plot_id) === `${plot.project_name}-${plot.plot_name}`) {
+            return true;
+          }
+          if (custFromPlot && l.customer_name && l.customer_name.trim() === custFromPlot.trim()) {
+            return true;
+          }
+          return false;
+        });
+
+    // Match rental contract
+    const rentalContract = allRentals
+      .filter((rc) => {
+        if (['Cancelled', 'MovedOut'].includes(rc.status || '')) return false;
+        if (rc.project_name && normalizeProjectKey(rc.project_name) !== pProjKey) return false;
+        return (
+          String(rc.plot_id) === String(plot.id) ||
+          (rc.plot_name && String(rc.plot_name) === String(plot.plot_name))
+        );
+      })
+      .sort((a, b) => Date.parse(b.created_at || '') - Date.parse(a.created_at || ''))[0];
+
+    const isRental = isMatrixRentalPlot(plot) || Boolean(rentalContract);
+
+    // Qualification check (mirrors TransferTrackingMatrixView lines 240-246)
+    const isReservedOrTransferred = [
+      'booked',
+      'contracted',
+      'reserved',
+      'transfer_pending',
+      'transferred',
+    ].includes((plot.sale_status || '').toLowerCase());
+    const hasHighlightActivity = Boolean(
+      plot.highlight_note && /(ลูกค้า:|จอง:|โอน|เช่า:)/i.test(plot.highlight_note),
+    );
+    const expectedTransferDate =
+      toBangkokDateString(effectiveSale?.expected_transfer_date) ||
+      toBangkokDateString(lead?.expected_transfer_date) ||
+      extractMatrixExpectedDate(lead?.notes) ||
+      extractMatrixExpectedDate(effectiveSale?.notes) ||
+      extractMatrixExpectedDate(plot.highlight_note) ||
+      null;
+
+    const qualified =
+      isRental ||
+      Boolean(plot.has_customer) ||
+      isReservedOrTransferred ||
+      activeSales.length > 0 ||
+      hasHighlightActivity ||
+      Boolean(expectedTransferDate);
+    if (!qualified) continue;
+
+    const isPlotTransferred =
+      Boolean(plot.is_completed) || (plot.sale_status || '').toLowerCase() === 'transferred';
+    const isSaleTransferred = Boolean(
+      effectiveSale &&
+        (isTransferredStatus(effectiveSale.contract_status, undefined, effectiveSale.crm_stage) ||
+          Boolean(effectiveSale.transferred_at)),
+    );
+    const isLeadTransferred = Boolean(
+      lead && (isTransferredStatus(lead.status, lead.crm_status) || Boolean(lead.transferred_date)),
+    );
+    const isNoteTransferred = Boolean(plot.highlight_note && /โอนแล้ว/i.test(plot.highlight_note));
+    const isTransferred = isRental
+      ? false
+      : isPlotTransferred || isSaleTransferred || isLeadTransferred || isNoteTransferred;
+
+    const isRentalContracted = !isRental
+      ? false
+      : Boolean(
+          (rentalContract &&
+            ['active', 'renewed', 'convertedtobuy'].includes((rentalContract.status || 'active').toLowerCase())) ||
+            (plot.sale_status || '').toLowerCase() === 'rented' ||
+            Boolean(lead?.active_rental_contract_id) ||
+            ['active', 'rented', 'contracted'].includes((lead?.rental_status || '').toLowerCase()) ||
+            Boolean(plot.lease_start_date && plot.current_tenant_name) ||
+            Boolean(
+              plot.highlight_note &&
+                /เช่า:/i.test(plot.highlight_note) &&
+                !/จองเช่า:/i.test(plot.highlight_note),
+            ),
+        );
+
+    const rentalLeaseStartDate = isRental
+      ? toBangkokDateString(rentalContract?.lease_start_date) ||
+        toBangkokDateString(plot.lease_start_date) ||
+        toBangkokDateString(lead?.rental_start_date) ||
+        expectedTransferDate ||
+        null
+      : null;
+
+    const actualTransferDate =
+      toBangkokDateString(effectiveSale?.transferred_at) ||
+      toBangkokDateString(lead?.transferred_date) ||
+      (isPlotTransferred ? toBangkokDateString(plot.paused_for_sale_at) : null) ||
+      (isPlotTransferred ? toBangkokDateString(plot.handover_completed_at) : null) ||
+      (isPlotTransferred ? toBangkokDateString(plot.registration_date) : null) ||
+      (isPlotTransferred ? expectedTransferDate : null);
+
+    // Filter strictly to current Bangkok month (YYYY-MM), matching TransferTrackingMatrixView default view
+    const targetMonthDate = isRental ? rentalLeaseStartDate : expectedTransferDate;
+    if (!targetMonthDate || !targetMonthDate.startsWith(currentMonthPrefix)) continue;
 
     const { actualPct } = calcProgress(plot);
-    const plotId = String(sale.plot_id || sale.id);
     const item: ExpectedTransferDetailItem = {
-      plotId,
-      projectName: projName,
-      plotLabel: String(plot?.plot_name || plot?.id || lead?.interested_plot_name || 'ไม่ระบุแปลง'),
-      expectedDate: expectedDay,
-      daysDiffFromToday: daysDiff,
-      isOverdue,
+      plotId: String(plot.id),
+      projectName: String(plot.project_name || ''),
+      plotLabel,
+      expectedDate: targetMonthDate,
+      actualTransferDate,
+      daysDiffFromToday: diffCalendarDays(window.dateStr, targetMonthDate),
+      isTransferred,
+      isRental,
+      isRentalContracted,
       houseProgressPct: actualPct,
-      openDefectsCount: plot ? openDefectsByPlot.get(String(plot.id)) || 0 : 0,
-      bankStatus: sale.bank_status || null,
+      openDefectsCount: openDefectsByPlot.get(String(plot.id)) || 0,
+      bankStatus: effectiveSale?.bank_status || null,
       agentName: resolveAgentName(lead),
     };
 
-    if (isOverdue) {
-      overdueMap.set(key, item);
+    if (isRental) {
+      rental.push(item);
+    } else if (isTransferred) {
+      transferred.push(item);
     } else {
-      pendingThisMonthMap.set(key, item);
+      waiting.push(item);
     }
   }
 
-  const overdueFromPrior = Array.from(overdueMap.values()).sort(
-    (a, b) => a.expectedDate.localeCompare(b.expectedDate) || a.plotLabel.localeCompare(b.plotLabel, 'th'),
-  );
-  const pendingThisMonth = Array.from(pendingThisMonthMap.values()).sort(
-    (a, b) => a.expectedDate.localeCompare(b.expectedDate) || a.plotLabel.localeCompare(b.plotLabel, 'th'),
-  );
+  const sortItems = (a: ExpectedTransferDetailItem, b: ExpectedTransferDetailItem) =>
+    a.expectedDate.localeCompare(b.expectedDate) ||
+    a.projectName.localeCompare(b.projectName, 'th') ||
+    a.plotLabel.localeCompare(b.plotLabel, 'th');
 
-  // Count how many overdue plots also fell inside this month (e.g. earlier days of the same month)
-  const overdueInsideThisMonth = overdueFromPrior.filter(
-    (i) => i.expectedDate >= window.monthStartStr && i.expectedDate <= monthEndStr,
-  ).length;
+  waiting.sort(sortItems);
+  transferred.sort(sortItems);
+  rental.sort(sortItems);
 
   return {
     reportDate: window.dateStr,
     monthLabel: getThaiMonthLabel(window.dateStr),
-    plannedThisMonthTotal:
-      transferredThisMonthKeys.size + pendingThisMonth.length + overdueInsideThisMonth,
-    alreadyTransferredThisMonth: transferredThisMonthKeys.size,
-    pendingThisMonth,
-    overdueFromPrior,
+    totalInMatrix: waiting.length + transferred.length + rental.length,
+    waiting,
+    transferred,
+    rental,
   };
 }
 
@@ -750,12 +948,23 @@ export function buildHandoverDefectsReport(
   const defectsByPlot = new Map<string, DailySummaryRawData['defects']>();
   for (const d of raw.defects || []) {
     const pid = String(d.plot_id);
+    const plot = plotById.get(pid);
+    if (
+      plot &&
+      plot.handover_cycle !== undefined &&
+      plot.handover_cycle !== null &&
+      d.handover_cycle !== undefined &&
+      d.handover_cycle !== null &&
+      d.handover_cycle !== plot.handover_cycle
+    ) {
+      continue;
+    }
     const list = defectsByPlot.get(pid);
     if (list) list.push(d);
     else defectsByPlot.set(pid, [d]);
   }
 
-  const targetTransfers = [...expected.overdueFromPrior, ...expected.pendingThisMonth];
+  const targetTransfers = expected.waiting;
   const plots: HandoverPlotDefectPlan[] = [];
   let plotsWithOpenDefects = 0;
   let totalOpenDefects = 0;
@@ -785,7 +994,7 @@ export function buildHandoverDefectsReport(
     }
 
     const avgDefectProgressPct =
-      openList.length > 0 ? Math.round(progressSum / openList.length) : plotDefects.length > 0 ? 100 : 100;
+      openList.length > 0 ? Math.round(progressSum / openList.length) : 100;
 
     if (openList.length > 0) plotsWithOpenDefects++;
     totalOpenDefects += openList.length;
@@ -801,7 +1010,6 @@ export function buildHandoverDefectsReport(
       plotLabel: t.plotLabel,
       expectedDate: t.expectedDate,
       daysDiffFromToday: t.daysDiffFromToday,
-      isOverdueTransfer: t.isOverdue,
       foremanName,
       handoverStatus: plot?.handover_status || null,
       round1Date: toBangkokDateString(plot?.inspection_round1_date),

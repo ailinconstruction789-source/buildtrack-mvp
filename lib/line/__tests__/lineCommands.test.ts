@@ -321,26 +321,69 @@ describe('LINE slash command reports & privacy guarantee', () => {
     expect(bookingsText).not.toContain('คุณลูกค้าลับมาก');
   });
 
-  it('generates /คาดโอน and /เก็บงาน including overdue plots from prior months', () => {
+  it('generates /คาดโอน and /เก็บงาน matching Transfer Tracking Matrix (current month waiting + transferred + rental, excluding prior-month overdue)', () => {
     const raw = buildFixtureData();
+    // Add a lead-notes-only expected transfer plot (no sales row) and a rental plot in current month
+    raw.plots.push(
+      {
+        id: 'A6-20',
+        plot_name: 'A-20',
+        project_name: 'ไอลิน6',
+        house_type_id: 'ht1',
+        is_completed: false,
+        sale_status: 'booked',
+        has_customer: true,
+        highlight_note: 'ลูกค้า: คุณโน้ต (จองแล้ว)',
+      },
+      {
+        id: 'A6-09',
+        plot_name: 'A-09',
+        project_name: 'ไอลิน6',
+        house_type_id: 'ht1',
+        is_completed: false,
+        sale_status: 'ready_for_sale',
+        rental_program: 'program_a',
+        lease_start_date: '2026-11-15',
+        highlight_note: 'เช่า: Rent (เช่า) (คุณผู้เช่าลับ)',
+      },
+    );
+    raw.leads.push({
+      id: 'l-note',
+      project_name: 'ไอลิน6',
+      customer_name: 'คุณโน้ต',
+      agent_name: 'Aom',
+      status: 'Booked',
+      notes: '• คาดโอน: 28 พ.ย. 2569',
+      interested_plot_id: 'A6-20',
+    });
 
     const expected = buildExpectedTransfersReport(raw, reportDate);
-    expect(expected.plannedThisMonthTotal).toBe(2); // A6-12 pending + A4-10 already transferred
-    expect(expected.alreadyTransferredThisMonth).toBe(1);
-    expect(expected.pendingThisMonth).toHaveLength(1);
-    expect(expected.overdueFromPrior).toHaveLength(1);
-    expect(expected.overdueFromPrior[0].plotLabel).toBe('C-09');
+    // Current month (Nov 2026):
+    // - waiting: A6-12 (from sales.expected_transfer_date) + A6-20 (from leads.notes) = 2
+    // - transferred: A4-10 = 1
+    // - rental: A6-09 = 1
+    // - prior-month overdue A4-09 (2026-10-25) MUST be excluded!
+    expect(expected.totalInMatrix).toBe(4);
+    expect(expected.waiting.map((w) => w.plotLabel)).toEqual(['A-20', 'A-12']);
+    expect(expected.transferred.map((t) => t.plotLabel)).toEqual(['C-10']);
+    expect(expected.rental.map((r) => r.plotLabel)).toEqual(['A-09']);
 
     const expText = formatExpectedTransfersCommand(expected);
-    expect(expText).toContain('🔴 เลยกำหนดคาดโอน (1 แปลง)');
-    expect(expText).toContain('[ไอลิน 4] แปลง C-09');
+    expect(expText).toContain('รวมทั้งหมดในตาราง: 4 แปลง');
+    expect(expText).toContain('บ้านขาย (3): รอโอน 2 | โอนแล้ว 1 | 🔑 บ้านเช่า: 1');
     expect(expText).toContain('[ไอลิน6] แปลง A-12');
-    expect(expText).not.toContain('คุณสมชายค้างโอน');
+    expect(expText).toContain('[ไอลิน6] แปลง A-20');
+    expect(expText).toContain('[ไอลิน 4] แปลง C-10');
+    expect(expText).toContain('[ไอลิน6] แปลง A-09');
+    expect(expText).not.toContain('C-09'); // prior-month overdue excluded
+    expect(expText).not.toContain('คุณผู้เช่าลับ');
+    expect(expText).not.toContain('คุณโน้ต');
 
+    // /เก็บงาน targets current month waiting purchase plots (A-20 and A-12)
     const handover = buildHandoverDefectsReport(raw, reportDate);
     expect(handover.totalTargetPlots).toBe(2);
-    expect(handover.plotsWithOpenDefects).toBe(2);
-    expect(handover.totalOpenDefects).toBe(2);
+    expect(handover.plotsWithOpenDefects).toBe(1);
+    expect(handover.totalOpenDefects).toBe(1);
     expect(handover.totalOverdueDefects).toBe(1);
 
     const handoverText = formatHandoverDefectsCommand(handover);
@@ -348,6 +391,7 @@ describe('LINE slash command reports & privacy guarantee', () => {
     expect(handoverText).toContain('ตรวจรับ: รอบ 1: 25 พ.ย. (กำลังแก้ไข)');
     expect(handoverText).toContain('🔴 เลยแผน 1');
     expect(handoverText).toContain('เก็บสีผนังห้องนอนใหญ่');
+    expect(handoverText).not.toContain('C-09');
   });
 
   it('generates /ล่าช้า, /สต็อก, /ติดตาม, /แปลง, and /คำสั่ง without exposing PII', () => {

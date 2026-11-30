@@ -57,7 +57,7 @@ export function formatHelpCommand(): string {
     '💼 ฝั่งขาย (รวมโครงการเปิดขาย)',
     '• /จอง — ยอดจองและยกเลิกในเดือนนี้',
     '• /โอน — ยอดโอนสำเร็จในเดือนนี้',
-    '• /คาดโอน — คิวคาดการณ์โอนเดือนนี้ (+ เลยกำหนด)',
+    '• /คาดโอน — ตารางติดตามบ้านรอโอนเดือนนี้ (รอโอน/โอนแล้ว/เช่า)',
     '• /สต็อก (หรือ /ว่าง) — แปลงว่างพร้อมขาย vs ติดจอง',
     '• /ติดตาม — Lead ค้างติดต่อ >24 ชม. & นัดเข้าชม',
     '',
@@ -171,45 +171,58 @@ export function formatBookingsCommand(r: MonthlyBookingsReport): string {
 }
 
 export function formatExpectedTransfersCommand(r: ExpectedTransfersReport): string {
+  const purchaseTotal = r.waiting.length + r.transferred.length;
   const lines: string[] = [
-    `📅 คาดการณ์โอน | เดือน ${r.monthLabel}`,
-    `• เป้าคาดโอนเดือนนี้: ${r.plannedThisMonthTotal} แปลง (โอนแล้ว ${r.alreadyTransferredThisMonth} | เหลือรอโอน ${r.pendingThisMonth.length})`,
+    `📅 ติดตามบ้านรอโอน | เดือน ${r.monthLabel}`,
+    `• รวมทั้งหมดในตาราง: ${r.totalInMatrix} แปลง`,
+    `• บ้านขาย (${purchaseTotal}): รอโอน ${r.waiting.length} | โอนแล้ว ${r.transferred.length}${r.rental.length > 0 ? ` | 🔑 บ้านเช่า: ${r.rental.length}` : ''}`,
   ];
 
-  if (r.overdueFromPrior.length > 0) {
-    lines.push(`• 🔴 เลยกำหนดคาดโอน (ยังไม่โอน): ${r.overdueFromPrior.length} แปลง`);
-  }
-
-  if (r.overdueFromPrior.length === 0 && r.pendingThisMonth.length === 0) {
-    lines.push('', '✅ ไม่มีแปลงค้างรอโอนในเดือนนี้');
+  if (r.totalInMatrix === 0) {
+    lines.push('', 'ยังไม่มีแปลงที่กำหนดเป้าหมายโอน/เช่าในเดือนนี้');
     return lines.join('\n');
   }
 
-  if (r.overdueFromPrior.length > 0) {
-    lines.push('', `🔴 เลยกำหนดคาดโอน (${r.overdueFromPrior.length} แปลง):`);
-    for (const item of r.overdueFromPrior.slice(0, 10)) {
+  if (r.waiting.length > 0) {
+    lines.push('', `⏳ รอโอน (${r.waiting.length} แปลง):`);
+    for (const item of r.waiting.slice(0, 15)) {
       const d = formatThaiShortDate(item.expectedDate, false);
-      const lateDays = Math.abs(item.daysDiffFromToday);
+      const dayTag =
+        item.daysDiffFromToday === 0
+          ? 'วันนี้'
+          : item.daysDiffFromToday < 0
+            ? `นัด ${d}`
+            : d;
       lines.push(
-        `  • [${item.projectName}] แปลง ${item.plotLabel} (นัด ${d}, เลย ${lateDays} วัน) — ${formatExpectedReadiness(item)}`,
+        `  • ${dayTag} — [${item.projectName}] แปลง ${item.plotLabel}: ${formatExpectedReadiness(item)}`,
       );
     }
-    if (r.overdueFromPrior.length > 10) {
-      lines.push(`  … และอีก ${r.overdueFromPrior.length - 10} แปลง`);
+    if (r.waiting.length > 15) {
+      lines.push(`  … และอีก ${r.waiting.length - 15} แปลง`);
     }
   }
 
-  if (r.pendingThisMonth.length > 0) {
-    lines.push('', `📆 คิวรอโอนในเดือนนี้ (${r.pendingThisMonth.length} แปลง):`);
-    for (const item of r.pendingThisMonth.slice(0, 12)) {
-      const d = formatThaiShortDate(item.expectedDate, false);
-      const dayTag = item.daysDiffFromToday === 0 ? 'วันนี้!' : `อีก ${item.daysDiffFromToday} วัน`;
-      lines.push(
-        `  • ${d} (${dayTag}) — [${item.projectName}] แปลง ${item.plotLabel}: ${formatExpectedReadiness(item)}`,
-      );
+  if (r.transferred.length > 0) {
+    lines.push('', `✅ โอนแล้วตามเป้าเดือนนี้ (${r.transferred.length} แปลง):`);
+    for (const item of r.transferred.slice(0, 10)) {
+      const d = formatThaiShortDate(item.actualTransferDate || item.expectedDate, false);
+      const agent = item.agentName ? ` | เซลล์: ${item.agentName}` : '';
+      lines.push(`  • ${d} — [${item.projectName}] แปลง ${item.plotLabel}${agent}`);
     }
-    if (r.pendingThisMonth.length > 12) {
-      lines.push(`  … และอีก ${r.pendingThisMonth.length - 12} แปลง`);
+    if (r.transferred.length > 10) {
+      lines.push(`  … และอีก ${r.transferred.length - 10} แปลง`);
+    }
+  }
+
+  if (r.rental.length > 0) {
+    lines.push('', `🔑 บ้านเช่า (${r.rental.length} แปลง):`);
+    for (const item of r.rental.slice(0, 10)) {
+      const d = formatThaiShortDate(item.expectedDate, false);
+      const status = item.isRentalContracted ? 'ทำสัญญาแล้ว ✅' : 'จองเช่า/รอทำสัญญา';
+      lines.push(`  • ${d} — [${item.projectName}] แปลง ${item.plotLabel} (${status})`);
+    }
+    if (r.rental.length > 10) {
+      lines.push(`  … และอีก ${r.rental.length - 10} แปลง`);
     }
   }
 
@@ -218,24 +231,20 @@ export function formatExpectedTransfersCommand(r: ExpectedTransfersReport): stri
 
 export function formatHandoverDefectsCommand(r: HandoverDefectsReport): string {
   const lines: string[] = [
-    `🔧 แผนเก็บงาน & ติดตามแก้ไข (แปลงคาดโอน) | ${r.monthLabel}`,
-    `• แปลงเป้าหมายรอโอน: ${r.totalTargetPlots} แปลง (มี Defect ค้าง ${r.plotsWithOpenDefects} แปลง)`,
+    `🔧 แผนเก็บงาน & ติดตามแก้ไข (แปลงรอโอนเดือนนี้) | ${r.monthLabel}`,
+    `• แปลงรอโอนเดือนนี้: ${r.totalTargetPlots} แปลง (มี Defect ค้าง ${r.plotsWithOpenDefects} แปลง)`,
     `• Defect ค้างแก้รวม: ${r.totalOpenDefects} รายการ${r.totalOverdueDefects > 0 ? ` (🔴 เลยแผนแก้: ${r.totalOverdueDefects})` : ''}`,
   ];
 
   if (r.plots.length === 0) {
-    lines.push('', '✅ ไม่มีแปลงรอโอนที่ต้องติดตามเก็บงานในขณะนี้');
+    lines.push('', '✅ ไม่มีแปลงรอโอนที่ต้องติดตามเก็บงานในเดือนนี้');
     return lines.join('\n');
   }
 
   lines.push('');
   for (const p of r.plots.slice(0, 10)) {
     const expShort = formatThaiShortDate(p.expectedDate, false);
-    const timeTag = p.isOverdueTransfer
-      ? `🔴 เลยโอน ${Math.abs(p.daysDiffFromToday)} วัน`
-      : p.daysDiffFromToday === 0
-        ? '🟡 นัดโอนวันนี้'
-        : `นัดโอน ${expShort}`;
+    const timeTag = p.daysDiffFromToday === 0 ? '🟡 นัดโอนวันนี้' : `นัดโอน ${expShort}`;
     const fm = p.foremanName ? ` | FM: ${p.foremanName}` : '';
 
     lines.push(`🏠 [${p.projectName}] แปลง ${p.plotLabel} (${timeTag}${fm})`);
