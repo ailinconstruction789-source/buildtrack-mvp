@@ -270,6 +270,7 @@ interface FilterableQuery<T> {
   lte(column: string, value: unknown): FilterableQuery<T>;
   lt(column: string, value: unknown): FilterableQuery<T>;
   in(column: string, values: unknown[]): FilterableQuery<T>;
+  order(column: string, options?: { ascending?: boolean }): FilterableQuery<T>;
   range(from: number, to: number): PromiseLike<{ data: T[] | null; error: { code?: string; message: string } | null }>;
 }
 
@@ -291,6 +292,8 @@ async function fetchAllRows<T>(
   options?: {
     optional?: boolean;
     fallbackSelect?: string;
+    orderBy?: string;
+    ascending?: boolean;
     applyFilter?: (query: FilterableQuery<T>) => FilterableQuery<T>;
     chunkSize?: number;
   },
@@ -298,6 +301,8 @@ async function fetchAllRows<T>(
   const chunkSize = options?.chunkSize ?? 1000;
   const fallbackSelect = options?.fallbackSelect ?? '*';
   let activeSelect = select;
+  let activeOrderBy = options?.orderBy;
+  const ascending = options?.ascending ?? false;
   let rows: T[] = [];
   let from = 0;
 
@@ -306,9 +311,21 @@ async function fetchAllRows<T>(
     if (options?.applyFilter) {
       query = options.applyFilter(query);
     }
+    if (activeOrderBy) {
+      query = query.order(activeOrderBy, { ascending });
+      if (activeOrderBy !== 'id') {
+        query = query.order('id', { ascending });
+      }
+    }
 
     const { data, error } = await query.range(from, from + chunkSize - 1);
     if (error) {
+      if (activeOrderBy && isMissingColumnError(error) && error.message.includes(activeOrderBy)) {
+        activeOrderBy = undefined;
+        rows = [];
+        from = 0;
+        continue;
+      }
       // If a specific optional column does not exist on this DB, retry with fallbackSelect ('*')
       if (activeSelect !== fallbackSelect && isMissingColumnError(error)) {
         activeSelect = fallbackSelect;
@@ -472,6 +489,28 @@ function emptyConstructionMetrics(projectName: string): ProjectConstructionMetri
 
 export function normalizeProjectKey(name: unknown): string {
   return String(name || '').trim().replace(/\s+/g, '').toLowerCase();
+}
+
+/** Natural Thai numeric comparison for project names (e.g. ไอลิน 3 < ไอลิน 4 < ไอลิน6 < โยริว). */
+export function compareProjectName(a: string | null | undefined, b: string | null | undefined): number {
+  const cleanA = String(a || '').trim().replace(/\s+/g, '');
+  const cleanB = String(b || '').trim().replace(/\s+/g, '');
+  return cleanA.localeCompare(cleanB, 'th', { numeric: true, sensitivity: 'base' });
+}
+
+/** Natural numeric comparison for plot labels (e.g. 2 < 6 < 9 < 10 < 52, A-2 < A-12). */
+export function comparePlotLabel(a: string | null | undefined, b: string | null | undefined): number {
+  const cleanA = String(a || '').trim();
+  const cleanB = String(b || '').trim();
+  return cleanA.localeCompare(cleanB, 'th', { numeric: true, sensitivity: 'base' });
+}
+
+/** Sorts items consistently by project name (natural Thai) then plot label (natural numeric). */
+export function compareProjectPlot(
+  a: { projectName?: string | null; plotLabel?: string | null },
+  b: { projectName?: string | null; plotLabel?: string | null },
+): number {
+  return compareProjectName(a.projectName, b.projectName) || comparePlotLabel(a.plotLabel, b.plotLabel);
 }
 
 /**
@@ -778,7 +817,7 @@ export function computeDailySummaryReport(
   }
 
   // Aggregate construction metrics per project
-  const projectsList = Array.from(activeProjectNames).sort((a, b) => a.localeCompare(b, 'th'));
+  const projectsList = Array.from(activeProjectNames).sort(compareProjectName);
   const projectsConstruction: ProjectConstructionMetrics[] = [];
 
   let overallWeight = 0;
@@ -1117,11 +1156,9 @@ export function computeDailySummaryReport(
     });
   }
 
-  const transfersToday = Array.from(transfersTodayMap.values()).sort((a, b) =>
-    a.plotLabel.localeCompare(b.plotLabel, 'th'),
-  );
+  const transfersToday = Array.from(transfersTodayMap.values()).sort(compareProjectPlot);
   const upcomingTransfers7Days = Array.from(upcomingTransfersMap.values()).sort(
-    (a, b) => (a.daysUntilTransfer ?? 99) - (b.daysUntilTransfer ?? 99),
+    (a, b) => compareProjectPlot(a, b) || (a.daysUntilTransfer ?? 99) - (b.daysUntilTransfer ?? 99),
   );
 
   // 4. Customer voices today (alert-only for low scores)
@@ -1330,13 +1367,13 @@ export async function fetchDailySummaryRawData(
       supabase,
       'leads',
       'id, project_name, customer_name, agent_name, closing_agent, status, crm_status, notes, rental_status, rental_start_date, active_rental_contract_id, lead_date, created_at, updated_at, contacted_date, appointment_date, actual_visit_date, booking_date, loan_approved_date, transferred_date, interested_plot_id, interested_plot_name',
-      { optional: true },
+      { optional: true, orderBy: 'created_at', ascending: false },
     ),
     fetchAllRows<RawSaleRow>(
       supabase,
       'sales',
       'id, lead_id, plot_id, contract_status, crm_stage, bank_status, expected_transfer_date, transferred_at, cancelled_at, created_at, updated_at',
-      { optional: true },
+      { optional: true, orderBy: 'created_at', ascending: false },
     ),
     fetchAllRows<RawLeadVisitRow>(
       supabase,

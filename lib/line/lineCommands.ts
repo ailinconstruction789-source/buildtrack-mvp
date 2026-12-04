@@ -8,6 +8,8 @@ import {
 } from './bangkokDate';
 import {
   buildInspectionQueueFallback,
+  compareProjectName,
+  compareProjectPlot,
   computeTaskPlannedProgress,
   isCancelledStatus,
   isDefectOpen,
@@ -296,9 +298,9 @@ function getScopedProjects(raw: DailySummaryRawData) {
   const salesKeys = new Set(openCommercial.map((p) => normalizeProjectKey(p.name)));
 
   return {
-    constructionNames: construction.map((p) => String(p.name)).sort((a, b) => a.localeCompare(b, 'th')),
+    constructionNames: construction.map((p) => String(p.name)).sort(compareProjectName),
     constructionKeys,
-    openCommercialNames: openCommercial.map((p) => String(p.name)),
+    openCommercialNames: openCommercial.map((p) => String(p.name)).sort(compareProjectName),
     salesKeys,
   };
 }
@@ -479,8 +481,8 @@ export function buildQcCommandReport(
     });
   }
 
-  qcItems.sort((a, b) => b.waitingDays - a.waitingDays || a.plotLabel.localeCompare(b.plotLabel, 'th'));
-  peItems.sort((a, b) => b.waitingDays - a.waitingDays || a.plotLabel.localeCompare(b.plotLabel, 'th'));
+  qcItems.sort((a, b) => compareProjectPlot(a, b) || b.waitingDays - a.waitingDays);
+  peItems.sort((a, b) => compareProjectPlot(a, b) || b.waitingDays - a.waitingDays);
 
   return {
     reportDate: window.dateStr,
@@ -511,18 +513,20 @@ export function buildMonthlyTransfersReport(
     const lead = sale.lead_id ? leadById.get(String(sale.lead_id)) : null;
     const projName = String(plot?.project_name || lead?.project_name || '').trim();
     if (!matchesSales(projName)) continue;
-    if (isCancelledStatus(sale.contract_status, sale.crm_stage)) continue;
+    if (isCancelledStatus(sale.contract_status, sale.crm_stage) || sale.cancelled_at) continue;
 
     const tDay = toBangkokDateString(sale.transferred_at || lead?.transferred_date);
     if (!tDay || tDay < window.monthStartStr || tDay > monthEndStr) continue;
 
     const key = sale.plot_id ? `plot:${sale.plot_id}` : `sale:${sale.id}`;
-    itemsByKey.set(key, {
-      projectName: projName,
-      plotLabel: String(plot?.plot_name || plot?.id || lead?.interested_plot_name || 'ไม่ระบุแปลง'),
-      transferDate: tDay,
-      agentName: resolveAgentName(lead),
-    });
+    if (!itemsByKey.has(key)) {
+      itemsByKey.set(key, {
+        projectName: projName,
+        plotLabel: String(plot?.plot_name || plot?.id || lead?.interested_plot_name || 'ไม่ระบุแปลง'),
+        transferDate: tDay,
+        agentName: resolveAgentName(lead),
+      });
+    }
   }
 
   for (const lead of raw.leads || []) {
@@ -542,7 +546,7 @@ export function buildMonthlyTransfersReport(
   }
 
   const items = Array.from(itemsByKey.values()).sort(
-    (a, b) => b.transferDate.localeCompare(a.transferDate) || a.plotLabel.localeCompare(b.plotLabel, 'th'),
+    (a, b) => compareProjectPlot(a, b) || a.transferDate.localeCompare(b.transferDate),
   );
 
   const countByProj = new Map<string, number>();
@@ -551,7 +555,7 @@ export function buildMonthlyTransfersReport(
   }
   const byProject = Array.from(countByProj.entries())
     .map(([projectName, count]) => ({ projectName, count }))
-    .sort((a, b) => b.count - a.count || a.projectName.localeCompare(b.projectName, 'th'));
+    .sort((a, b) => compareProjectName(a.projectName, b.projectName));
 
   return {
     reportDate: window.dateStr,
@@ -581,8 +585,8 @@ export function buildMonthlyBookingsReport(
     if (!matchesSales(projName)) continue;
 
     const key = sale.plot_id ? `plot:${sale.plot_id}` : `sale:${sale.id}`;
-    if (isCancelledStatus(sale.contract_status, sale.crm_stage)) {
-      const updDay = toBangkokDateString(sale.updated_at || sale.created_at);
+    if (isCancelledStatus(sale.contract_status, sale.crm_stage) || sale.cancelled_at) {
+      const updDay = toBangkokDateString(sale.cancelled_at || sale.updated_at || sale.created_at);
       if (updDay && updDay >= window.monthStartStr && updDay <= monthEndStr) {
         cancelledKeys.add(key);
       }
@@ -592,13 +596,15 @@ export function buildMonthlyBookingsReport(
     const bDay = toBangkokDateString(lead?.booking_date || sale.created_at);
     if (!bDay || bDay < window.monthStartStr || bDay > monthEndStr) continue;
 
-    itemsByKey.set(key, {
-      projectName: projName,
-      plotLabel: String(plot?.plot_name || plot?.id || lead?.interested_plot_name || 'ไม่ระบุแปลง'),
-      bookingDate: bDay,
-      stageLabel: getSaleStageLabel(sale, lead),
-      agentName: resolveAgentName(lead),
-    });
+    if (!itemsByKey.has(key)) {
+      itemsByKey.set(key, {
+        projectName: projName,
+        plotLabel: String(plot?.plot_name || plot?.id || lead?.interested_plot_name || 'ไม่ระบุแปลง'),
+        bookingDate: bDay,
+        stageLabel: getSaleStageLabel(sale, lead),
+        agentName: resolveAgentName(lead),
+      });
+    }
   }
 
   for (const lead of raw.leads || []) {
@@ -627,7 +633,7 @@ export function buildMonthlyBookingsReport(
   }
 
   const items = Array.from(itemsByKey.values()).sort(
-    (a, b) => b.bookingDate.localeCompare(a.bookingDate) || a.plotLabel.localeCompare(b.plotLabel, 'th'),
+    (a, b) => compareProjectPlot(a, b) || a.bookingDate.localeCompare(b.bookingDate),
   );
 
   const countByProj = new Map<string, number>();
@@ -636,7 +642,7 @@ export function buildMonthlyBookingsReport(
   }
   const byProject = Array.from(countByProj.entries())
     .map(([projectName, count]) => ({ projectName, count }))
-    .sort((a, b) => b.count - a.count || a.projectName.localeCompare(b.projectName, 'th'));
+    .sort((a, b) => compareProjectName(a.projectName, b.projectName));
 
   return {
     reportDate: window.dateStr,
@@ -741,8 +747,17 @@ export function buildExpectedTransfersReport(
     openDefectsByPlot.set(pid, (openDefectsByPlot.get(pid) || 0) + 1);
   }
 
-  const allSales = raw.sales || [];
-  const allLeads = raw.leads || [];
+  const byNewestCreated = (
+    a: { created_at?: string | null; updated_at?: string | null },
+    b: { created_at?: string | null; updated_at?: string | null },
+  ) => {
+    const tA = Date.parse(a.created_at || a.updated_at || '') || 0;
+    const tB = Date.parse(b.created_at || b.updated_at || '') || 0;
+    return tB - tA;
+  };
+
+  const allSales = [...(raw.sales || [])].sort(byNewestCreated);
+  const allLeads = [...(raw.leads || [])].sort(byNewestCreated);
   const allRentals = raw.rentalContracts || [];
 
   const waiting: ExpectedTransferDetailItem[] = [];
@@ -756,7 +771,7 @@ export function buildExpectedTransfersReport(
     const pProjKey = normalizeProjectKey(plot.project_name);
     const plotLabel = String(plot.plot_name || plot.id);
 
-    // Match sale (strict project guard matching TransferTrackingMatrixView)
+    // Match sale (strict project guard matching TransferTrackingMatrixView; newest-first)
     const matchedSales = allSales.filter((s) => {
       const sPlot = s.plot_id ? plotById.get(String(s.plot_id)) : null;
       const saleProj = s.project_name || sPlot?.project_name;
@@ -774,29 +789,49 @@ export function buildExpectedTransfersReport(
     const activeSales = matchedSales.filter(
       (s) => !isCancelledStatus(s.contract_status, s.crm_stage) && !s.cancelled_at,
     );
-    const sale = activeSales[0] || matchedSales[0];
-    const saleIsCancelled = Boolean(
-      sale && (isCancelledStatus(sale.contract_status, sale.crm_stage) || sale.cancelled_at),
-    );
-    const effectiveSale = saleIsCancelled ? undefined : sale;
+    // Prefer the newest active sale with an expected transfer date, falling back to the newest active sale
+    const effectiveSale =
+      activeSales.find((s) => Boolean(toBangkokDateString(s.expected_transfer_date))) ||
+      activeSales[0];
 
-    // Match lead (strict project guard)
+    // Match lead (newest-first; prioritize exact buyer name from highlight_note over stale inquiry leads)
     const custFromPlot = extractHighlightNoteCustomerName(plot.highlight_note);
-    const lead = effectiveSale?.lead_id
+    const saleLead = effectiveSale?.lead_id
       ? leadById.get(String(effectiveSale.lead_id))
-      : allLeads.find((l) => {
-          if (l.project_name && normalizeProjectKey(l.project_name) !== pProjKey) return false;
-          if (isCancelledStatus(l.status, l.crm_status)) return false;
-          if (l.interested_plot_id && String(l.interested_plot_id) === String(plot.id)) return true;
-          if (l.interested_plot_name && String(l.interested_plot_name) === String(plot.plot_name)) return true;
-          if (l.interested_plot_id && String(l.interested_plot_id) === `${plot.project_name}-${plot.plot_name}`) {
-            return true;
-          }
-          if (custFromPlot && l.customer_name && l.customer_name.trim() === custFromPlot.trim()) {
-            return true;
-          }
-          return false;
-        });
+      : undefined;
+
+    const sameProjectActiveLeads = allLeads.filter((l) => {
+      if (l.project_name && normalizeProjectKey(l.project_name) !== pProjKey) return false;
+      if (isCancelledStatus(l.status, l.crm_status)) return false;
+      return true;
+    });
+
+    const highlightLead = custFromPlot
+      ? sameProjectActiveLeads.find(
+          (l) => l.customer_name && l.customer_name.trim() === custFromPlot.trim(),
+        )
+      : undefined;
+
+    const plotMatchingLeads = sameProjectActiveLeads.filter((l) => {
+      if (l.interested_plot_id && String(l.interested_plot_id) === String(plot.id)) return true;
+      if (l.interested_plot_name && String(l.interested_plot_name) === String(plot.plot_name)) return true;
+      if (l.interested_plot_id && String(l.interested_plot_id) === `${plot.project_name}-${plot.plot_name}`) {
+        return true;
+      }
+      return false;
+    });
+
+    const plotLead =
+      plotMatchingLeads.find((l) =>
+        Boolean(
+          toBangkokDateString(l.expected_transfer_date) ||
+            extractMatrixExpectedDate(l.notes) ||
+            l.booking_date ||
+            l.transferred_date,
+        ),
+      ) || plotMatchingLeads[0];
+
+    const lead = saleLead || highlightLead || plotLead;
 
     // Match rental contract
     const rentalContract = allRentals
@@ -823,10 +858,16 @@ export function buildExpectedTransfersReport(
     const hasHighlightActivity = Boolean(
       plot.highlight_note && /(ลูกค้า:|จอง:|โอน|เช่า:)/i.test(plot.highlight_note),
     );
+    const extractLeadExpectedDate = (l?: RawLeadRow | null): string | null =>
+      l
+        ? toBangkokDateString(l.expected_transfer_date) || extractMatrixExpectedDate(l.notes)
+        : null;
+
     const expectedTransferDate =
       toBangkokDateString(effectiveSale?.expected_transfer_date) ||
-      toBangkokDateString(lead?.expected_transfer_date) ||
-      extractMatrixExpectedDate(lead?.notes) ||
+      extractLeadExpectedDate(saleLead) ||
+      extractLeadExpectedDate(highlightLead) ||
+      extractLeadExpectedDate(plotLead) ||
       extractMatrixExpectedDate(effectiveSale?.notes) ||
       extractMatrixExpectedDate(plot.highlight_note) ||
       null;
@@ -918,9 +959,7 @@ export function buildExpectedTransfersReport(
   }
 
   const sortItems = (a: ExpectedTransferDetailItem, b: ExpectedTransferDetailItem) =>
-    a.expectedDate.localeCompare(b.expectedDate) ||
-    a.projectName.localeCompare(b.projectName, 'th') ||
-    a.plotLabel.localeCompare(b.plotLabel, 'th');
+    compareProjectPlot(a, b) || a.expectedDate.localeCompare(b.expectedDate);
 
   waiting.sort(sortItems);
   transferred.sort(sortItems);
@@ -1063,7 +1102,7 @@ export function buildDelayedPlotsReport(
     });
   }
 
-  items.sort((a, b) => a.variancePct - b.variancePct || a.plotLabel.localeCompare(b.plotLabel, 'th'));
+  items.sort((a, b) => compareProjectPlot(a, b) || a.variancePct - b.variancePct);
 
   return {
     reportDate: window.dateStr,
@@ -1132,9 +1171,7 @@ export function buildStockReport(
     });
   }
 
-  projects.sort(
-    (a, b) => b.availablePlots - a.availablePlots || a.projectName.localeCompare(b.projectName, 'th'),
-  );
+  projects.sort((a, b) => compareProjectName(a.projectName, b.projectName));
 
   return {
     reportDate: window.dateStr,
@@ -1259,19 +1296,26 @@ export function buildPlotDetailReport(
     }
   }
 
-  const matchedPlots = exactMatches.length > 0 ? exactMatches : partialMatches;
+  const matchedPlots = (exactMatches.length > 0 ? exactMatches : partialMatches).sort((a, b) =>
+    compareProjectPlot(
+      { projectName: a.project_name, plotLabel: String(a.plot_name || a.id) },
+      { projectName: b.project_name, plotLabel: String(b.plot_name || b.id) },
+    ),
+  );
 
   const queueRows =
     raw.inspectionQueue && raw.inspectionQueue.length > 0
       ? raw.inspectionQueue
       : buildInspectionQueueFallback(raw.assignments || [], plotById);
 
-  // Active sale lookup per plot (prefer latest non-cancelled sale)
+  // Active sale lookup per plot (prefer newest non-cancelled sale)
   const saleByPlot = new Map<string, RawSaleRow>();
   for (const s of raw.sales || []) {
     if (!s.plot_id) continue;
-    if (isCancelledStatus(s.contract_status, s.crm_stage)) continue;
-    saleByPlot.set(String(s.plot_id), s);
+    if (isCancelledStatus(s.contract_status, s.crm_stage) || s.cancelled_at) continue;
+    if (!saleByPlot.has(String(s.plot_id))) {
+      saleByPlot.set(String(s.plot_id), s);
+    }
   }
 
   const matches: PlotDetailItem[] = matchedPlots.slice(0, 3).map((plot) => {

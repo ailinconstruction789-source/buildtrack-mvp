@@ -307,7 +307,7 @@ describe('LINE slash command reports & privacy guarantee', () => {
     const transfers = buildMonthlyTransfersReport(raw, reportDate);
     expect(transfers.totalCount).toBe(1);
     const transfersText = formatTransfersCommand(transfers);
-    expect(transfersText).toContain('[ไอลิน 4] แปลง C-10 | เซลล์: Aom');
+    expect(transfersText).toContain('[ไอลิน 4] แปลง C-10 (20 พ.ย. | เซลล์: Aom)');
     expect(transfersText).not.toContain('คุณวิชัยส่วนตัว');
     expect(transfersText).not.toContain('บ้านคุณโอ');
 
@@ -364,7 +364,7 @@ describe('LINE slash command reports & privacy guarantee', () => {
     // - rental: A6-09 = 1
     // - prior-month overdue A4-09 (2026-10-25) MUST be excluded!
     expect(expected.totalInMatrix).toBe(4);
-    expect(expected.waiting.map((w) => w.plotLabel)).toEqual(['A-20', 'A-12']);
+    expect(expected.waiting.map((w) => w.plotLabel)).toEqual(['A-12', 'A-20']);
     expect(expected.transferred.map((t) => t.plotLabel)).toEqual(['C-10']);
     expect(expected.rental.map((r) => r.plotLabel)).toEqual(['A-09']);
 
@@ -425,5 +425,108 @@ describe('LINE slash command reports & privacy guarantee', () => {
     expect(plotText).not.toContain('คุณลูกค้าลับมาก');
 
     expect(formatHelpCommand()).toContain('/เก็บงาน');
+  });
+
+  it('finds plot ไอลิน 4-52 even when stale inquiry leads or undated sales exist, and sorts naturally by project -> plot number', () => {
+    const raw = buildFixtureData();
+    raw.plots.push(
+      {
+        id: 'ไอลิน 4-52',
+        plot_name: '52',
+        project_name: 'ไอลิน 4',
+        house_type_id: 'ht1',
+        is_completed: false,
+        sale_status: 'ready_for_sale',
+        has_customer: false,
+        highlight_note: 'ลูกค้า: คุณสมปอง จริงจัง (จองแล้ว)',
+      },
+      {
+        id: 'ไอลิน 4-9',
+        plot_name: '9',
+        project_name: 'ไอลิน 4',
+        house_type_id: 'ht1',
+        is_completed: false,
+        sale_status: 'booked',
+        has_customer: true,
+      },
+      {
+        id: 'A6-2',
+        plot_name: '2',
+        project_name: 'ไอลิน6',
+        house_type_id: 'ht1',
+        is_completed: false,
+        sale_status: 'booked',
+        has_customer: true,
+      },
+      {
+        id: 'A6-10',
+        plot_name: '10',
+        project_name: 'ไอลิน6',
+        house_type_id: 'ht1',
+        is_completed: false,
+        sale_status: 'booked',
+        has_customer: true,
+      },
+    );
+
+    // Put OLD stale inquiry lead BEFORE the real buyer to simulate unsorted DB rows
+    raw.leads.unshift({
+      id: 'l-old-inquiry-52',
+      project_name: 'ไอลิน 4',
+      customer_name: 'ลูกค้าเก่าแค่ทัก',
+      status: 'Follow-up',
+      interested_plot_name: '52',
+      created_at: '2026-08-01T10:00:00+07:00',
+    });
+    raw.leads.push({
+      id: 'l-real-buyer-52',
+      project_name: 'ไอลิน 4',
+      customer_name: 'คุณสมปอง จริงจัง',
+      agent_name: 'Bell',
+      status: 'Booked',
+      notes: '• คาดโอน: 20 ธ.ค. 2569',
+      created_at: '2026-12-01T10:00:00+07:00',
+    });
+
+    // Put an older undated sale row before a newer dated sale row for plot 52
+    raw.sales.unshift({
+      id: 's-old-52',
+      plot_id: 'ไอลิน 4-52',
+      contract_status: 'Reserved',
+      expected_transfer_date: null,
+      created_at: '2026-09-01T10:00:00+07:00',
+    });
+    raw.sales.push(
+      {
+        id: 's-a4-9',
+        plot_id: 'ไอลิน 4-9',
+        contract_status: 'Reserved',
+        expected_transfer_date: '2026-12-25',
+        created_at: '2026-12-02T10:00:00+07:00',
+      },
+      {
+        id: 's-a6-10',
+        plot_id: 'A6-10',
+        contract_status: 'Reserved',
+        expected_transfer_date: '2026-12-10',
+        created_at: '2026-12-02T10:00:00+07:00',
+      },
+      {
+        id: 's-a6-2',
+        plot_id: 'A6-2',
+        contract_status: 'Reserved',
+        expected_transfer_date: '2026-12-28',
+        created_at: '2026-12-02T10:00:00+07:00',
+      },
+    );
+
+    const decReport = buildExpectedTransfersReport(raw, '2026-12-04');
+    // Must find ไอลิน 4-52 AND sort naturally: ไอลิน 4 (9 -> 52), then ไอลิน6 (2 -> 10)
+    expect(decReport.waiting.map((w) => `${w.projectName}:${w.plotLabel}`)).toEqual([
+      'ไอลิน 4:9',
+      'ไอลิน 4:52',
+      'ไอลิน6:2',
+      'ไอลิน6:10',
+    ]);
   });
 });

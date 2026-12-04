@@ -86,8 +86,8 @@ export function formatQcCommand(r: QcCommandReport): string {
   }
 
   if (r.qcItems.length > 0) {
-    lines.push('', `📋 รายการรอ QC (เรียงค้างนานสุด):`);
-    for (const item of r.qcItems.slice(0, 12)) {
+    lines.push('', `📋 รายการรอ QC (เรียงตามโครงการและเลขแปลง):`);
+    for (const item of r.qcItems.slice(0, 20)) {
       const flag = item.waitingDays >= 3 ? '🔴' : '•';
       const proj = showProj ? `[${item.projectName}] ` : '';
       const fm = item.foremanName ? ` | ช่าง/FM: ${item.foremanName}` : '';
@@ -95,8 +95,8 @@ export function formatQcCommand(r: QcCommandReport): string {
         `  ${flag} ${proj}แปลง ${item.plotLabel} — ${item.taskName} (ค้าง ${item.waitingDays} วัน${fm})`,
       );
     }
-    if (r.qcItems.length > 12) {
-      lines.push(`  … และอีก ${r.qcItems.length - 12} งาน`);
+    if (r.qcItems.length > 20) {
+      lines.push(`  … และอีก ${r.qcItems.length - 20} งาน`);
     }
   }
 
@@ -130,13 +130,13 @@ export function formatTransfersCommand(r: MonthlyTransfersReport): string {
   }
 
   lines.push('', '📋 รายการแปลงที่โอนแล้ว:');
-  for (const item of r.items.slice(0, 15)) {
+  for (const item of r.items.slice(0, 30)) {
     const d = formatThaiShortDate(item.transferDate, false);
     const agent = item.agentName ? ` | เซลล์: ${item.agentName}` : '';
-    lines.push(`  • ${d} — [${item.projectName}] แปลง ${item.plotLabel}${agent}`);
+    lines.push(`  • [${item.projectName}] แปลง ${item.plotLabel} (${d}${agent})`);
   }
-  if (r.items.length > 15) {
-    lines.push(`  … และอีก ${r.items.length - 15} แปลง`);
+  if (r.items.length > 30) {
+    lines.push(`  … และอีก ${r.items.length - 30} แปลง`);
   }
 
   return lines.join('\n');
@@ -158,13 +158,13 @@ export function formatBookingsCommand(r: MonthlyBookingsReport): string {
   }
 
   lines.push('', '📋 รายการแปลงที่จองเดือนนี้:');
-  for (const item of r.items.slice(0, 15)) {
+  for (const item of r.items.slice(0, 30)) {
     const d = formatThaiShortDate(item.bookingDate, false);
     const agent = item.agentName ? ` | เซลล์: ${item.agentName}` : '';
-    lines.push(`  • ${d} — [${item.projectName}] แปลง ${item.plotLabel} (${item.stageLabel}${agent})`);
+    lines.push(`  • [${item.projectName}] แปลง ${item.plotLabel} (${d} | ${item.stageLabel}${agent})`);
   }
-  if (r.items.length > 15) {
-    lines.push(`  … และอีก ${r.items.length - 15} แปลง`);
+  if (r.items.length > 30) {
+    lines.push(`  … และอีก ${r.items.length - 30} แปลง`);
   }
 
   return lines.join('\n');
@@ -185,7 +185,7 @@ export function formatExpectedTransfersCommand(r: ExpectedTransfersReport): stri
 
   if (r.waiting.length > 0) {
     lines.push('', `⏳ รอโอน (${r.waiting.length} แปลง):`);
-    for (const item of r.waiting.slice(0, 15)) {
+    for (const item of r.waiting.slice(0, 40)) {
       const d = formatThaiShortDate(item.expectedDate, false);
       const dayTag =
         item.daysDiffFromToday === 0
@@ -194,35 +194,35 @@ export function formatExpectedTransfersCommand(r: ExpectedTransfersReport): stri
             ? `นัด ${d}`
             : d;
       lines.push(
-        `  • ${dayTag} — [${item.projectName}] แปลง ${item.plotLabel}: ${formatExpectedReadiness(item)}`,
+        `  • [${item.projectName}] แปลง ${item.plotLabel} (${dayTag}): ${formatExpectedReadiness(item)}`,
       );
     }
-    if (r.waiting.length > 15) {
-      lines.push(`  … และอีก ${r.waiting.length - 15} แปลง`);
+    if (r.waiting.length > 40) {
+      lines.push(`  … และอีก ${r.waiting.length - 40} แปลง`);
     }
   }
 
   if (r.transferred.length > 0) {
     lines.push('', `✅ โอนแล้วตามเป้าเดือนนี้ (${r.transferred.length} แปลง):`);
-    for (const item of r.transferred.slice(0, 10)) {
+    for (const item of r.transferred.slice(0, 30)) {
       const d = formatThaiShortDate(item.actualTransferDate || item.expectedDate, false);
       const agent = item.agentName ? ` | เซลล์: ${item.agentName}` : '';
-      lines.push(`  • ${d} — [${item.projectName}] แปลง ${item.plotLabel}${agent}`);
+      lines.push(`  • [${item.projectName}] แปลง ${item.plotLabel} (${d}${agent})`);
     }
-    if (r.transferred.length > 10) {
-      lines.push(`  … และอีก ${r.transferred.length - 10} แปลง`);
+    if (r.transferred.length > 30) {
+      lines.push(`  … และอีก ${r.transferred.length - 30} แปลง`);
     }
   }
 
   if (r.rental.length > 0) {
     lines.push('', `🔑 บ้านเช่า (${r.rental.length} แปลง):`);
-    for (const item of r.rental.slice(0, 10)) {
+    for (const item of r.rental.slice(0, 20)) {
       const d = formatThaiShortDate(item.expectedDate, false);
       const status = item.isRentalContracted ? 'ทำสัญญาแล้ว ✅' : 'จองเช่า/รอทำสัญญา';
-      lines.push(`  • ${d} — [${item.projectName}] แปลง ${item.plotLabel} (${status})`);
+      lines.push(`  • [${item.projectName}] แปลง ${item.plotLabel} (${d} | ${status})`);
     }
-    if (r.rental.length > 10) {
-      lines.push(`  … และอีก ${r.rental.length - 10} แปลง`);
+    if (r.rental.length > 20) {
+      lines.push(`  … และอีก ${r.rental.length - 20} แปลง`);
     }
   }
 
@@ -242,7 +242,7 @@ export function formatHandoverDefectsCommand(r: HandoverDefectsReport): string {
   }
 
   lines.push('');
-  for (const p of r.plots.slice(0, 10)) {
+  for (const p of r.plots.slice(0, 20)) {
     const expShort = formatThaiShortDate(p.expectedDate, false);
     const timeTag = p.daysDiffFromToday === 0 ? '🟡 นัดโอนวันนี้' : `นัดโอน ${expShort}`;
     const fm = p.foremanName ? ` | FM: ${p.foremanName}` : '';
@@ -273,8 +273,8 @@ export function formatHandoverDefectsCommand(r: HandoverDefectsReport): string {
     }
   }
 
-  if (r.plots.length > 10) {
-    lines.push('', `… และอีก ${r.plots.length - 10} แปลง (พิมพ์ /แปลง <เลขแปลง> เพื่อเจาะดู)`);
+  if (r.plots.length > 20) {
+    lines.push('', `… และอีก ${r.plots.length - 20} แปลง (พิมพ์ /แปลง <เลขแปลง> เพื่อเจาะดู)`);
   }
 
   return lines.join('\n');
@@ -296,7 +296,7 @@ export function formatDelayedPlotsCommand(r: DelayedPlotsReport): string {
   }
 
   lines.push('');
-  for (const item of r.items.slice(0, 15)) {
+  for (const item of r.items.slice(0, 25)) {
     const flag = item.variancePct <= -15 ? '🔴' : '🟡';
     const proj = showProj ? `[${item.projectName}] ` : '';
     const fm = item.foremanName ? ` | FM: ${item.foremanName}` : '';
@@ -304,8 +304,8 @@ export function formatDelayedPlotsCommand(r: DelayedPlotsReport): string {
       `  ${flag} ${proj}แปลง ${item.plotLabel}: ทำได้ ${fmtPct(item.actualPct)} / แผน ${fmtPct(item.plannedPct)} (${fmtSignedPct(item.variancePct)}${fm})`,
     );
   }
-  if (r.items.length > 15) {
-    lines.push(`  … และอีก ${r.items.length - 15} แปลง`);
+  if (r.items.length > 25) {
+    lines.push(`  … และอีก ${r.items.length - 25} แปลง`);
   }
 
   return lines.join('\n');
