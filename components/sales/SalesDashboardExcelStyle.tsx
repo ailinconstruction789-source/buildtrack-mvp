@@ -983,8 +983,23 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
     const transferMonth = filteredRecords.filter((r: any) => r.transferDate?.startsWith(targetMonthPrefix) && r.transferDate <= targetDate.toISOString().split('T')[0]);
     const cancelMonth = filteredRecords.filter((r: any) => r.cancelDate?.startsWith(targetMonthPrefix) && r.cancelDate <= targetDate.toISOString().split('T')[0]);
 
-    const expectingTransfer = filteredRecords.filter((r: any) => r.expectedTransfer && r.expectedTransfer.startsWith(targetMonthPrefix) && !r.transferDate && (!r.cancelDate || r.cancelDate > targetMonthPrefix));
-    const carriedOverTransfers = filteredRecords.filter((r: any) => r.expectedTransfer && r.expectedTransfer < targetMonthPrefix && !r.transferDate && (!r.cancelDate || r.cancelDate > targetMonthPrefix));
+    const targetDateStr = targetDate.toISOString().split('T')[0];
+    const isCancelledByTargetDate = (r: any) =>
+      (Boolean(r.cancelDate) && r.cancelDate <= targetDateStr) ||
+      (r.stage === 'cancelled' && !r.cancelDate);
+
+    const expectingTransfer = filteredRecords.filter((r: any) =>
+      r.expectedTransfer &&
+      r.expectedTransfer.startsWith(targetMonthPrefix) &&
+      !r.transferDate &&
+      !isCancelledByTargetDate(r)
+    );
+    const carriedOverTransfers = filteredRecords.filter((r: any) =>
+      r.expectedTransfer &&
+      r.expectedTransfer < targetMonthPrefix &&
+      !r.transferDate &&
+      !isCancelledByTargetDate(r)
+    );
 
     // Group sales by plotId
     const salesByPlot = new Map<string, any[]>();
@@ -995,8 +1010,6 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
         salesByPlot.get(pid)!.push(s);
       }
     });
-
-    const targetDateStr = targetDate.toISOString().split('T')[0];
 
     const projectGroups: Record<string, {
       total: number, transferred: number, waiting: number, available: number, priorTransferred: number, rented: number,

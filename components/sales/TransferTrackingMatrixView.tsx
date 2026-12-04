@@ -149,6 +149,47 @@ export default function TransferTrackingMatrixView({
     return null;
   };
 
+  // Helper: detect cancelled purchase sale rows (case-insensitive + crm_stage + cancelled_at)
+  const isCancelledSale = (s: any): boolean => {
+    if (!s) return false;
+    const contractStatus = String(s.contract_status || '').trim().toLowerCase();
+    const crmStage = String(s.crm_stage || s.stage || '').trim().toLowerCase();
+    return (
+      contractStatus === 'cancelled' ||
+      contractStatus === 'canceled' ||
+      crmStage === 'cancelled' ||
+      crmStage === 'canceled' ||
+      Boolean(s.cancelled_at)
+    );
+  };
+
+  // Helper: detect cancelled / lost / moved-out leads
+  const isCancelledOrEndedLead = (l: any): boolean => {
+    if (!l) return false;
+    const st = String(l.status || '').trim().toLowerCase();
+    const rentalSt = String(l.rental_status || '').trim().toLowerCase();
+    const crmSt = String(l.crm_status || '').trim().toLowerCase();
+    return (
+      ['cancelled', 'canceled', 'lost', 'rejected', 'movedout', 'terminated', 'ended'].includes(st) ||
+      ['cancelled', 'canceled', 'movedout', 'terminated', 'ended'].includes(rentalSt) ||
+      crmSt.includes('ยกเลิก') ||
+      crmSt.includes('ย้ายออก') ||
+      crmSt.includes('สิ้นสุดสัญญา')
+    );
+  };
+
+  // Helper: detect active committed (booked/contracted/transferred/rented) leads
+  const isCommittedActiveLead = (l: any): boolean => {
+    if (!l || isCancelledOrEndedLead(l)) return false;
+    const st = String(l.status || '').trim().toLowerCase();
+    const rentalSt = String(l.rental_status || '').trim().toLowerCase();
+    return (
+      Boolean(l.booking_date || l.transferred_date || l.active_rental_contract_id) ||
+      ['reserved', 'booked', 'contracted', 'downpayment', 'documentprep', 'loanprocessing', 'approved', 'transferpending', 'transfer_pending', 'transferred', 'handover', 'rented'].includes(st) ||
+      ['pendingcontract', 'pending_contract', 'active', 'renewed'].includes(rentalSt)
+    );
+  };
+
   // Helper: Extract customer name from highlight_note
   const extractCustomerName = (note?: string | null): string | null => {
     if (!note) return null;
@@ -231,12 +272,39 @@ export default function TransferTrackingMatrixView({
         );
 
         // 2. Active Customer booking / sale / transferred (บ้านรอโอนขาย หรือ โอนแล้ว)
-        const plotSales = allSales.filter(sl => {
-          if (sl.contract_status === 'Cancelled') return false;
+        const matchedPlotSales = allSales.filter(sl => {
           const saleProj = sl.project_name || sl.plots?.project_name;
           if (saleProj && saleProj !== p.project_name) return false;
           return sl.plot_id === p.id || (saleProj === p.project_name && String(sl.plot_id) === String(p.plot_name));
         });
+        const plotSales = matchedPlotSales.filter(sl => !isCancelledSale(sl));
+        const hasOnlyCancelledSales = matchedPlotSales.length > 0 && plotSales.length === 0;
+
+        const custFromPlotNote = extractCustomerName(p.highlight_note);
+        const matchedPlotLeads = allLeads.filter(l => {
+          if (l.project_name && l.project_name !== p.project_name) return false;
+          if (l.interested_plot_id === p.id) return true;
+          if (l.interested_plot_name && String(l.interested_plot_name) === String(p.plot_name)) return true;
+          if (String(l.interested_plot_id) === `${p.project_name}-${p.plot_name}`) return true;
+          if (custFromPlotNote && l.customer_name && l.customer_name.trim() === custFromPlotNote.trim()) return true;
+          return false;
+        });
+        const activePlotLeads = matchedPlotLeads.filter(l => isCommittedActiveLead(l));
+        const hasOnlyCancelledLeads = matchedPlotLeads.some(l => isCancelledOrEndedLead(l)) && activePlotLeads.length === 0;
+
+        // If every linked sale/lead on this plot is cancelled and there is no active sale/lead/rental,
+        // do NOT admit the plot based on stale plot flags (has_customer / highlight_note / sale_status).
+        const isTransferredPlotStatus = (p.sale_status || '').toLowerCase() === 'transferred';
+        if (
+          !isRental &&
+          !isTransferredPlotStatus &&
+          plotSales.length === 0 &&
+          activePlotLeads.length === 0 &&
+          (hasOnlyCancelledSales || hasOnlyCancelledLeads)
+        ) {
+          return false;
+        }
+
         const hasCustomer = Boolean(p.has_customer);
         const isReservedOrTransferred = ['booked', 'contracted', 'reserved', 'transfer_pending', 'transferred'].includes((p.sale_status || '').toLowerCase());
         const hasSalesRecord = plotSales.length > 0;
@@ -584,31 +652,48 @@ export default function TransferTrackingMatrixView({
 
         return false;
       });
-      const sale = matchedSales.find(s => s.contract_status !== 'Cancelled') || matchedSales[0];
+      const activeSales = matchedSales.filter(s => !isCancelledSale(s));
+      const sale = activeSales[0] || null;
+      const hasOnlyCancelledSales = matchedSales.length > 0 && activeSales.length === 0;
 
-      // Match lead: MUST strictly match project_name
+      // Match lead: MUST strictly match project_name and exclude cancelled/ended leads
       const custFromPlot = extractCustomerName(plot.highlight_note);
-      const lead = sale?.lead_id
-        ? leads.find(l => l.id === sale.lead_id && (!l.project_name || l.project_name === plot.project_name))
-        : leads.find(l => {
-            // Strict guard: lead's project must match plot's project
-            if (l.project_name && l.project_name !== plot.project_name) return false;
+      const activeLeads = leads.filter(l => !isCancelledOrEndedLead(l));
+      const matchedAllLeads = leads.filter(l => {
+        // Strict guard: lead's project must match plot's project
+        if (l.project_name && l.project_name !== plot.project_name) return false;
 
-            if (l.interested_plot_id === plot.id) return true;
-            if (String(l.interested_plot_name) === String(plot.plot_name)) return true;
-            if (String(l.interested_plot_id) === `${plot.project_name}-${plot.plot_name}`) return true;
-            if (custFromPlot && l.customer_name && (l.customer_name.trim() === custFromPlot.trim())) return true;
-            return false;
-          });
+        if (l.interested_plot_id === plot.id) return true;
+        if (l.interested_plot_name && String(l.interested_plot_name) === String(plot.plot_name)) return true;
+        if (String(l.interested_plot_id) === `${plot.project_name}-${plot.plot_name}`) return true;
+        if (custFromPlot && l.customer_name && (l.customer_name.trim() === custFromPlot.trim())) return true;
+        return false;
+      });
+      const matchedActiveLeads = matchedAllLeads.filter(l => isCommittedActiveLead(l));
+      const linkedRawLead = sale?.lead_id
+        ? leads.find(l => l.id === sale.lead_id && (!l.project_name || l.project_name === plot.project_name))
+        : null;
+      const isSaleLinkedLeadCancelled = Boolean(
+        linkedRawLead &&
+        isCancelledOrEndedLead(linkedRawLead) &&
+        !['transferred', 'handover'].includes(String(sale?.contract_status || sale?.crm_stage || sale?.stage || '').toLowerCase())
+      );
+      const lead = sale?.lead_id
+        ? activeLeads.find(l => l.id === sale.lead_id && (!l.project_name || l.project_name === plot.project_name)) || null
+        : matchedActiveLeads[0] || null;
+      const hasOnlyCancelledLeads = matchedAllLeads.some(l => isCancelledOrEndedLead(l)) && matchedActiveLeads.length === 0;
 
       // Rental contract resolution (บ้านเช่า)
-      const rentalContract = rentalContracts
-        .filter(rc => {
-          if (['Cancelled', 'MovedOut'].includes(rc.status || '')) return false;
-          if (rc.project_name && rc.project_name !== plot.project_name) return false;
-          return String(rc.plot_id) === String(plot.id) || (rc.plot_name && String(rc.plot_name) === String(plot.plot_name));
-        })
+      const matchedAllRentalContracts = rentalContracts.filter(rc => {
+        if (rc.project_name && rc.project_name !== plot.project_name) return false;
+        return String(rc.plot_id) === String(plot.id) || (rc.plot_name && String(rc.plot_name) === String(plot.plot_name));
+      });
+      const activeRentalContracts = matchedAllRentalContracts.filter(
+        rc => !['cancelled', 'canceled', 'movedout', 'ended', 'terminated'].includes(String(rc.status || '').trim().toLowerCase())
+      );
+      const rentalContract = activeRentalContracts
         .sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime())[0];
+      const hasOnlyEndedRentalContracts = matchedAllRentalContracts.length > 0 && activeRentalContracts.length === 0;
 
       const isRental = isRentalPlot(plot) || Boolean(rentalContract);
 
@@ -640,11 +725,19 @@ export default function TransferTrackingMatrixView({
         null;
 
       const isPlotTransferred = (plot.sale_status || '').toLowerCase() === 'transferred';
-      const isSaleTransferred = ['transferred', 'handover'].includes((sale?.contract_status || sale?.stage || sale?.crm_stage || '').toLowerCase());
-      const isLeadTransferred = (lead?.status || '').toLowerCase() === 'transferred';
-      const isNoteTransferred = Boolean(plot.highlight_note && /โอนแล้ว/i.test(plot.highlight_note));
+      const isSaleTransferred = Boolean(sale && ['transferred', 'handover'].includes((sale.contract_status || sale.stage || sale.crm_stage || '').toLowerCase()));
+      const isLeadTransferred = Boolean(lead && (lead.status || '').toLowerCase() === 'transferred');
+      const isNoteTransferred = Boolean(!hasOnlyCancelledSales && !hasOnlyCancelledLeads && plot.highlight_note && /โอนแล้ว/i.test(plot.highlight_note));
 
       const isTransferred = isRental ? false : (isPlotTransferred || isSaleTransferred || isLeadTransferred || isNoteTransferred);
+      const isCancelled = Boolean(
+        !isTransferred &&
+        !rentalContract &&
+        (
+          isSaleLinkedLeadCancelled ||
+          (!sale && !lead && (hasOnlyCancelledSales || hasOnlyCancelledLeads || hasOnlyEndedRentalContracts))
+        )
+      );
 
       const isRentalContracted = !isRental ? false : (
         Boolean(rentalContract && ['active', 'renewed', 'convertedtobuy'].includes((rentalContract.status || 'active').toLowerCase())) ||
@@ -809,6 +902,7 @@ export default function TransferTrackingMatrixView({
         imageUrl: plot.overview_image_url || null,
         isRental,
         isRentalContracted,
+        isCancelled,
         hasCustomer: Boolean(plot.has_customer || sale || lead || rentalContract || customerName !== '-'),
         customerName,
         
@@ -876,6 +970,9 @@ export default function TransferTrackingMatrixView({
   // 1. Scoped Rows: Filter Rows based on Project, Search, and Month Range
   const scopedRows = useMemo(() => {
     return rows.filter(row => {
+      // 0. Exclude cancelled deals / ended rentals without a new active customer
+      if (row.isCancelled) return false;
+
       // 1. Project Filter
       if (selectedProject !== 'all' && row.projectName !== selectedProject) return false;
 

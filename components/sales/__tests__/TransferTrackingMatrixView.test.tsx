@@ -320,4 +320,217 @@ describe('TransferTrackingMatrixView Component', () => {
     fireEvent.click(signedBadge.closest('td')!);
     expect(screen.getByText('ทำสัญญาแล้ว')).toBeDefined();
   });
+
+  it('excludes cancelled sales, cancelled leads, stale highlight_note, and out-of-sync sales whose linked lead is Cancelled (e.g. แปลง 52 ไอลิน 4), while keeping re-booked plots', async () => {
+    const { supabase } = await import('@/lib/supabase');
+    const mockSupabase = supabase as any;
+    const { ym } = getCurrentBangkokYM();
+
+    mockSupabase.from.mockImplementation((table: string) => {
+      if (table === 'projects') {
+        return {
+          select: vi.fn().mockReturnValue({
+            order: vi.fn().mockResolvedValue({ data: [{ name: 'ไอลิน 4', is_closed: false }] })
+          })
+        };
+      }
+      if (table === 'plots') {
+        const plotData = [
+          // Plot 52: Cancelled sale + cancelled lead + stale has_customer/highlight_note
+          {
+            id: 'ไอลิน 4-52',
+            plot_name: '52',
+            project_name: 'ไอลิน 4',
+            sale_status: 'Booked',
+            has_customer: true,
+            highlight_note: `ลูกค้า: คุณเก่า คาดโอน ${ym}-15`,
+            house_types: { type_name: 'บ้านเดี่ยว', is_infrastructure: false }
+          },
+          // Plot 53: Out-of-sync sale (still Reserved) whose linked lead is Cancelled
+          {
+            id: 'ไอลิน 4-53',
+            plot_name: '53',
+            project_name: 'ไอลิน 4',
+            sale_status: 'ready_for_sale',
+            has_customer: true,
+            highlight_note: 'จอง: คุณยกเลิกฝั่งลีด',
+            house_types: { type_name: 'บ้านเดี่ยว', is_infrastructure: false }
+          },
+          // Plot 54: Cancelled sale + new Visit-only lead (not booked yet) + stale note
+          {
+            id: 'ไอลิน 4-54',
+            plot_name: '54',
+            project_name: 'ไอลิน 4',
+            sale_status: 'ready_for_sale',
+            has_customer: false,
+            highlight_note: `จอง: คุณเก่า2 คาดโอน ${ym}-18`,
+            house_types: { type_name: 'บ้านเดี่ยว', is_infrastructure: false }
+          },
+          // Plot 55: Cancelled first customer, then re-booked by active new customer B
+          {
+            id: 'ไอลิน 4-55',
+            plot_name: '55',
+            project_name: 'ไอลิน 4',
+            sale_status: 'ready_for_sale',
+            has_customer: true,
+            highlight_note: 'จอง: คุณใหม่',
+            house_types: { type_name: 'บ้านเดี่ยว', is_infrastructure: false }
+          }
+        ];
+        const chain: any = {
+          then: (resolve: any) => Promise.resolve({ data: plotData }).then(resolve),
+          eq: vi.fn().mockResolvedValue({ data: plotData }),
+          in: vi.fn().mockResolvedValue({ data: plotData }),
+          order: vi.fn().mockResolvedValue({ data: plotData })
+        };
+        return { select: vi.fn().mockReturnValue(chain) };
+      }
+      if (table === 'sales') {
+        const salesRows = [
+          {
+            id: 'sale-52',
+            lead_id: 'lead-52',
+            plot_id: 'ไอลิน 4-52',
+            project_name: 'ไอลิน 4',
+            expected_transfer_date: `${ym}-15`,
+            contract_status: 'Cancelled',
+            crm_stage: 'cancelled',
+            cancelled_at: `${ym}-02T08:00:00Z`
+          },
+          {
+            id: 'sale-53',
+            lead_id: 'lead-53',
+            plot_id: 'ไอลิน 4-53',
+            project_name: 'ไอลิน 4',
+            expected_transfer_date: `${ym}-16`,
+            contract_status: 'Reserved',
+            crm_stage: 'booked'
+          },
+          {
+            id: 'sale-54',
+            lead_id: 'lead-54-old',
+            plot_id: 'ไอลิน 4-54',
+            project_name: 'ไอลิน 4',
+            expected_transfer_date: `${ym}-18`,
+            contract_status: 'cancelled',
+            crm_stage: 'cancelled'
+          },
+          {
+            id: 'sale-55-old',
+            lead_id: 'lead-55-old',
+            plot_id: 'ไอลิน 4-55',
+            project_name: 'ไอลิน 4',
+            expected_transfer_date: `${ym}-10`,
+            contract_status: 'Cancelled',
+            crm_stage: 'cancelled'
+          },
+          {
+            id: 'sale-55-new',
+            lead_id: 'lead-55-new',
+            plot_id: 'ไอลิน 4-55',
+            project_name: 'ไอลิน 4',
+            expected_transfer_date: `${ym}-25`,
+            contract_status: 'Contracted',
+            crm_stage: 'transfer_pending'
+          }
+        ];
+        const chain: any = {
+          then: (resolve: any) => Promise.resolve({ data: salesRows }).then(resolve),
+          order: vi.fn().mockReturnThis(),
+          range: vi.fn().mockResolvedValue({ data: salesRows }),
+        };
+        return { select: vi.fn().mockReturnValue(chain) };
+      }
+      if (table === 'leads') {
+        const leadRows = [
+          {
+            id: 'lead-52',
+            customer_name: 'คุณเก่า',
+            project_name: 'ไอลิน 4',
+            interested_plot_id: 'ไอลิน 4-52',
+            interested_plot_name: '52',
+            status: 'Cancelled',
+            expected_transfer_date: `${ym}-15`
+          },
+          {
+            id: 'lead-53',
+            customer_name: 'คุณยกเลิกฝั่งลีด',
+            project_name: 'ไอลิน 4',
+            interested_plot_id: 'ไอลิน 4-53',
+            interested_plot_name: '53',
+            status: 'Cancelled',
+            expected_transfer_date: `${ym}-16`
+          },
+          {
+            id: 'lead-54-old',
+            customer_name: 'คุณเก่า2',
+            project_name: 'ไอลิน 4',
+            interested_plot_id: 'ไอลิน 4-54',
+            interested_plot_name: '54',
+            status: 'Cancelled'
+          },
+          {
+            id: 'lead-54-visit',
+            customer_name: 'คุณเยี่ยมชม',
+            project_name: 'ไอลิน 4',
+            interested_plot_id: 'ไอลิน 4-54',
+            interested_plot_name: '54',
+            status: 'Visit'
+          },
+          {
+            id: 'lead-55-old',
+            customer_name: 'คุณเก่า55',
+            project_name: 'ไอลิน 4',
+            interested_plot_id: 'ไอลิน 4-55',
+            interested_plot_name: '55',
+            status: 'Cancelled'
+          },
+          {
+            id: 'lead-55-new',
+            customer_name: 'คุณใหม่',
+            project_name: 'ไอลิน 4',
+            interested_plot_id: 'ไอลิน 4-55',
+            interested_plot_name: '55',
+            status: 'Contracted',
+            booking_date: `${ym}-01`,
+            expected_transfer_date: `${ym}-25`
+          }
+        ];
+        const chain: any = {
+          then: (resolve: any) => Promise.resolve({ data: leadRows }).then(resolve),
+          order: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          range: vi.fn().mockResolvedValue({ data: leadRows }),
+        };
+        return { select: vi.fn().mockReturnValue(chain) };
+      }
+      return {
+        select: vi.fn(() => {
+          const emptyChain: any = {
+            then: (resolve: any) => Promise.resolve({ data: [] }).then(resolve),
+            order: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockReturnThis(),
+            in: vi.fn().mockReturnThis(),
+            range: vi.fn().mockResolvedValue({ data: [] }),
+          };
+          return emptyChain;
+        })
+      };
+    });
+
+    render(<TransferTrackingMatrixView initialProjectName="ไอลิน 4" />);
+
+    // Re-booked plot 55 MUST appear with new customer
+    expect(await screen.findByText('55')).toBeDefined();
+    expect(screen.getByText(/คุณใหม่/)).toBeDefined();
+
+    // Cancelled plots 52, 53, 54 MUST NOT appear
+    expect(screen.queryByText('52')).toBeNull();
+    expect(screen.queryByText('53')).toBeNull();
+    expect(screen.queryByText('54')).toBeNull();
+    expect(screen.queryByText(/คุณเก่า/)).toBeNull();
+    expect(screen.queryByText(/คุณยกเลิกฝั่งลีด/)).toBeNull();
+    expect(screen.queryByText(/คุณเยี่ยมชม/)).toBeNull();
+    expect(screen.getByText(/รอโอนกรรมสิทธิ์ \(1\)/i)).toBeDefined();
+  });
 });
