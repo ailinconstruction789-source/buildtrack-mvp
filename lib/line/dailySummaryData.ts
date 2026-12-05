@@ -48,6 +48,19 @@ export interface RawPlotRow {
   inspection_round1_status?: string | null;
   inspection_round2_date?: string | null;
   inspection_round2_status?: string | null;
+  permit_status?: string | null;
+  permit_date?: string | null;
+  registration_status?: string | null;
+  water_meter_status?: string | null;
+  water_meter_date?: string | null;
+  water_meter_installed_date?: string | null;
+  water_meter_meter_no?: string | null;
+  water_meter_image_url?: string | null;
+  electric_meter_status?: string | null;
+  electric_meter_date?: string | null;
+  electric_meter_installed_date?: string | null;
+  electric_meter_meter_no?: string | null;
+  electric_meter_image_url?: string | null;
 }
 
 export interface RawHouseTypeRow {
@@ -1292,7 +1305,7 @@ export async function fetchDailySummaryRawData(
     fetchAllRows<RawPlotRow>(
       supabase,
       'plots',
-      'id, plot_name, project_name, house_type_id, is_completed, sale_status, has_customer, foreman_name, highlight_note, rental_program, current_tenant_name, lease_start_date, paused_for_sale_at, registration_date, handover_cycle, handover_status, handover_completed_at, handover_foreman_name, inspection_round1_date, inspection_round1_status, inspection_round2_date, inspection_round2_status',
+      'id, plot_name, project_name, house_type_id, is_completed, sale_status, has_customer, foreman_name, highlight_note, rental_program, current_tenant_name, lease_start_date, paused_for_sale_at, registration_date, registration_status, permit_status, permit_date, water_meter_status, water_meter_date, water_meter_installed_date, water_meter_meter_no, water_meter_image_url, electric_meter_status, electric_meter_date, electric_meter_installed_date, electric_meter_meter_no, electric_meter_image_url, handover_cycle, handover_status, handover_completed_at, handover_foreman_name, inspection_round1_date, inspection_round1_status, inspection_round2_date, inspection_round2_status',
     ),
     fetchAllRows<RawHouseTypeRow>(supabase, 'house_types', 'id, type_name, is_infrastructure', {
       optional: true,

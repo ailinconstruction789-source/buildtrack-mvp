@@ -6,6 +6,8 @@ import {
 } from '@/lib/line/dailySummaryData';
 import { formatDailySummaryText } from '@/lib/line/dailySummaryFormatter';
 import {
+  buildAdminDocReport,
+  buildCompletedHousesReport,
   buildDelayedPlotsReport,
   buildExpectedTransfersReport,
   buildFollowUpReport,
@@ -19,7 +21,9 @@ import {
   type ParsedLineCommand,
 } from '@/lib/line/lineCommands';
 import {
+  formatAdminDocCommand,
   formatBookingsCommand,
+  formatCompletedHousesCommand,
   formatDelayedPlotsCommand,
   formatExpectedTransfersCommand,
   formatFollowUpCommand,
@@ -94,6 +98,10 @@ async function executeOperationalCommand(cmd: Exclude<ParsedLineCommand, { kind:
       return formatFollowUpCommand(buildFollowUpReport(raw));
     case 'plot_detail':
       return formatPlotDetailCommand(buildPlotDetailReport(raw, cmd.query));
+    case 'completed_houses':
+      return formatCompletedHousesCommand(buildCompletedHousesReport(raw, cmd.rawArgs));
+    case 'admin_doc':
+      return formatAdminDocCommand(buildAdminDocReport(raw, cmd.docType, cmd.rawArgs));
   }
 }
 

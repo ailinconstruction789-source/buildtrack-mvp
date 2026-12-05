@@ -8,6 +8,7 @@ import {
 } from './bangkokDate';
 import {
   buildInspectionQueueFallback,
+  comparePlotLabel,
   compareProjectName,
   compareProjectPlot,
   computeTaskPlannedProgress,
@@ -22,6 +23,8 @@ import {
   type RawSaleRow,
 } from './dailySummaryData';
 
+export type AdminDocType = 'permit' | 'registration' | 'water_meter' | 'electric_meter';
+
 export type ParsedLineCommand =
   | { kind: 'summary' }
   | { kind: 'qc' }
@@ -33,6 +36,8 @@ export type ParsedLineCommand =
   | { kind: 'stock' }
   | { kind: 'follow_up' }
   | { kind: 'plot_detail'; query: string }
+  | { kind: 'completed_houses'; rawArgs: string }
+  | { kind: 'admin_doc'; docType: AdminDocType; rawArgs: string }
   | { kind: 'help' }
   | { kind: 'group_id' };
 
@@ -75,6 +80,19 @@ export function parseLineCommand(rawText: string): ParsedLineCommand | null {
     case '/แปลง':
     case '/plot':
       return { kind: 'plot_detail', query: rest };
+    case '/บ้านเสร็จ':
+      return { kind: 'completed_houses', rawArgs: rest };
+    case '/ทะเบียนบ้าน':
+      return { kind: 'admin_doc', docType: 'registration', rawArgs: rest };
+    case '/ใบอนุญาต':
+      return { kind: 'admin_doc', docType: 'permit', rawArgs: rest };
+    case '/มิเตอร์น้ำ':
+    case '/ประปา':
+      return { kind: 'admin_doc', docType: 'water_meter', rawArgs: rest };
+    case '/มิเตอร์ไฟ':
+    case '/มิเตอร์ไฟฟ้า':
+    case '/ไฟฟ้า':
+      return { kind: 'admin_doc', docType: 'electric_meter', rawArgs: rest };
     case '/คำสั่ง':
     case '/เมนู':
     case '/help':
@@ -259,6 +277,10 @@ export interface PlotDetailItem {
   bankStatus: string | null;
   expectedTransferDate: string | null;
   agentName: string | null;
+  permitBadge: string;
+  registrationBadge: string;
+  waterMeterBadge: string;
+  electricMeterBadge: string;
 }
 
 export interface PlotDetailReport {
@@ -266,6 +288,58 @@ export interface PlotDetailReport {
   query: string;
   matches: PlotDetailItem[];
   totalMatched: number;
+}
+
+export interface CompletedHousePlotItem {
+  plotLabel: string;
+  found: boolean;
+  isCompleted: boolean;
+  isTransferred: boolean;
+  actualPct: number;
+  saleStatusLabel: string;
+  qcPendingCount: number;
+}
+
+export interface CompletedHousesReport {
+  reportDate: string;
+  rawArgs: string;
+  projectName: string | null;
+  availableProjects: string[];
+  mode: 'project_all' | 'selected_plots';
+  totalPlotsInProject: number;
+  completedNotTransferred: CompletedHousePlotItem[];
+  transferred: CompletedHousePlotItem[];
+  selectedItems: CompletedHousePlotItem[];
+}
+
+export type AdminDocBucket = 'done' | 'paid' | 'in_progress' | 'not_started';
+
+export interface AdminDocPlotItem {
+  plotLabel: string;
+  found: boolean;
+  bucket: AdminDocBucket;
+  docStatusLabel: string;
+  docIcon: string;
+  docDate: string | null;
+  meterNo: string | null;
+  isHouseCompleted: boolean;
+  actualPct: number;
+}
+
+export interface AdminDocReport {
+  reportDate: string;
+  docType: AdminDocType;
+  rawArgs: string;
+  projectName: string | null;
+  availableProjects: string[];
+  mode: 'project_all' | 'selected_plots';
+  totalPlotsInProject: number;
+  doneItems: AdminDocPlotItem[];
+  paidItems: AdminDocPlotItem[];
+  inProgressItems: AdminDocPlotItem[];
+  notStartedCount: number;
+  completedHouseNotStarted: AdminDocPlotItem[];
+  selectedItems: AdminDocPlotItem[];
 }
 
 const THAI_FULL_MONTHS = [
@@ -1377,6 +1451,10 @@ export function buildPlotDetailReport(
       bankStatus: sale?.bank_status || null,
       expectedTransferDate: toBangkokDateString(sale?.expected_transfer_date),
       agentName: resolveAgentName(lead),
+      permitBadge: evaluateAdminDocStatus(plot, 'permit').icon,
+      registrationBadge: evaluateAdminDocStatus(plot, 'registration').icon,
+      waterMeterBadge: evaluateAdminDocStatus(plot, 'water_meter').icon,
+      electricMeterBadge: evaluateAdminDocStatus(plot, 'electric_meter').icon,
     };
   });
 
@@ -1385,5 +1463,438 @@ export function buildPlotDetailReport(
     query: cleanQuery,
     matches,
     totalMatched: matchedPlots.length,
+  };
+}
+
+function evaluateAdminDocStatus(
+  plot: RawPlotRow,
+  docType: AdminDocType,
+): {
+  bucket: AdminDocBucket;
+  label: string;
+  icon: string;
+  date: string | null;
+  meterNo: string | null;
+} {
+  if (docType === 'water_meter' || docType === 'electric_meter') {
+    const isWater = docType === 'water_meter';
+    const rawStatus = String(
+      (isWater ? plot.water_meter_status : plot.electric_meter_status) || 'NotStarted',
+    ).trim();
+    const imgUrl = isWater ? plot.water_meter_image_url : plot.electric_meter_image_url;
+    const meterNo = (isWater ? plot.water_meter_meter_no : plot.electric_meter_meter_no) || null;
+    const date = toBangkokDateString(
+      isWater
+        ? plot.water_meter_installed_date || plot.water_meter_date
+        : plot.electric_meter_installed_date || plot.electric_meter_date,
+    );
+
+    if (rawStatus === 'Received') {
+      return { bucket: 'done', label: 'ได้รับแล้ว', icon: '✅', date, meterNo };
+    }
+    if (rawStatus === 'Installed' || Boolean(imgUrl)) {
+      return { bucket: 'done', label: 'ติดตั้งแล้ว', icon: '✅', date, meterNo };
+    }
+    if (rawStatus === 'Paid') {
+      return { bucket: 'paid', label: 'จ่ายเงินแล้ว (รอติดตั้ง)', icon: '💳', date, meterNo };
+    }
+    if (rawStatus === 'Waiting') {
+      return { bucket: 'in_progress', label: 'รอผล', icon: '🟠', date, meterNo };
+    }
+    if (rawStatus === 'Submitting') {
+      return { bucket: 'in_progress', label: 'กำลังยื่นเรื่อง', icon: '🟡', date, meterNo };
+    }
+    return { bucket: 'not_started', label: 'ยังไม่ดำเนินการ', icon: '⚪', date: null, meterNo };
+  }
+
+  const isPermit = docType === 'permit';
+  const rawStatus = String(
+    (isPermit ? plot.permit_status : plot.registration_status) || 'NotStarted',
+  ).trim();
+  const date = toBangkokDateString(isPermit ? plot.permit_date : plot.registration_date);
+
+  if (rawStatus === 'Received') {
+    return { bucket: 'done', label: 'ได้รับแล้ว', icon: '✅', date, meterNo: null };
+  }
+  if (rawStatus === 'Waiting') {
+    return { bucket: 'in_progress', label: 'รอผล', icon: '🟠', date, meterNo: null };
+  }
+  if (rawStatus === 'Submitting') {
+    return { bucket: 'in_progress', label: 'กำลังยื่นเอกสาร', icon: '🟡', date, meterNo: null };
+  }
+  return { bucket: 'not_started', label: 'ยังไม่ดำเนินการ', icon: '⚪', date: null, meterNo: null };
+}
+
+/**
+ * Matches a known project name prefix (ignoring spaces, e.g. "ไอลิน 6" === "ไอลิน6")
+ * and extracts optional comma/space-separated plot numbers after it.
+ */
+export function parseProjectAndPlotsArg(
+  rawArgs: string,
+  knownProjectNames: string[],
+): { projectName: string | null; requestedPlots: string[] } {
+  const trimmed = (rawArgs || '').trim();
+  if (!trimmed) {
+    return { projectName: null, requestedPlots: [] };
+  }
+
+  // Sort candidates longest normalized key first so e.g. "ไอลิน 4" beats any shorter prefix
+  const candidates = [...knownProjectNames].sort(
+    (a, b) => normalizeProjectKey(b).length - normalizeProjectKey(a).length,
+  );
+
+  for (const projName of candidates) {
+    const targetKey = normalizeProjectKey(projName);
+    if (!targetKey) continue;
+
+    let acc = '';
+    let idx = 0;
+    while (idx < trimmed.length && acc.length < targetKey.length) {
+      const ch = trimmed[idx];
+      if (!/\s/.test(ch)) {
+        acc += ch.toLowerCase();
+      }
+      idx++;
+    }
+
+    if (acc === targetKey) {
+      const nextChar = idx < trimmed.length ? trimmed[idx] : '';
+      if (nextChar === '' || /[\s,]/.test(nextChar)) {
+        const rest = trimmed.slice(idx).trim();
+        const plotTokens = rest
+          .split(/[\s,]+/)
+          .map((t) => t.trim())
+          .filter(Boolean);
+        // Deduplicate while preserving unique plot numbers
+        const seen = new Set<string>();
+        const unique: string[] = [];
+        for (const tok of plotTokens) {
+          const nk = normalizePlotSearch(tok);
+          if (nk && !seen.has(nk)) {
+            seen.add(nk);
+            unique.push(tok);
+          }
+        }
+        return { projectName: projName, requestedPlots: unique };
+      }
+    }
+  }
+
+  return { projectName: null, requestedPlots: [] };
+}
+
+function getAllSelectableProjects(raw: DailySummaryRawData): {
+  openCommercialNames: string[];
+  allProjectNames: string[];
+} {
+  const { openCommercialNames } = getScopedProjects(raw);
+  const allNamesSet = new Set<string>(openCommercialNames);
+  for (const p of raw.projects || []) {
+    if (p?.name && !isExternalProject(p)) {
+      allNamesSet.add(String(p.name));
+    }
+  }
+  return {
+    openCommercialNames,
+    allProjectNames: Array.from(allNamesSet).sort(compareProjectName),
+  };
+}
+
+function getProjectNonInfraPlots(raw: DailySummaryRawData, projectName: string): RawPlotRow[] {
+  const pKey = normalizeProjectKey(projectName);
+  const houseTypeById = new Map<string, { type_name?: string | null; is_infrastructure?: boolean | null }>();
+  for (const ht of raw.houseTypes || []) {
+    houseTypeById.set(String(ht.id), ht);
+  }
+  return (raw.plots || [])
+    .filter((pl) => {
+      if (normalizeProjectKey(pl.project_name) !== pKey) return false;
+      const ht = pl.house_type_id ? houseTypeById.get(String(pl.house_type_id)) : undefined;
+      if (ht?.is_infrastructure || ht?.type_name === 'สาธารณูปโภค') return false;
+      return true;
+    })
+    .sort((a, b) => comparePlotLabel(String(a.plot_name || a.id), String(b.plot_name || b.id)));
+}
+
+function findPlotInProject(projectPlots: RawPlotRow[], token: string): RawPlotRow | undefined {
+  const normTok = normalizePlotSearch(token);
+  if (!normTok) return undefined;
+  return (
+    projectPlots.find(
+      (p) =>
+        normalizePlotSearch(p.plot_name || p.id) === normTok ||
+        normalizePlotSearch(p.id) === normTok,
+    ) ||
+    projectPlots.find((p) => {
+      const label = normalizePlotSearch(p.plot_name || p.id);
+      return label.endsWith(normTok) && /^\d+$/.test(normTok);
+    })
+  );
+}
+
+function isHouseConstructionCompleted(plot: RawPlotRow, actualPct: number): boolean {
+  return (
+    isPlotCompleted(plot) ||
+    actualPct >= 100 ||
+    (plot.sale_status || '').toLowerCase() === 'ready_for_sale' ||
+    plot.handover_status === 'completed'
+  );
+}
+
+export function buildCompletedHousesReport(
+  raw: DailySummaryRawData,
+  rawArgs: string,
+  reportDate?: string | Date,
+): CompletedHousesReport {
+  const window = getBangkokDayWindow(reportDate);
+  const { openCommercialNames, allProjectNames } = getAllSelectableProjects(raw);
+  const { projectName, requestedPlots } = parseProjectAndPlotsArg(rawArgs, allProjectNames);
+
+  if (!projectName) {
+    return {
+      reportDate: window.dateStr,
+      rawArgs: (rawArgs || '').trim(),
+      projectName: null,
+      availableProjects: openCommercialNames,
+      mode: 'project_all',
+      totalPlotsInProject: 0,
+      completedNotTransferred: [],
+      transferred: [],
+      selectedItems: [],
+    };
+  }
+
+  const projectPlots = getProjectNonInfraPlots(raw, projectName);
+  const plotById = new Map<string, RawPlotRow>(projectPlots.map((p) => [String(p.id), p]));
+  const calcProgress = createPlotProgressCalculator(raw, window.dateStr);
+
+  const queueRows =
+    raw.inspectionQueue && raw.inspectionQueue.length > 0
+      ? raw.inspectionQueue
+      : buildInspectionQueueFallback(raw.assignments || [], plotById);
+
+  const qcCountByPlot = new Map<string, number>();
+  for (const q of queueRows) {
+    if (q.statusFor !== 'QC') continue;
+    const pid = String(q.plot_id);
+    if (!plotById.has(pid)) continue;
+    qcCountByPlot.set(pid, (qcCountByPlot.get(pid) || 0) + 1);
+  }
+
+  const activeSaleByPlot = new Map<string, RawSaleRow>();
+  for (const s of raw.sales || []) {
+    if (!s.plot_id) continue;
+    if (isCancelledStatus(s.contract_status, s.crm_stage) || s.cancelled_at) continue;
+    if (!activeSaleByPlot.has(String(s.plot_id))) {
+      activeSaleByPlot.set(String(s.plot_id), s);
+    }
+  }
+
+  const buildItem = (plot: RawPlotRow): CompletedHousePlotItem => {
+    const pid = String(plot.id);
+    const { actualPct } = calcProgress(plot);
+    const transferred = isPlotCompleted(plot);
+    const completed = isHouseConstructionCompleted(plot, actualPct);
+    const sale = activeSaleByPlot.get(pid);
+
+    let saleStatusLabel = 'ว่างพร้อมขาย';
+    if (transferred) {
+      saleStatusLabel = 'โอนแล้ว';
+    } else if (isMatrixRentalPlot(plot)) {
+      saleStatusLabel = 'เช่า';
+    } else if (sale || plot.has_customer || ['booked', 'reserved', 'contracted', 'transfer_pending'].includes((plot.sale_status || '').toLowerCase())) {
+      saleStatusLabel = 'จอง/รอโอน';
+    } else if ((plot.sale_status || '').toLowerCase() === 'ready_for_sale' || completed) {
+      saleStatusLabel = 'พร้อมขาย';
+    }
+
+    return {
+      plotLabel: String(plot.plot_name || plot.id),
+      found: true,
+      isCompleted: completed,
+      isTransferred: transferred,
+      actualPct: completed ? 100 : Math.round(actualPct),
+      saleStatusLabel,
+      qcPendingCount: qcCountByPlot.get(pid) || 0,
+    };
+  };
+
+  if (requestedPlots.length > 0) {
+    const selectedItems = requestedPlots
+      .map((tok): CompletedHousePlotItem => {
+        const matched = findPlotInProject(projectPlots, tok);
+        if (!matched) {
+          return {
+            plotLabel: tok,
+            found: false,
+            isCompleted: false,
+            isTransferred: false,
+            actualPct: 0,
+            saleStatusLabel: '',
+            qcPendingCount: 0,
+          };
+        }
+        return buildItem(matched);
+      })
+      .sort((a, b) => comparePlotLabel(a.plotLabel, b.plotLabel));
+
+    return {
+      reportDate: window.dateStr,
+      rawArgs: (rawArgs || '').trim(),
+      projectName,
+      availableProjects: openCommercialNames,
+      mode: 'selected_plots',
+      totalPlotsInProject: projectPlots.length,
+      completedNotTransferred: [],
+      transferred: [],
+      selectedItems,
+    };
+  }
+
+  const completedNotTransferred: CompletedHousePlotItem[] = [];
+  const transferred: CompletedHousePlotItem[] = [];
+
+  for (const plot of projectPlots) {
+    const item = buildItem(plot);
+    if (!item.isCompleted) continue;
+    if (item.isTransferred) transferred.push(item);
+    else completedNotTransferred.push(item);
+  }
+
+  return {
+    reportDate: window.dateStr,
+    rawArgs: (rawArgs || '').trim(),
+    projectName,
+    availableProjects: openCommercialNames,
+    mode: 'project_all',
+    totalPlotsInProject: projectPlots.length,
+    completedNotTransferred,
+    transferred,
+    selectedItems: [],
+  };
+}
+
+export function buildAdminDocReport(
+  raw: DailySummaryRawData,
+  docType: AdminDocType,
+  rawArgs: string,
+  reportDate?: string | Date,
+): AdminDocReport {
+  const window = getBangkokDayWindow(reportDate);
+  const { openCommercialNames, allProjectNames } = getAllSelectableProjects(raw);
+  const { projectName, requestedPlots } = parseProjectAndPlotsArg(rawArgs, allProjectNames);
+
+  if (!projectName) {
+    return {
+      reportDate: window.dateStr,
+      docType,
+      rawArgs: (rawArgs || '').trim(),
+      projectName: null,
+      availableProjects: openCommercialNames,
+      mode: 'project_all',
+      totalPlotsInProject: 0,
+      doneItems: [],
+      paidItems: [],
+      inProgressItems: [],
+      notStartedCount: 0,
+      completedHouseNotStarted: [],
+      selectedItems: [],
+    };
+  }
+
+  const projectPlots = getProjectNonInfraPlots(raw, projectName);
+  const calcProgress = createPlotProgressCalculator(raw, window.dateStr);
+
+  const buildDocItem = (plot: RawPlotRow): AdminDocPlotItem => {
+    const { actualPct } = calcProgress(plot);
+    const isHouseCompleted = isHouseConstructionCompleted(plot, actualPct);
+    const doc = evaluateAdminDocStatus(plot, docType);
+    return {
+      plotLabel: String(plot.plot_name || plot.id),
+      found: true,
+      bucket: doc.bucket,
+      docStatusLabel: doc.label,
+      docIcon: doc.icon,
+      docDate: doc.date,
+      meterNo: doc.meterNo,
+      isHouseCompleted,
+      actualPct: isHouseCompleted ? 100 : Math.round(actualPct),
+    };
+  };
+
+  if (requestedPlots.length > 0) {
+    const selectedItems = requestedPlots
+      .map((tok): AdminDocPlotItem => {
+        const matched = findPlotInProject(projectPlots, tok);
+        if (!matched) {
+          return {
+            plotLabel: tok,
+            found: false,
+            bucket: 'not_started',
+            docStatusLabel: 'ไม่พบแปลงในโครงการ',
+            docIcon: '❓',
+            docDate: null,
+            meterNo: null,
+            isHouseCompleted: false,
+            actualPct: 0,
+          };
+        }
+        return buildDocItem(matched);
+      })
+      .sort((a, b) => comparePlotLabel(a.plotLabel, b.plotLabel));
+
+    return {
+      reportDate: window.dateStr,
+      docType,
+      rawArgs: (rawArgs || '').trim(),
+      projectName,
+      availableProjects: openCommercialNames,
+      mode: 'selected_plots',
+      totalPlotsInProject: projectPlots.length,
+      doneItems: [],
+      paidItems: [],
+      inProgressItems: [],
+      notStartedCount: 0,
+      completedHouseNotStarted: [],
+      selectedItems,
+    };
+  }
+
+  const doneItems: AdminDocPlotItem[] = [];
+  const paidItems: AdminDocPlotItem[] = [];
+  const inProgressItems: AdminDocPlotItem[] = [];
+  const completedHouseNotStarted: AdminDocPlotItem[] = [];
+  let notStartedCount = 0;
+
+  for (const plot of projectPlots) {
+    const item = buildDocItem(plot);
+    if (item.bucket === 'done') {
+      doneItems.push(item);
+    } else if (item.bucket === 'paid') {
+      paidItems.push(item);
+    } else if (item.bucket === 'in_progress') {
+      inProgressItems.push(item);
+    } else {
+      notStartedCount++;
+      if (item.isHouseCompleted) {
+        completedHouseNotStarted.push(item);
+      }
+    }
+  }
+
+  return {
+    reportDate: window.dateStr,
+    docType,
+    rawArgs: (rawArgs || '').trim(),
+    projectName,
+    availableProjects: openCommercialNames,
+    mode: 'project_all',
+    totalPlotsInProject: projectPlots.length,
+    doneItems,
+    paidItems,
+    inProgressItems,
+    notStartedCount,
+    completedHouseNotStarted,
+    selectedItems: [],
   };
 }

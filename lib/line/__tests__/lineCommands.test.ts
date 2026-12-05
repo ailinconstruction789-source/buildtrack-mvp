@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { DailySummaryRawData } from '../dailySummaryData';
 import {
+  buildAdminDocReport,
+  buildCompletedHousesReport,
   buildDelayedPlotsReport,
   buildExpectedTransfersReport,
   buildFollowUpReport,
@@ -11,9 +13,12 @@ import {
   buildQcCommandReport,
   buildStockReport,
   parseLineCommand,
+  parseProjectAndPlotsArg,
 } from '../lineCommands';
 import {
+  formatAdminDocCommand,
   formatBookingsCommand,
+  formatCompletedHousesCommand,
   formatDelayedPlotsCommand,
   formatExpectedTransfersCommand,
   formatFollowUpCommand,
@@ -281,6 +286,60 @@ describe('parseLineCommand', () => {
     expect(parseLineCommand('/คำสั่ง')).toEqual({ kind: 'help' });
     expect(parseLineCommand('/help')).toEqual({ kind: 'help' });
     expect(parseLineCommand('/groupid')).toEqual({ kind: 'group_id' });
+    expect(parseLineCommand('/บ้านเสร็จ ไอลิน6 13,14,15')).toEqual({
+      kind: 'completed_houses',
+      rawArgs: 'ไอลิน6 13,14,15',
+    });
+    expect(parseLineCommand('/ทะเบียนบ้าน ไอลิน6')).toEqual({
+      kind: 'admin_doc',
+      docType: 'registration',
+      rawArgs: 'ไอลิน6',
+    });
+    expect(parseLineCommand('/ใบอนุญาต ไอลิน 4 52,68')).toEqual({
+      kind: 'admin_doc',
+      docType: 'permit',
+      rawArgs: 'ไอลิน 4 52,68',
+    });
+    expect(parseLineCommand('/มิเตอร์น้ำ ไอลิน6')).toEqual({
+      kind: 'admin_doc',
+      docType: 'water_meter',
+      rawArgs: 'ไอลิน6',
+    });
+    expect(parseLineCommand('/ประปา ไอลิน6 12,13')).toEqual({
+      kind: 'admin_doc',
+      docType: 'water_meter',
+      rawArgs: 'ไอลิน6 12,13',
+    });
+    expect(parseLineCommand('/มิเตอร์ไฟ ไอลิน6')).toEqual({
+      kind: 'admin_doc',
+      docType: 'electric_meter',
+      rawArgs: 'ไอลิน6',
+    });
+    expect(parseLineCommand('/ไฟฟ้า ไอลิน6 13,14')).toEqual({
+      kind: 'admin_doc',
+      docType: 'electric_meter',
+      rawArgs: 'ไอลิน6 13,14',
+    });
+  });
+
+  it('parses project name (with or without spaces) and comma/leading-comma plot lists', () => {
+    const projects = ['ไอลิน6', 'ไอลิน 4', 'โยริว'];
+    expect(parseProjectAndPlotsArg('ไอลิน6', projects)).toEqual({
+      projectName: 'ไอลิน6',
+      requestedPlots: [],
+    });
+    expect(parseProjectAndPlotsArg('ไอลิน 6 13,14,15,16,17,18', projects)).toEqual({
+      projectName: 'ไอลิน6',
+      requestedPlots: ['13', '14', '15', '16', '17', '18'],
+    });
+    expect(parseProjectAndPlotsArg('ไอลิน6 ,12,13,14,15', projects)).toEqual({
+      projectName: 'ไอลิน6',
+      requestedPlots: ['12', '13', '14', '15'],
+    });
+    expect(parseProjectAndPlotsArg('ไอลิน 4 52, 68, 82', projects)).toEqual({
+      projectName: 'ไอลิน 4',
+      requestedPlots: ['52', '68', '82'],
+    });
   });
 });
 
@@ -528,5 +587,103 @@ describe('LINE slash command reports & privacy guarantee', () => {
       'ไอลิน6:2',
       'ไอลิน6:10',
     ]);
+  });
+
+  it('generates /บ้านเสร็จ for whole project and selected comma-separated plots with progress %', () => {
+    const raw = buildFixtureData();
+    raw.plots.push(
+      { id: 'A6-13', plot_name: '13', project_name: 'ไอลิน6', house_type_id: 'ht1', is_completed: false, sale_status: 'ready_for_sale' },
+      { id: 'A6-14', plot_name: '14', project_name: 'ไอลิน6', house_type_id: 'ht1', is_completed: false, sale_status: 'active' },
+      { id: 'A6-1', plot_name: '1', project_name: 'ไอลิน6', house_type_id: 'ht1', is_completed: true, sale_status: 'transferred' },
+    );
+    raw.assignments.push(
+      { plot_id: 'A6-13', task_template_id: 't1', current_progress: 100 },
+      { plot_id: 'A6-13', task_template_id: 't2', current_progress: 100 },
+      { plot_id: 'A6-14', task_template_id: 't1', current_progress: 100 },
+      { plot_id: 'A6-14', task_template_id: 't2', current_progress: 50 }, // 75%
+    );
+
+    const allRep = buildCompletedHousesReport(raw, 'ไอลิน6', '2026-12-05');
+    expect(allRep.projectName).toBe('ไอลิน6');
+    expect(allRep.completedNotTransferred.map((i) => i.plotLabel)).toEqual(['13', 'A-15']);
+    expect(allRep.transferred.map((i) => i.plotLabel)).toEqual(['1']);
+    const allText = formatCompletedHousesCommand(allRep);
+    expect(allText).toContain('สรุปบ้านสร้างเสร็จ | โครงการ ไอลิน6');
+    expect(allText).toContain('แปลง 13, A-15');
+    expect(allText).toContain('แปลง 1');
+
+    const selRep = buildCompletedHousesReport(raw, 'ไอลิน 6 13,14,99', '2026-12-05');
+    expect(selRep.mode).toBe('selected_plots');
+    const selText = formatCompletedHousesCommand(selRep);
+    expect(selText).toContain('ตรวจ 3 แปลง: เสร็จแล้ว 1 หลัง | ยังไม่เสร็จ 1 หลัง | ไม่พบ 1');
+    expect(selText).toContain('✅ แปลง 13: เสร็จแล้ว (100% | พร้อมขาย)');
+    expect(selText).toContain('🏗️ แปลง 14: 75%');
+    expect(selText).toContain('❓ แปลง 99: ไม่พบในโครงการ ไอลิน6');
+  });
+
+  it('generates /ทะเบียนบ้าน, /ใบอนุญาต, /มิเตอร์น้ำ, /มิเตอร์ไฟ with construction status and whole/selected modes', () => {
+    const raw = buildFixtureData();
+    raw.plots.push(
+      {
+        id: 'A6-13',
+        plot_name: '13',
+        project_name: 'ไอลิน6',
+        house_type_id: 'ht1',
+        is_completed: false,
+        sale_status: 'ready_for_sale',
+        registration_status: 'Received',
+        permit_status: 'Received',
+        water_meter_status: 'Installed',
+        water_meter_meter_no: 'W-101',
+        electric_meter_status: 'Paid',
+      },
+      {
+        id: 'A6-14',
+        plot_name: '14',
+        project_name: 'ไอลิน6',
+        house_type_id: 'ht1',
+        is_completed: false,
+        sale_status: 'active',
+        registration_status: 'Waiting',
+        permit_status: 'Submitting',
+        water_meter_status: 'NotStarted',
+        electric_meter_status: 'NotStarted',
+      },
+    );
+    raw.assignments.push(
+      { plot_id: 'A6-13', task_template_id: 't1', current_progress: 100 },
+      { plot_id: 'A6-13', task_template_id: 't2', current_progress: 100 },
+      { plot_id: 'A6-14', task_template_id: 't1', current_progress: 100 },
+      { plot_id: 'A6-14', task_template_id: 't2', current_progress: 60 }, // 80%
+    );
+
+    // Whole project /ทะเบียนบ้าน ไอลิน6
+    const regAll = buildAdminDocReport(raw, 'registration', 'ไอลิน6', '2026-12-05');
+    expect(regAll.doneItems.map((i) => i.plotLabel)).toEqual(['13']);
+    expect(regAll.inProgressItems.map((i) => i.plotLabel)).toEqual(['14']);
+    // A-15 is 100% completed in fixture but registration_status is not started -> flagged!
+    expect(regAll.completedHouseNotStarted.map((i) => i.plotLabel)).toEqual(['A-15']);
+    const regAllText = formatAdminDocCommand(regAll);
+    expect(regAllText).toContain('สถานะทะเบียนบ้าน | โครงการ ไอลิน6');
+    expect(regAllText).toContain('บ้านเสร็จ 100% (1): แปลง 13');
+    expect(regAllText).toContain('แปลง 14: รอผล (ก่อสร้าง 80%)');
+    expect(regAllText).toContain('บ้านเสร็จ 100% แต่ยังไม่ดำเนินการทะเบียนบ้าน (1 แปลง)');
+    expect(regAllText).toContain('แปลง A-15');
+
+    // Selected plots /มิเตอร์ไฟ ไอลิน6 13,14
+    const elecSel = buildAdminDocReport(raw, 'electric_meter', 'ไอลิน6 13,14', '2026-12-05');
+    const elecSelText = formatAdminDocCommand(elecSel);
+    expect(elecSelText).toContain('เช็กมิเตอร์ไฟฟ้า | โครงการ ไอลิน6');
+    expect(elecSelText).toContain('💳 แปลง 13: จ่ายเงินแล้ว (รอติดตั้ง) | บ้านเสร็จ 100% ✅');
+    expect(elecSelText).toContain('⚪ แปลง 14: ยังไม่ดำเนินการ | ก่อสร้าง 80%');
+
+    // Water meter with meter no
+    const waterSel = buildAdminDocReport(raw, 'water_meter', 'ไอลิน6 ,13,14', '2026-12-05');
+    const waterSelText = formatAdminDocCommand(waterSel);
+    expect(waterSelText).toContain('✅ แปลง 13: ติดตั้งแล้ว [เลข: W-101] | บ้านเสร็จ 100% ✅');
+
+    // /แปลง includes 4-doc badges
+    const detail = buildPlotDetailReport(raw, 'ไอลิน6 13', '2026-12-05');
+    expect(formatPlotDetailCommand(detail)).toContain('เอกสาร/มิเตอร์: ใบอนุญาต ✅ | ทะเบียนบ้าน ✅ | น้ำ ✅ | ไฟ 💳');
   });
 });

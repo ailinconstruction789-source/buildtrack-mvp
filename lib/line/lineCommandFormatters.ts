@@ -1,5 +1,8 @@
 import { formatThaiShortDate } from './bangkokDate';
 import type {
+  AdminDocReport,
+  AdminDocType,
+  CompletedHousesReport,
   DelayedPlotsReport,
   ExpectedTransferDetailItem,
   ExpectedTransfersReport,
@@ -48,11 +51,18 @@ export function formatHelpCommand(): string {
     '📊 ภาพรวม',
     '• /สรุป — สรุปงานก่อสร้าง + QC + ฝ่ายขายวันนี้',
     '• /แปลง <เลขแปลง> — เจาะดูสถานะรายแปลง (เช่น /แปลง A-12)',
+    '• /บ้านเสร็จ <โครงการ> [เลขแปลง] — ดูบ้านเสร็จ 100% หรือเช็ก % รายแปลง (เช่น /บ้านเสร็จ ไอลิน6 13,14,15)',
+    '',
+    '📑 เอกสารธุรการ & มิเตอร์ (ดูทั้งโครงการ หรือเลือกแปลงด้วย `,`)',
+    '• /ทะเบียนบ้าน <โครงการ> [เลขแปลง] — สถานะทะเบียนบ้าน + ก่อสร้าง',
+    '• /ใบอนุญาต <โครงการ> [เลขแปลง] — สถานะใบอนุญาตก่อสร้าง + ก่อสร้าง',
+    '• /มิเตอร์น้ำ <โครงการ> [เลขแปลง] — สถานะมิเตอร์น้ำ + ก่อสร้าง (หรือ /ประปา)',
+    '• /มิเตอร์ไฟ <โครงการ> [เลขแปลง] — สถานะมิเตอร์ไฟ + ก่อสร้าง (หรือ /ไฟฟ้า)',
     '',
     '🏗️ ฝั่งก่อสร้าง & QC (ไอลิน 6+)',
     '• /qc — ดูคิวรอตรวจ QC / รอ PE / งานค้างนาน',
     '• /ล่าช้า — ดูแปลงที่ก่อสร้างช้ากว่าแผน',
-    '• /เก็บงาน — แผนเก็บงาน & ติดตามแก้ Defect แปลงคาดโอน',
+    '• /เก็บงาน — แผนเก็บงาน & ติดตามแก้ Defect แปลงรอโอนเดือนนี้',
     '',
     '💼 ฝั่งขาย (รวมโครงการเปิดขาย)',
     '• /จอง — ยอดจองและยกเลิกในเดือนนี้',
@@ -406,12 +416,215 @@ export function formatPlotDetailCommand(r: PlotDetailReport): string {
     }
     if (m.agentName) salesParts.push(`เซลล์: ${m.agentName}`);
     lines.push(`• ฝ่ายขาย: ${salesParts.join(' | ')}`);
+    lines.push(
+      `• เอกสาร/มิเตอร์: ใบอนุญาต ${m.permitBadge} | ทะเบียนบ้าน ${m.registrationBadge} | น้ำ ${m.waterMeterBadge} | ไฟ ${m.electricMeterBadge}`,
+    );
   }
 
   if (r.totalMatched > r.matches.length) {
     lines.push(
       '',
       `ℹ️ พบทั้งหมด ${r.totalMatched} แปลง (แสดง ${r.matches.length} รายการแรก — ระบุชื่อโครงการเพิ่มได้ เช่น /แปลง ไอลิน6 ${r.query})`,
+    );
+  }
+
+  return lines.join('\n');
+}
+
+const ADMIN_DOC_META: Record<
+  AdminDocType,
+  { title: string; command: string; icon: string; isMeter: boolean }
+> = {
+  registration: { title: 'ทะเบียนบ้าน', command: '/ทะเบียนบ้าน', icon: '📑', isMeter: false },
+  permit: { title: 'ใบอนุญาตก่อสร้าง', command: '/ใบอนุญาต', icon: '📋', isMeter: false },
+  water_meter: { title: 'มิเตอร์น้ำประปา', command: '/มิเตอร์น้ำ', icon: '💧', isMeter: true },
+  electric_meter: { title: 'มิเตอร์ไฟฟ้า', command: '/มิเตอร์ไฟ', icon: '⚡', isMeter: true },
+};
+
+export function formatCompletedHousesCommand(r: CompletedHousesReport): string {
+  if (!r.projectName) {
+    const projectList =
+      r.availableProjects.length > 0 ? r.availableProjects.join(', ') : 'ไอลิน6, ไอลิน 4';
+    const prefix = r.rawArgs
+      ? `❌ ไม่พบโครงการ "${r.rawArgs}"\n`
+      : 'ℹ️ กรุณาระบุชื่อโครงการต่อท้ายคำสั่ง เช่น:\n';
+    return [
+      `${prefix}• /บ้านเสร็จ ไอลิน6 (ดูบ้านเสร็จทั้งโครงการ)`,
+      `• /บ้านเสร็จ ไอลิน6 13,14,15,16 (เช็กเฉพาะแปลงที่เลือก)`,
+      `โครงการที่เปิดอยู่: ${projectList}`,
+    ].join('\n');
+  }
+
+  const dateLabel = formatThaiShortDate(r.reportDate, true);
+
+  if (r.mode === 'selected_plots') {
+    const foundItems = r.selectedItems.filter((i) => i.found);
+    const completedCount = foundItems.filter((i) => i.isCompleted).length;
+    const inProgressCount = foundItems.length - completedCount;
+    const notFoundCount = r.selectedItems.length - foundItems.length;
+
+    const summaryParts = [
+      `ตรวจ ${r.selectedItems.length} แปลง: เสร็จแล้ว ${completedCount} หลัง`,
+      `ยังไม่เสร็จ ${inProgressCount} หลัง`,
+    ];
+    if (notFoundCount > 0) summaryParts.push(`ไม่พบ ${notFoundCount}`);
+
+    const lines: string[] = [
+      `🏡 เช็กสถานะบ้านเสร็จ | โครงการ ${r.projectName} (${dateLabel})`,
+      `• ${summaryParts.join(' | ')}`,
+      '',
+    ];
+
+    for (const item of r.selectedItems) {
+      if (!item.found) {
+        lines.push(`  ❓ แปลง ${item.plotLabel}: ไม่พบในโครงการ ${r.projectName}`);
+        continue;
+      }
+      if (item.isCompleted) {
+        const icon = item.isTransferred ? '👑' : '✅';
+        lines.push(`  ${icon} แปลง ${item.plotLabel}: เสร็จแล้ว (100% | ${item.saleStatusLabel})`);
+      } else {
+        const qcNote = item.qcPendingCount > 0 ? ` (รอ QC ${item.qcPendingCount})` : '';
+        lines.push(`  🏗️ แปลง ${item.plotLabel}: ${fmtPct(item.actualPct)}${qcNote}`);
+      }
+    }
+
+    return lines.join('\n');
+  }
+
+  const totalCompleted = r.completedNotTransferred.length + r.transferred.length;
+  const lines: string[] = [
+    `🏡 สรุปบ้านสร้างเสร็จ | โครงการ ${r.projectName} (${dateLabel})`,
+    `• สร้างเสร็จแล้วทั้งหมด: ${totalCompleted}/${r.totalPlotsInProject} แปลง (ยังไม่โอน ${r.completedNotTransferred.length} | โอนแล้ว ${r.transferred.length})`,
+  ];
+
+  if (totalCompleted === 0) {
+    lines.push('', 'ยังไม่มีแปลงที่สร้างเสร็จ 100% ในโครงการนี้');
+    return lines.join('\n');
+  }
+
+  if (r.completedNotTransferred.length > 0) {
+    lines.push('', `✅ สร้างเสร็จแล้ว (ยังไม่โอน — ${r.completedNotTransferred.length} แปลง):`);
+    lines.push(`  แปลง ${r.completedNotTransferred.map((i) => i.plotLabel).join(', ')}`);
+  }
+
+  if (r.transferred.length > 0) {
+    lines.push('', `👑 โอนกรรมสิทธิ์แล้ว (${r.transferred.length} แปลง):`);
+    lines.push(`  แปลง ${r.transferred.map((i) => i.plotLabel).join(', ')}`);
+  }
+
+  return lines.join('\n');
+}
+
+export function formatAdminDocCommand(r: AdminDocReport): string {
+  const meta = ADMIN_DOC_META[r.docType];
+
+  if (!r.projectName) {
+    const projectList =
+      r.availableProjects.length > 0 ? r.availableProjects.join(', ') : 'ไอลิน6, ไอลิน 4';
+    const prefix = r.rawArgs
+      ? `❌ ไม่พบโครงการ "${r.rawArgs}"\n`
+      : 'ℹ️ กรุณาระบุชื่อโครงการต่อท้ายคำสั่ง เช่น:\n';
+    return [
+      `${prefix}• ${meta.command} ไอลิน6 (ดูทั้งโครงการ)`,
+      `• ${meta.command} ไอลิน6 13,14,15,16 (เช็กเฉพาะแปลงที่เลือก)`,
+      `โครงการที่เปิดอยู่: ${projectList}`,
+    ].join('\n');
+  }
+
+  const dateLabel = formatThaiShortDate(r.reportDate, true);
+  const formatConstructionTag = (isDone: boolean, pct: number) =>
+    isDone ? 'บ้านเสร็จ 100% ✅' : `ก่อสร้าง ${fmtPct(pct)}`;
+
+  if (r.mode === 'selected_plots') {
+    const found = r.selectedItems.filter((i) => i.found);
+    const doneCnt = found.filter((i) => i.bucket === 'done').length;
+    const paidCnt = found.filter((i) => i.bucket === 'paid').length;
+    const inProgCnt = found.filter((i) => i.bucket === 'in_progress').length;
+    const notStartCnt = found.filter((i) => i.bucket === 'not_started').length;
+
+    const counts: string[] = [`ได้/เสร็จแล้ว ${doneCnt}`];
+    if (meta.isMeter && paidCnt > 0) counts.push(`จ่ายแล้วรอติด ${paidCnt}`);
+    if (inProgCnt > 0) counts.push(`ยื่น/รอผล ${inProgCnt}`);
+    if (notStartCnt > 0) counts.push(`ยังไม่ทำ ${notStartCnt}`);
+
+    const lines: string[] = [
+      `${meta.icon} เช็ก${meta.title} | โครงการ ${r.projectName} (${dateLabel})`,
+      `• ตรวจ ${r.selectedItems.length} แปลง: ${counts.join(' | ')}`,
+      '',
+    ];
+
+    for (const item of r.selectedItems) {
+      if (!item.found) {
+        lines.push(`  ❓ แปลง ${item.plotLabel}: ไม่พบในโครงการ ${r.projectName}`);
+        continue;
+      }
+      const meterPart = item.meterNo ? ` [เลข: ${item.meterNo}]` : '';
+      lines.push(
+        `  ${item.docIcon} แปลง ${item.plotLabel}: ${item.docStatusLabel}${meterPart} | ${formatConstructionTag(item.isHouseCompleted, item.actualPct)}`,
+      );
+    }
+
+    return lines.join('\n');
+  }
+
+  const summaryParts = [
+    `${meta.isMeter ? 'ติดตั้ง/ได้แล้ว' : 'ได้รับแล้ว'}: ${r.doneItems.length}`,
+  ];
+  if (meta.isMeter) {
+    summaryParts.push(`จ่ายแล้วรอติด: ${r.paidItems.length}`);
+  }
+  summaryParts.push(`กำลังยื่น/รอผล: ${r.inProgressItems.length}`);
+  summaryParts.push(`ยังไม่ดำเนินการ: ${r.notStartedCount}`);
+
+  const lines: string[] = [
+    `${meta.icon} สถานะ${meta.title} | โครงการ ${r.projectName} (${dateLabel})`,
+    `• ${summaryParts.join(' | ')} (รวม ${r.totalPlotsInProject} แปลง)`,
+  ];
+
+  if (r.doneItems.length > 0) {
+    const doneCompleted = r.doneItems.filter((i) => i.isHouseCompleted);
+    const doneBuilding = r.doneItems.filter((i) => !i.isHouseCompleted);
+    lines.push('', `✅ ${meta.isMeter ? 'ติดตั้ง/ได้รับแล้ว' : 'ได้รับแล้ว'} (${r.doneItems.length} แปลง):`);
+    if (doneCompleted.length > 0) {
+      lines.push(`  • บ้านเสร็จ 100% (${doneCompleted.length}): แปลง ${doneCompleted.map((i) => i.plotLabel).join(', ')}`);
+    }
+    if (doneBuilding.length > 0) {
+      lines.push(
+        `  • กำลังก่อสร้าง (${doneBuilding.length}): ${doneBuilding.map((i) => `แปลง ${i.plotLabel} (${fmtPct(i.actualPct)})`).join(', ')}`,
+      );
+    }
+  }
+
+  if (meta.isMeter && r.paidItems.length > 0) {
+    lines.push('', `💳 จ่ายเงินแล้ว รอติดตั้ง (${r.paidItems.length} แปลง):`);
+    for (const item of r.paidItems.slice(0, 25)) {
+      lines.push(
+        `  • แปลง ${item.plotLabel} (${formatConstructionTag(item.isHouseCompleted, item.actualPct)})`,
+      );
+    }
+    if (r.paidItems.length > 25) {
+      lines.push(`  … และอีก ${r.paidItems.length - 25} แปลง`);
+    }
+  }
+
+  if (r.inProgressItems.length > 0) {
+    lines.push('', `🟠 กำลังยื่น / รอผล (${r.inProgressItems.length} แปลง):`);
+    for (const item of r.inProgressItems.slice(0, 25)) {
+      lines.push(
+        `  • แปลง ${item.plotLabel}: ${item.docStatusLabel} (${formatConstructionTag(item.isHouseCompleted, item.actualPct)})`,
+      );
+    }
+    if (r.inProgressItems.length > 25) {
+      lines.push(`  … และอีก ${r.inProgressItems.length - 25} แปลง`);
+    }
+  }
+
+  if (r.completedHouseNotStarted.length > 0) {
+    lines.push(
+      '',
+      `⚠️ บ้านเสร็จ 100% แต่ยังไม่ดำเนินการ${meta.title} (${r.completedHouseNotStarted.length} แปลง):`,
+      `  แปลง ${r.completedHouseNotStarted.map((i) => i.plotLabel).join(', ')}`,
     );
   }
 

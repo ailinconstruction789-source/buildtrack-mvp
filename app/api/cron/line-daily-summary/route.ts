@@ -8,6 +8,8 @@ import {
 import { dispatchLineDailySummary } from '@/lib/line/dailySummaryDispatcher';
 import { formatDailySummaryText } from '@/lib/line/dailySummaryFormatter';
 import {
+  buildAdminDocReport,
+  buildCompletedHousesReport,
   buildDelayedPlotsReport,
   buildExpectedTransfersReport,
   buildFollowUpReport,
@@ -21,7 +23,9 @@ import {
   type ParsedLineCommand,
 } from '@/lib/line/lineCommands';
 import {
+  formatAdminDocCommand,
   formatBookingsCommand,
+  formatCompletedHousesCommand,
   formatDelayedPlotsCommand,
   formatExpectedTransfersCommand,
   formatFollowUpCommand,
@@ -84,6 +88,12 @@ function resolvePreviewCommand(rawCmd: string, plotQuery?: string): ParsedLineCo
     if (direct.kind === 'plot_detail' && !direct.query && plotQuery) {
       return { kind: 'plot_detail', query: plotQuery.trim() };
     }
+    if (direct.kind === 'completed_houses' && !direct.rawArgs && plotQuery) {
+      return { kind: 'completed_houses', rawArgs: plotQuery.trim() };
+    }
+    if (direct.kind === 'admin_doc' && !direct.rawArgs && plotQuery) {
+      return { kind: 'admin_doc', docType: direct.docType, rawArgs: plotQuery.trim() };
+    }
     return direct;
   }
 
@@ -114,6 +124,19 @@ function resolvePreviewCommand(rawCmd: string, plotQuery?: string): ParsedLineCo
     case 'plot':
     case 'plot_detail':
       return { kind: 'plot_detail', query: (plotQuery || '').trim() };
+    case 'completed':
+    case 'completed_houses':
+      return { kind: 'completed_houses', rawArgs: (plotQuery || '').trim() };
+    case 'registration':
+      return { kind: 'admin_doc', docType: 'registration', rawArgs: (plotQuery || '').trim() };
+    case 'permit':
+      return { kind: 'admin_doc', docType: 'permit', rawArgs: (plotQuery || '').trim() };
+    case 'water_meter':
+    case 'water':
+      return { kind: 'admin_doc', docType: 'water_meter', rawArgs: (plotQuery || '').trim() };
+    case 'electric_meter':
+    case 'electric':
+      return { kind: 'admin_doc', docType: 'electric_meter', rawArgs: (plotQuery || '').trim() };
     case 'help':
       return { kind: 'help' };
     default:
@@ -185,6 +208,14 @@ async function runDryRunCommandPreview(
     case 'plot_detail': {
       const report = buildPlotDetailReport(raw, cmd.query, dateParam);
       return { command: cmd.kind, message: formatPlotDetailCommand(report), report };
+    }
+    case 'completed_houses': {
+      const report = buildCompletedHousesReport(raw, cmd.rawArgs, dateParam);
+      return { command: cmd.kind, message: formatCompletedHousesCommand(report), report };
+    }
+    case 'admin_doc': {
+      const report = buildAdminDocReport(raw, cmd.docType, cmd.rawArgs, dateParam);
+      return { command: `${cmd.kind}:${cmd.docType}`, message: formatAdminDocCommand(report), report };
     }
   }
 }
