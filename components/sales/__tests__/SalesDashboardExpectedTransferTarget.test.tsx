@@ -125,7 +125,7 @@ import SalesDashboardExcelStyle from '../SalesDashboardExcelStyle';
 afterEach(cleanup);
 
 describe('SalesDashboardExcelStyle - Expected Transfer Target Partitioning', () => {
-  it('correctly partitions waiting plots into this month, carried over, and unscheduled/future', async () => {
+  it('shows only this month expected transfers in WaitingForTransferDetails and hides carried-over / other-month plots', async () => {
     const { container } = render(<SalesDashboardExcelStyle />);
 
     // Wait for the dashboard to finish loading
@@ -136,25 +136,14 @@ describe('SalesDashboardExcelStyle - Expected Transfer Target Partitioning', () 
     expect(dateInput).not.toBeNull();
     fireEvent.change(dateInput, { target: { value: '2026-09-30' } });
 
-    // Total waiting plots header should show all 4 plots
-    expect(screen.getByText('เป้าหมายทั้งหมด 4 แปลง')).toBeInTheDocument();
-
     // 1. คาดโอนตามเป้าหมายเดือนนี้ (Target Month = September 2026)
     // Should ONLY contain plot-1 (scheduled for 2026-09-25)
     expect(screen.getByText(/คาดโอนตามเป้าหมายเดือนนี้ \(1 แปลง\)/)).toBeInTheDocument();
     expect(screen.getAllByText(/คุณสมศักดิ์ นัดโอนเดือนนี้/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/คาดการณ์: 25 ก\.ย\. 2569/)).toBeInTheDocument();
 
-    // 2. คาดโอนตกค้างจากเดือนก่อน (Carried Over < 2026-09)
-    // Should ONLY contain plot-2 (scheduled for 2026-08-20)
-    expect(screen.getByText(/คาดโอนตกค้างจากเดือนก่อน \(1 แปลง\)/)).toBeInTheDocument();
-    expect(screen.getAllByText(/คุณสมหญิง ตกค้างเดือนก่อน/).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText(/คาดการณ์: 20 ส\.ค\. 2569/)).toBeInTheDocument();
-
-    // 3. รอโอน - ยังไม่ระบุวันโอน / นัดหมายเดือนอื่น
-    // Should contain plot-3 (no date) and plot-4 (scheduled for November 2026) -> 2 plots
-    expect(screen.getByText(/รอโอน - ยังไม่ระบุวันโอน \/ นัดหมายเดือนอื่น \(2 แปลง\)/)).toBeInTheDocument();
-    expect(screen.getAllByText(/คุณวิชัย ยังไม่ระบุวันโอน/).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText(/คุณธิดา นัดโอนเดือนหน้า/).length).toBeGreaterThanOrEqual(1);
+    // 2. Carried-over and unscheduled/other-month sections must NOT be rendered in WaitingForTransferDetails
+    expect(screen.queryByText(/คาดโอนตกค้างจากเดือนก่อน/)).toBeNull();
+    expect(screen.queryByText(/รอโอน - ยังไม่ระบุวันโอน \/ นัดหมายเดือนอื่น/)).toBeNull();
   });
 });

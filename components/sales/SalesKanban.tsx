@@ -43,6 +43,8 @@ import CancelRentalBookingModal from './CancelRentalBookingModal';
 import SalesDefectTrackerModal, { EMPTY_PLOT_DEFECT_DATA, fetchPlotDefectTrackerData, type PlotDefectTrackerData } from './SalesDefectTrackerModal';
 import { loadSalesStatusHistory, mergeSalesTimeline, type SalesStatusHistoryRow } from '@/lib/sales/salesStatusHistory';
 import { broadcastSalesSync, subscribeToSalesSync } from '@/lib/sales/salesSyncBroadcast';
+import { adminUpdateBookingDate, isStrictAdminRole } from '@/lib/sales/adminBookingDate';
+import AdminBookingDateControl from './AdminBookingDateControl';
 
 async function checkedResult<T extends { error?: { message?: string } | null }>(query: PromiseLike<T>): Promise<T> {
   const result = await query;
@@ -230,6 +232,9 @@ export default function SalesKanban({
   const [leads, setLeads] = useState(initialLeads);
   const pendingForecasts = React.useRef(new Set<string>());
   const [savingForecasts, setSavingForecasts] = useState<string[]>([]);
+  const pendingBookingDates = React.useRef(new Set<string>());
+  const [savingBookingDates, setSavingBookingDates] = useState<string[]>([]);
+  const isStrictAdmin = isStrictAdminRole(user?.role);
   const forecastScope = React.useRef('');
   forecastScope.current = `${user?.id ?? user?.username ?? ''}:${internalProject?.name ?? ''}`;
   const [rawLeads, setRawLeads] = useState<any[]>([]);
@@ -1571,6 +1576,50 @@ export default function SalesKanban({
     }
   };
 
+  const handleUpdateBookingDate = async (leadId: string, newDate: string) => {
+    if (!isStrictAdmin) return;
+    const targetLead = leads.find(l => l.id === leadId);
+    if (!targetLead) return;
+    if (pendingBookingDates.current.has(leadId)) return;
+    const day = customerBusinessDay(newDate);
+    if (!day) return;
+
+    const scope = forecastScope.current;
+    pendingBookingDates.current.add(leadId);
+    setSavingBookingDates([...pendingBookingDates.current]);
+
+    try {
+      const actualLeadId = targetLead.leadId || (targetLead.sourceKind === 'lead' ? targetLead.id : null);
+      const result = await adminUpdateBookingDate({
+        bookingDate: day,
+        saleId: targetLead.saleId || null,
+        leadId: actualLeadId,
+      });
+
+      if (forecastScope.current !== scope) return;
+
+      setLeads(prev => prev.map(l =>
+        l.id === leadId
+          ? {
+              ...l,
+              bookingDate: result.booking_date,
+              booking_date: result.booked_at,
+            }
+          : l
+      ));
+      await fetchData();
+    } catch (err) {
+      console.error('Failed to update booking date', err);
+      if (forecastScope.current === scope) {
+        const msg = err instanceof Error ? err.message : 'กรุณาลองใหม่';
+        alert(`บันทึกวันที่จองไม่สำเร็จ: ${msg}`);
+      }
+    } finally {
+      pendingBookingDates.current.delete(leadId);
+      setSavingBookingDates([...pendingBookingDates.current]);
+    }
+  };
+
   // Excel Import Handlers
   const handleDownloadTemplate = () => {
     const projectNames = projects?.map((p: any) => p.name) || [];
@@ -2302,6 +2351,7 @@ export default function SalesKanban({
                         <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase tracking-wider">สถานะ (Status)</th>
                         <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase tracking-wider">ธนาคาร (Bank)</th>
                         <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase tracking-wider">ราคา (Prices)</th>
+                        <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase tracking-wider">วันที่จอง (Booking Date)</th>
                         <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase tracking-wider">วันที่คาดว่าจะโอน (Expected Transfer)</th>
                       </tr>
                     </thead>
@@ -2361,6 +2411,18 @@ export default function SalesKanban({
                               </div>
                             </td>
                             <td className="px-6 py-4" onClick={(e) => e.stopPropagation()}>
+                              {isStrictAdmin ? (
+                                <AdminBookingDateControl
+                                  value={lead.bookingDate || ''}
+                                  ariaLabel={`วันที่จองของ ${lead.name || plotName || lead.id}`}
+                                  saving={savingBookingDates.includes(lead.id)}
+                                  onSave={(newDate) => handleUpdateBookingDate(lead.id, newDate)}
+                                />
+                              ) : (
+                                <span className="text-sm font-medium text-slate-600">{lead.bookingDate || '-'}</span>
+                              )}
+                            </td>
+                            <td className="px-6 py-4" onClick={(e) => e.stopPropagation()}>
                               <div className="flex items-center gap-2">
                                 <input 
                                   type="date"
@@ -2414,7 +2476,7 @@ export default function SalesKanban({
                       })}
                       {bookedLeads.length === 0 && (
                         <tr>
-                          <td colSpan={6} className="px-6 py-12 text-center text-gray-500">
+                          <td colSpan={7} className="px-6 py-12 text-center text-gray-500">
                             ไม่พบข้อมูลลูกค้าที่มีการจอง
                           </td>
                         </tr>
@@ -2516,19 +2578,31 @@ export default function SalesKanban({
                                 ) : null}
                               </div>
                             </td>
-                            <td className="px-6 py-4">
-                              <div className="flex flex-col gap-0.5 text-xs text-slate-700">
+                            <td className="px-6 py-4" onClick={(e) => { if (isStrictAdmin) e.stopPropagation(); }}>
+                              <div className="flex flex-col gap-1 text-xs text-slate-700">
                                 {lead.rental_start_date || lead.rental_end_date ? (
                                   <div className="flex items-center gap-1 font-medium text-slate-800">
                                     <Calendar size={12} className="text-slate-400 shrink-0" />
                                     <span>{lead.rental_start_date || '-'} ถึง {lead.rental_end_date || '-'}</span>
                                   </div>
-                                ) : lead.bookingDate ? (
+                                ) : !isStrictAdmin && lead.bookingDate ? (
                                   <div className="text-xs text-slate-500">
                                     วันที่จอง: {lead.bookingDate}
                                   </div>
-                                ) : (
+                                ) : !isStrictAdmin ? (
                                   <span className="text-gray-400">-</span>
+                                ) : null}
+                                {isStrictAdmin && (
+                                  <div className="flex items-center gap-1.5 mt-0.5">
+                                    <span className="text-[11px] font-bold text-indigo-700 whitespace-nowrap">จอง:</span>
+                                    <AdminBookingDateControl
+                                      value={lead.bookingDate || ''}
+                                      ariaLabel={`วันที่จองของ ${lead.name || plotName || lead.id}`}
+                                      saving={savingBookingDates.includes(lead.id)}
+                                      compact
+                                      onSave={(newDate) => handleUpdateBookingDate(lead.id, newDate)}
+                                    />
+                                  </div>
                                 )}
                               </div>
                             </td>
@@ -2616,6 +2690,8 @@ export default function SalesKanban({
                         <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase tracking-wider">สถานะ (Status)</th>
                         <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase tracking-wider">ธนาคาร (Bank)</th>
                         <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase tracking-wider">ราคา (Prices)</th>
+                        <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase tracking-wider">วันที่จอง (Booking Date)</th>
+                        <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase tracking-wider">วันที่คาดว่าจะโอน (Expected Transfer)</th>
                         <th className="px-6 py-4 text-xs font-bold text-slate-500 uppercase tracking-wider">วันที่โอน (Transferred Date)</th>
                       </tr>
                     </thead>
@@ -2667,6 +2743,33 @@ export default function SalesKanban({
                                 {lead.landOfficePrice ? <div className="text-xs font-bold text-blue-600">ท.ด.: ฿{Number(lead.landOfficePrice).toLocaleString()}</div> : <div className="text-xs text-gray-400">ท.ด.: -</div>}
                               </div>
                             </td>
+                            <td className="px-6 py-4" onClick={(e) => e.stopPropagation()}>
+                              {isStrictAdmin ? (
+                                <AdminBookingDateControl
+                                  value={lead.bookingDate || ''}
+                                  ariaLabel={`วันที่จองของ ${lead.name || plotName || lead.id}`}
+                                  saving={savingBookingDates.includes(lead.id)}
+                                  onSave={(newDate) => handleUpdateBookingDate(lead.id, newDate)}
+                                />
+                              ) : (
+                                <span className="text-sm font-medium text-slate-600">{lead.bookingDate || '-'}</span>
+                              )}
+                            </td>
+                            <td className="px-6 py-4" onClick={(e) => e.stopPropagation()}>
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="date"
+                                  aria-label={`วันที่คาดว่าจะโอนของ ${lead.name || plotName || lead.id}`}
+                                  value={lead.expectedTransferDate || ''}
+                                  disabled={savingForecasts.includes(lead.id)}
+                                  onChange={(e) => handleUpdateTransferDate(lead.id, e.target.value)}
+                                  className="border border-slate-200 rounded-lg px-3 py-1.5 text-sm font-semibold text-slate-700 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 bg-white shadow-sm disabled:opacity-50 cursor-pointer"
+                                />
+                                {savingForecasts.includes(lead.id) && (
+                                  <span className="text-xs text-blue-500 animate-pulse font-medium whitespace-nowrap">กำลังบันทึก...</span>
+                                )}
+                              </div>
+                            </td>
                             <td className="px-6 py-4">
                               <span className="text-sm font-semibold text-slate-700">{transferredDate}</span>
                             </td>
@@ -2675,7 +2778,7 @@ export default function SalesKanban({
                       })}
                       {transferredLeads.length === 0 && (
                         <tr>
-                          <td colSpan={6} className="px-6 py-12 text-center text-gray-500">
+                          <td colSpan={8} className="px-6 py-12 text-center text-gray-500">
                             ไม่พบข้อมูลลูกค้าที่โอนกรรมสิทธิ์แล้ว
                           </td>
                         </tr>

@@ -19,6 +19,8 @@ import {
   classifyDashboardRecord,
   findActiveOrPendingRentalContract,
 } from '@/lib/sales/dashboardRentalClassification';
+import { adminUpdateBookingDate, normalizeUuid } from '@/lib/sales/adminBookingDate';
+import AdminBookingDateControl from './AdminBookingDateControl';
 
 const getTodayDateStr = () => {
   const d = new Date();
@@ -28,7 +30,7 @@ const getTodayDateStr = () => {
   return `${year}-${month}-${day}`;
 };
 
-export default function SalesDashboardExcelStyle({ project, onViewDefects, isActive = true, dataRevision = 0 }: { project?: { name?: string | null } | null; onViewDefects?: (plot: any) => void; isActive?: boolean; dataRevision?: number }) {
+export default function SalesDashboardExcelStyle({ project, onViewDefects, isActive = true, dataRevision = 0, isAdmin = false }: { project?: { name?: string | null } | null; onViewDefects?: (plot: any) => void; isActive?: boolean; dataRevision?: number; isAdmin?: boolean }) {
   const projectName = project?.name ?? null;
   const workspaceMode = useSalesWorkspaceMode();
   const canonicalData = workspaceMode === 'central';
@@ -55,7 +57,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
     isOpen: boolean;
     title: string;
     subtitle: string;
-    type: 'leads' | 'visits';
+    type: 'leads' | 'visits' | 'plots' | 'bookings' | 'cancellations';
     items: any[];
   }>({
     isOpen: false,
@@ -65,6 +67,42 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
     items: []
   });
   const [modalSearch, setModalSearch] = useState('');
+  const [modalOutcomeFilter, setModalOutcomeFilter] = useState<string>('all');
+  const [savingBookingKeys, setSavingBookingKeys] = useState<string[]>([]);
+
+  const handleAdminUpdateBookingDate = async (item: any, newDate: string) => {
+    if (!isAdmin || !newDate) return;
+    const itemKey = String(item.key || '');
+    if (savingBookingKeys.includes(itemKey)) return;
+
+    setSavingBookingKeys(prev => [...prev, itemKey]);
+    try {
+      const result = await adminUpdateBookingDate({
+        bookingDate: newDate,
+        saleId: item.saleId || null,
+        leadId: item.leadId || null,
+      });
+
+      setDrilldownModal(prev => ({
+        ...prev,
+        items: (prev.items || []).map((row: any) =>
+          row.key === itemKey
+            ? {
+                ...row,
+                bookDate: result.booking_date,
+                dateValue: prev.type === 'bookings' ? result.booking_date : row.dateValue,
+              }
+            : row
+        ),
+      }));
+      setRetryRevision(n => n + 1);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'กรุณาลองใหม่';
+      alert(`บันทึกวันที่จองไม่สำเร็จ: ${msg}`);
+    } finally {
+      setSavingBookingKeys(prev => prev.filter(k => k !== itemKey));
+    }
+  };
 
   useEffect(() => {
     setCumulativeYear(selectedYear);
@@ -301,13 +339,14 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
             (matchedPlot?.sale_status || '').toLowerCase() === 'transferred'
           );
 
-          const resolvedBookedAt = s.booked_at || matchedLead?.booking_date || s.bookedAt || (!isCancelled ? s.created_at : null);
+          const resolvedBookedAt = s.booked_at || s.bookedAt || matchedLead?.booking_date || (!isCancelled ? s.created_at : null);
           const resolvedTransferredAt = s.transferredAt || s.transferred_at || matchedLead?.transferred_date || null;
           const resolvedLeadDate = s.leadDate || matchedLead?.actual_visit_date || matchedLead?.lead_date || matchedLead?.created_at || null;
           const resolvedCancelledAt = s.cancelledAt || s.cancelled_at || (isCancelled ? (extractCancelledDate(matchedLead?.notes, matchedLead?.lost_reason_detail) || matchedLead?.booking_date || null) : null);
 
           return {
             ...s,
+            leadId: s.leadId || s.lead_id || matchedLead?.id || null,
             customerName: s.customerName || matchedLead?.customer_name || matchedPlot?.customer_name,
             phone: s.phone || matchedLead?.phone || '',
             ownerName: s.ownerName || matchedLead?.agent_name,
@@ -651,7 +690,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
             matchingPlot?.highlight_note && l.customer_name && matchingPlot.highlight_note.includes(l.customer_name.trim())
           );
         const salePrice = data.canonical ? s.salePrice : s.salePrice ? Number(s.salePrice) : Number(matchingPlot?.selling_price || 0);
-        const bookDate = s.importedHistory?.bookedDate || s.bookedAt?.split('T')[0] || matchingLead?.booking_date?.split('T')[0] || null;
+        const bookDate = s.bookedAt?.split('T')[0] || s.importedHistory?.bookedDate || matchingLead?.booking_date?.split('T')[0] || null;
         const isCancelled = s.stage === 'cancelled' || (matchingLead?.status || '').toLowerCase() === 'cancelled' || /cancelled|ยกเลิกจอง|หลุดจอง/i.test(matchingLead?.crm_status || matchingLead?.auto_status || '');
         const isTransferred = !isCancelled && (['transferred', 'handover'].includes(s.stage) || Boolean(s.transferredAt) || Boolean(matchingLead?.transferred_date));
         const transferDate = isTransferred 
@@ -711,6 +750,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
         return {
           id: s.saleId,
           saleId: s.saleId,
+          leadId: s.leadId || s.lead_id || matchingLead?.id || (String(s.saleId || '').startsWith('lead-') ? s.customerId : null),
           customerId: s.customerId || matchingLead?.id || null,
           isSyntheticLead: Boolean(s.isSyntheticLead || String(s.saleId || '').startsWith('lead-')),
           plot_id: s.plotId,
@@ -1164,6 +1204,73 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
 
     // Extract all active waiting plots from allProjectsList (connecting 100% to CRM V2 sales/plots)
     const allWaitingPlots = allProjectsList.flatMap(([_, stats]) => stats.waitingPlots);
+    const allYearTransferredPlots = allProjectsList.flatMap(([_, stats]) => stats.transferredPlots || []);
+    const allAvailablePlots = allProjectsList.flatMap(([_, stats]) => stats.availablePlots || []);
+    const allRentedPortPlots = allProjectsList.flatMap(([_, stats]) => stats.rentedPlots || []);
+
+    const RENTAL_PROG_LABELS: Record<'program_a' | 'program_b' | 'program_c' | 'unspecified', string> = {
+      program_a: 'แบบ A (เช่า)',
+      program_b: 'แบบ B (เช่าซื้อ)',
+      program_c: 'แบบ C (เช่าออม)',
+      unspecified: 'ไม่ระบุแบบ',
+    };
+
+    const normalizeRentalProgramKey = (raw?: string | null): 'program_a' | 'program_b' | 'program_c' | null => {
+      const val = String(raw || '').trim().toLowerCase();
+      if (!val) return null;
+      if (val === 'program_a' || val === 'a' || val.includes('program_a')) return 'program_a';
+      if (val === 'program_b' || val === 'b' || val.includes('program_b')) return 'program_b';
+      if (val === 'program_c' || val === 'c' || val.includes('program_c')) return 'program_c';
+      if (/แบบ\s*b|rent\s*to\s*own|เช่าซื้อ/i.test(val)) return 'program_b';
+      if (/แบบ\s*c|rent\s*and\s*save|เช่าออม|การันตี/i.test(val)) return 'program_c';
+      if (/แบบ\s*a|rent\s*\(เช่า\)|เช่าปกติ/i.test(val)) return 'program_a';
+      return null;
+    };
+
+    const findPlotRentalContract = (plot: any) => {
+      const contracts = (data.rentalContracts || []).filter((c: any) =>
+        !['cancelled', 'canceled', 'movedout', 'ended', 'terminated'].includes(String(c.status || '').trim().toLowerCase()) &&
+        (c.plot_id === plot.id || (c.project_name === plot.project_name && c.plot_name && String(c.plot_name) === String(plot.plot_name)))
+      );
+      return contracts.sort((a: any, b: any) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime())[0] || null;
+    };
+
+    const findPlotActiveLead = (plot: any) => {
+      const sale = plot.activeSale || plot.sale;
+      return (data.leads || []).find((l: any) => {
+        const st = String(l.status || '').trim().toLowerCase();
+        const rst = String(l.rental_status || '').trim().toLowerCase();
+        if (['cancelled', 'canceled', 'lost', 'movedout', 'ended', 'terminated'].includes(st)) return false;
+        if (['cancelled', 'canceled', 'movedout', 'ended', 'terminated'].includes(rst)) return false;
+        if (sale?.customerId && l.id === sale.customerId) return true;
+        if (plot.id && l.interested_plot_id === plot.id) return true;
+        if (plot.plot_name && plot.project_name && l.project_name === plot.project_name && String(l.interested_plot_name) === String(plot.plot_name)) return true;
+        return false;
+      }) || null;
+    };
+
+    const resolvePlotRentalProgram = (plot: any): 'program_a' | 'program_b' | 'program_c' | 'unspecified' => {
+      const contract = findPlotRentalContract(plot);
+      const lead = findPlotActiveLead(plot);
+      const sale = plot.activeSale || plot.sale;
+      const candidates = [
+        contract?.program_type,
+        sale?.rentalProgram,
+        sale?.rental_program,
+        sale?.sale?.rentalProgram,
+        sale?.sale?.rental_program,
+        lead?.rental_program,
+        plot.rental_program,
+        plot.highlight_note,
+        sale?.crm_status,
+        lead?.crm_status,
+      ];
+      for (const candidate of candidates) {
+        const key = normalizeRentalProgramKey(candidate);
+        if (key) return key;
+      }
+      return 'unspecified';
+    };
 
     const getPlotExpectedTransferDate = (plot: any): string | null => {
       const sale = plot.activeSale || plot.sale || plot;
@@ -1190,6 +1297,252 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
       }
       return null;
     };
+
+    const toPlotDrilldownItem = (
+      plot: any,
+      kind: 'transferred' | 'waiting' | 'rent_contracted' | 'rent_pending' | 'available',
+      programKey?: 'program_a' | 'program_b' | 'program_c' | 'unspecified'
+    ) => {
+      const sale = plot.activeSale || plot.sale;
+      const contract = kind === 'rent_contracted' || kind === 'rent_pending' ? findPlotRentalContract(plot) : null;
+      const matchedLead = kind === 'available' ? null : findPlotActiveLead(plot);
+      const resolvedProg = programKey || (kind === 'rent_contracted' || kind === 'rent_pending' ? resolvePlotRentalProgram(plot) : undefined);
+      const progLabel = resolvedProg ? RENTAL_PROG_LABELS[resolvedProg] : '';
+
+      const customerName =
+        kind === 'available'
+          ? 'บ้านว่างพร้อมขาย/เช่า'
+          : (
+              contract?.tenant_name ||
+              sale?.customer_name ||
+              sale?.customerName ||
+              matchedLead?.customer_name ||
+              plot.current_tenant_name ||
+              plot.customer_name ||
+              'ลูกค้าไม่ระบุชื่อ'
+            );
+      const phone =
+        kind === 'available'
+          ? '-'
+          : (sale?.phone || matchedLead?.phone || contract?.tenant_phone || plot.current_tenant_phone || '-');
+      const agentName =
+        kind === 'available'
+          ? '-'
+          : (sale?.agent_name || sale?.ownerName || matchedLead?.agent_name || contract?.agent_name || '-');
+      const price = Number(plot.price || sale?.salePrice || plot.selling_price || 0);
+      const monthlyRent = Number(contract?.monthly_rent || plot.monthly_rent || matchedLead?.rental_monthly_rent || 0);
+
+      let dateLabel = '';
+      let dateValue = '-';
+      let statusLabel = '';
+      let statusTone: 'emerald' | 'amber' | 'teal' | 'cyan' | 'slate' = 'slate';
+
+      if (kind === 'transferred') {
+        dateLabel = 'โอน';
+        dateValue = sale?.transferDate || sale?.transferredAt?.split('T')[0] || matchedLead?.transferred_date?.split('T')[0] || '-';
+        statusLabel = 'โอนสำเร็จ';
+        statusTone = 'emerald';
+      } else if (kind === 'waiting') {
+        const exp = getPlotExpectedTransferDate(plot);
+        dateLabel = exp ? 'คาดโอน' : 'จอง';
+        dateValue = exp || sale?.bookDate || sale?.bookedAt?.split('T')[0] || matchedLead?.booking_date?.split('T')[0] || '-';
+        statusLabel = 'รอโอน';
+        statusTone = 'amber';
+      } else if (kind === 'rent_contracted') {
+        dateLabel = 'เริ่มเช่า';
+        dateValue = contract?.lease_start_date?.split('T')[0] || plot.lease_start_date?.split('T')[0] || matchedLead?.rental_start_date?.split('T')[0] || sale?.rentalStartDate || '-';
+        statusLabel = `เช่าทำสัญญา • ${progLabel}`;
+        statusTone = 'teal';
+      } else if (kind === 'rent_pending') {
+        dateLabel = 'จองเช่า';
+        dateValue = sale?.bookDate || matchedLead?.booking_date?.split('T')[0] || matchedLead?.rental_start_date?.split('T')[0] || '-';
+        statusLabel = `จองเช่า • ${progLabel}`;
+        statusTone = 'cyan';
+      } else {
+        dateLabel = '';
+        dateValue = '-';
+        statusLabel = 'บ้านว่าง';
+        statusTone = 'slate';
+      }
+
+      return {
+        key: `${kind}:${plot.id}`,
+        plotId: plot.id,
+        plotName: plot.plot_name || plot.id || '-',
+        projectName: plot.project_name || '-',
+        houseModel: plot.house_types?.type_name || plot.house_model || '',
+        customerName,
+        phone,
+        agentName,
+        price,
+        monthlyRent,
+        dateLabel,
+        dateValue,
+        statusLabel,
+        statusTone,
+        programKey: resolvedProg,
+        programLabel: progLabel,
+      };
+    };
+
+    const ytdTransferredItems = allYearTransferredPlots.map((p: any) => toPlotDrilldownItem(p, 'transferred'));
+    const ytdWaitingItems = allWaitingPlots.map((p: any) => toPlotDrilldownItem(p, 'waiting'));
+    const ytdSalesCommittedItems = [...ytdTransferredItems, ...ytdWaitingItems];
+    const ytdAvailableItems = allAvailablePlots.map((p: any) => toPlotDrilldownItem(p, 'available'));
+
+    const buildRentalBreakdown = (plotsSubset: any[], kind: 'rent_contracted' | 'rent_pending') => {
+      const grouped = {
+        all: [] as any[],
+        program_a: [] as any[],
+        program_b: [] as any[],
+        program_c: [] as any[],
+        unspecified: [] as any[],
+      };
+      plotsSubset.forEach((p: any) => {
+        const progKey = resolvePlotRentalProgram(p);
+        const item = toPlotDrilldownItem(p, kind, progKey);
+        grouped.all.push(item);
+        grouped[progKey].push(item);
+      });
+      return grouped;
+    };
+
+    const ytdRentContracted = buildRentalBreakdown(
+      allRentedPortPlots.filter((p: any) => !p.isPendingRental),
+      'rent_contracted'
+    );
+    const ytdRentPending = buildRentalBreakdown(
+      allRentedPortPlots.filter((p: any) => Boolean(p.isPendingRental)),
+      'rent_pending'
+    );
+
+    const toBookingDrilldownItem = (r: any, isCancel = false) => {
+      const progKey = r.isRental ? normalizeRentalProgramKey(r.rentalProgram || r.rental_program) : null;
+      const programLabel = r.isRental ? RENTAL_PROG_LABELS[progKey || 'unspecified'] : '';
+      const isCancelledRow = Boolean(
+        isCancel ||
+        r.stage === 'cancelled' ||
+        String(r.status || '').toLowerCase() === 'cancelled' ||
+        r.cancelDate
+      );
+      const isTransferredRow = Boolean(
+        !isCancelledRow &&
+        !r.isRental &&
+        (r.stage === 'transferred' || r.stage === 'handover' || Boolean(r.transferDate))
+      );
+      const isRentalEndedRow = Boolean(!isCancelledRow && r.isRental && r.isRentalEnded);
+      const isRentContractedRow = Boolean(
+        !isCancelledRow &&
+        !isRentalEndedRow &&
+        r.isRental &&
+        (
+          r.isRentalContracted ||
+          r.isRentalActive ||
+          r.stage === 'rented' ||
+          String(r.status || '').toLowerCase() === 'rented' ||
+          ['active', 'renewed'].includes(String(r.rentalStatus || '').toLowerCase())
+        )
+      );
+
+      let outcomeKey: 'cancelled' | 'transferred' | 'waiting' | 'rent_contracted' | 'rent_pending' | 'rent_ended' = 'waiting';
+      let outcomeLabel = 'รอโอน';
+      let outcomeTone: 'rose' | 'emerald' | 'amber' | 'teal' | 'cyan' | 'slate' = 'amber';
+      let outcomeDateLabel = '';
+      let outcomeDate = '';
+
+      if (isCancelledRow) {
+        outcomeKey = 'cancelled';
+        outcomeLabel = 'ยกเลิกแล้ว';
+        outcomeTone = 'rose';
+        if (r.cancelDate) {
+          outcomeDateLabel = 'ยกเลิก';
+          outcomeDate = r.cancelDate;
+        }
+      } else if (isTransferredRow) {
+        outcomeKey = 'transferred';
+        outcomeLabel = 'โอนแล้ว';
+        outcomeTone = 'emerald';
+        if (r.transferDate) {
+          outcomeDateLabel = 'โอน';
+          outcomeDate = r.transferDate;
+        }
+      } else if (isRentalEndedRow) {
+        outcomeKey = 'rent_ended';
+        outcomeLabel = 'ย้ายออกแล้ว';
+        outcomeTone = 'slate';
+      } else if (isRentContractedRow) {
+        outcomeKey = 'rent_contracted';
+        outcomeLabel = 'ทำสัญญาเช่าแล้ว';
+        outcomeTone = 'teal';
+        const startD = r.rentalStartDate || r.contractDate;
+        if (startD) {
+          outcomeDateLabel = 'เริ่มเช่า';
+          outcomeDate = startD;
+        }
+      } else if (r.isRental) {
+        outcomeKey = 'rent_pending';
+        outcomeLabel = 'รอทำสัญญาเช่า';
+        outcomeTone = 'cyan';
+        if (r.rentalStartDate) {
+          outcomeDateLabel = 'นัดเริ่มเช่า';
+          outcomeDate = r.rentalStartDate;
+        }
+      } else {
+        outcomeKey = 'waiting';
+        outcomeLabel = 'รอโอน';
+        outcomeTone = 'amber';
+        if (r.expectedTransfer) {
+          outcomeDateLabel = 'คาดโอน';
+          outcomeDate = r.expectedTransfer;
+        }
+      }
+
+      return {
+        key: `${isCancel ? 'cancel' : 'book'}:${r.saleId || r.id || r.customerId}:${r.plot_id || ''}`,
+        saleId: r.isSyntheticLead ? null : normalizeUuid(r.saleId || r.id),
+        leadId: normalizeUuid(r.leadId || r.lead_id || r.customerId),
+        bookDate: r.bookDate || '',
+        dateValue: isCancel ? (r.cancelDate || '-') : (r.bookDate || '-'),
+        customerName: r.customer_name || r.customerName || 'ลูกค้าไม่ระบุชื่อ',
+        phone: r.phone || '-',
+        projectName: r.project_name || r.projectName || r.plot?.project_name || '-',
+        plotName: r.plot?.plot_name || r.plot_name || r.plotName || '-',
+        agentName: r.agent_name || r.ownerName || '-',
+        isRental: Boolean(r.isRental),
+        dealTypeLabel: r.isRental ? (programLabel ? `เช่า • ${programLabel}` : 'เช่า') : 'ซื้อบ้าน',
+        programLabel,
+        outcomeKey,
+        outcomeLabel,
+        outcomeTone,
+        outcomeDateLabel,
+        outcomeDate,
+        statusLabel: `${r.isRental ? 'เช่า' : 'ซื้อบ้าน'} ${outcomeLabel}`,
+        statusTone: outcomeTone,
+        price: Number(r.salePrice || r.plot?.selling_price || 0),
+      };
+    };
+
+    const bookedAccItems = bookedAcc.map((r: any) => toBookingDrilldownItem(r, false));
+    const bookedAccBuyItems = bookedAcc.filter((r: any) => !r.isRental).map((r: any) => toBookingDrilldownItem(r, false));
+    const bookedAccRentItems = bookedAcc.filter((r: any) => r.isRental).map((r: any) => toBookingDrilldownItem(r, false));
+    const cancelAccItems = cancelAcc.map((r: any) => toBookingDrilldownItem(r, true));
+
+    const bookedMonthItems = bookedMonth.map((r: any) => toBookingDrilldownItem(r, false));
+    const bookedMonthBuyItems = bookedMonth.filter((r: any) => !r.isRental).map((r: any) => toBookingDrilldownItem(r, false));
+    const bookedMonthRentItems = bookedMonth.filter((r: any) => r.isRental).map((r: any) => toBookingDrilldownItem(r, false));
+    const cancelMonthItems = cancelMonth.map((r: any) => toBookingDrilldownItem(r, true));
+    const transferMonthItems = transferMonth.map((r: any) => {
+      const plotObj = r.plot || {
+        id: r.plot_id,
+        plot_name: r.plot_name || r.plotName || '-',
+        project_name: r.project_name || r.projectName || '-',
+        selling_price: r.salePrice || 0,
+      };
+      return toPlotDrilldownItem(
+        { ...plotObj, activeSale: r, price: Number(r.salePrice || plotObj.selling_price || 0) },
+        'transferred'
+      );
+    });
 
     const isPlotExpectingThisMonth = (plot: any) => {
       const expDate = getPlotExpectedTransferDate(plot);
@@ -1269,6 +1622,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
               customer_name: c.tenant_name || 'ลูกค้าเช่า',
               salePrice: Number(matchingPlot?.selling_price || 0),
               rentalStartDate: leaseStart,
+              rentalProgram: c.rental_program,
               isRental: true,
               isRentalContracted: true,
               plot: matchingPlot || { id: c.plot_id, plot_name: c.plot_name, project_name: c.project_name }
@@ -1296,6 +1650,34 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
       }
     });
     const rentWaitingPlots = Array.from(rentWaitingMap.values());
+
+    const monthTransferredItems = saleTransferredPlots.map((r: any) => {
+      const plotObj = r.plot || {
+        id: r.plot_id || r.id,
+        plot_name: r.plot_name || r.plotName || '-',
+        project_name: r.project_name || r.projectName || '-',
+        selling_price: r.salePrice || 0,
+      };
+      return toPlotDrilldownItem(
+        { ...plotObj, activeSale: r, price: Number(r.salePrice || plotObj.selling_price || 0) },
+        'transferred'
+      );
+    });
+    const monthWaitingItems = saleWaitingPlots.map((p: any) => toPlotDrilldownItem(p, 'waiting'));
+    const monthSalesCommittedItems = [...monthTransferredItems, ...monthWaitingItems];
+    const monthRentContractedPlotWrappers = rentContractedPlots.map((r: any) => ({
+      ...(r.plot || {}),
+      id: r.plot?.id || r.plot_id || r.id,
+      plot_name: r.plot?.plot_name || r.plot_name || r.plotName || '-',
+      project_name: r.plot?.project_name || r.project_name || r.projectName || '-',
+      selling_price: r.plot?.selling_price || r.salePrice || 0,
+      activeSale: r,
+      price: Number(r.salePrice || r.plot?.selling_price || 0),
+      rental_program: r.rentalProgram || r.rental_program || r.plot?.rental_program,
+      lease_start_date: r.rentalStartDate || r.contractDate || r.plot?.lease_start_date,
+    }));
+    const monthRentContracted = buildRentalBreakdown(monthRentContractedPlotWrappers, 'rent_contracted');
+    const monthRentPending = buildRentalBreakdown(rentWaitingPlots, 'rent_pending');
 
     const saleTransferredVal = saleTransferredPlots.reduce((sum: number, r: any) => sum + (r.salePrice || 0), 0);
     const saleWaitingVal = saleWaitingPlots.reduce((sum: number, p: any) => sum + (p.price || 0), 0);
@@ -1476,6 +1858,26 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
       agentPerformanceList,
       expectingTransfer: expectingThisMonthPlots,
       carriedOverTransfers: carriedOverPlots,
+      bookedAccItems,
+      bookedAccBuyItems,
+      bookedAccRentItems,
+      cancelAccItems,
+      bookedMonthItems,
+      bookedMonthBuyItems,
+      bookedMonthRentItems,
+      cancelMonthItems,
+      transferMonthItems,
+      ytdTransferredItems,
+      ytdWaitingItems,
+      ytdSalesCommittedItems,
+      ytdAvailableItems,
+      ytdRentContracted,
+      ytdRentPending,
+      monthTransferredItems,
+      monthWaitingItems,
+      monthSalesCommittedItems,
+      monthRentContracted,
+      monthRentPending,
       allWaitingPlots,
       expectingThisMonthPlots,
       carriedOverPlots,
@@ -1662,28 +2064,291 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
               </div>
             </div>
             <div>
-              <div className="flex justify-between items-center">
-                <span className="font-bold text-gray-600 text-sm">ยอดลูกค้าจองสะสม</span>
-                <span className="text-2xl font-black text-blue-900">{metrics.bookedAcc.length}</span>
+              <div
+                className="flex justify-between items-center cursor-pointer hover:bg-blue-50/50 p-1.5 -mx-1.5 rounded-xl transition-colors group"
+                onClick={() => setDrilldownModal({
+                  isOpen: true,
+                  title: `รายชื่อลูกค้าจองสะสม ปี ${selectedYear}`,
+                  subtitle: `ยอดจองสะสมทั้งหมด ${metrics.bookedAcc.length} ราย (จองซื้อ ${metrics.bookedAccBuy} • จองเช่า ${metrics.bookedAccRent})`,
+                  type: 'bookings',
+                  items: metrics.bookedAccItems || []
+                })}
+                title="คลิกเพื่อดูรายชื่อลูกค้าจองสะสมทั้งหมด"
+              >
+                <span className="font-bold text-gray-600 text-sm group-hover:text-blue-900">ยอดลูกค้าจองสะสม</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <Eye className="w-3.5 h-3.5 text-gray-400 group-hover:text-blue-600" />
+                  <span className="text-2xl font-black text-blue-900 underline decoration-blue-200 decoration-2 underline-offset-4">{metrics.bookedAcc.length}</span>
+                </span>
               </div>
-              <div className="mt-2 pl-3 border-l-2 border-indigo-200 ml-1.5 space-y-1.5">
-                <div className="flex justify-between items-center bg-slate-50/80 px-2.5 py-1 rounded-xl">
+              <div className="mt-1.5 pl-3 border-l-2 border-indigo-200 ml-1.5 space-y-1.5">
+                <div
+                  className="flex justify-between items-center bg-slate-50/80 hover:bg-slate-100/90 px-2.5 py-1 rounded-xl cursor-pointer transition-colors group"
+                  onClick={() => setDrilldownModal({
+                    isOpen: true,
+                    title: `รายชื่อลูกค้าจองซื้อบ้าน ปี ${selectedYear}`,
+                    subtitle: `ยอดจองซื้อบ้านสะสมทั้งหมด ${metrics.bookedAccBuy} ราย`,
+                    type: 'bookings',
+                    items: metrics.bookedAccBuyItems || []
+                  })}
+                  title="คลิกเพื่อดูรายชื่อลูกค้าจองซื้อบ้าน"
+                >
                   <span className="font-bold text-slate-700 text-sm flex items-center gap-1.5">
-                    🏡 จองซื้อบ้าน
+                    🏡 จองซื้อบ้าน <Eye className="w-3 h-3 text-slate-400 group-hover:text-slate-700" />
                   </span>
                   <span className="text-lg font-black text-slate-800">{metrics.bookedAccBuy}</span>
                 </div>
-                <div className="flex justify-between items-center bg-teal-50/80 px-2.5 py-1 rounded-xl border border-teal-100/70">
+                <div
+                  className="flex justify-between items-center bg-teal-50/80 hover:bg-teal-100/80 px-2.5 py-1 rounded-xl border border-teal-100/70 cursor-pointer transition-colors group"
+                  onClick={() => setDrilldownModal({
+                    isOpen: true,
+                    title: `รายชื่อลูกค้าจองเช่า (Rental) ปี ${selectedYear}`,
+                    subtitle: `ยอดจองเช่าสะสมทั้งหมด ${metrics.bookedAccRent} ราย`,
+                    type: 'bookings',
+                    items: metrics.bookedAccRentItems || []
+                  })}
+                  title="คลิกเพื่อดูรายชื่อลูกค้าจองเช่า"
+                >
                   <span className="font-bold text-teal-800 text-sm flex items-center gap-1.5">
-                    🔑 จองเช่า (Rental)
+                    🔑 จองเช่า (Rental) <Eye className="w-3 h-3 text-teal-500 group-hover:text-teal-800" />
                   </span>
                   <span className="text-lg font-black text-teal-700">{metrics.bookedAccRent}</span>
                 </div>
               </div>
             </div>
-            <div className="flex justify-between items-center bg-red-50 p-3 -mx-3 rounded-lg border border-red-100">
+            <div
+              className="flex justify-between items-center bg-red-50 hover:bg-red-100/80 p-3 -mx-3 rounded-lg border border-red-100 cursor-pointer transition-colors group"
+              onClick={() => setDrilldownModal({
+                isOpen: true,
+                title: `รายชื่อลูกค้ายกเลิกสะสม ปี ${selectedYear}`,
+                subtitle: `ยอดลูกค้ายกเลิกสะสมทั้งหมด ${metrics.cancelAcc.length} ราย`,
+                type: 'cancellations',
+                items: metrics.cancelAccItems || []
+              })}
+              title="คลิกเพื่อดูรายชื่อลูกค้ายกเลิกสะสม"
+            >
               <span className="font-bold text-red-600 text-sm">ยอดลูกค้ายกเลิกสะสม</span>
-              <span className="text-2xl font-black text-red-600">{metrics.cancelAcc.length}</span>
+              <span className="inline-flex items-center gap-1.5">
+                <Eye className="w-3.5 h-3.5 text-red-400 group-hover:text-red-600" />
+                <span className="text-2xl font-black text-red-600 underline decoration-red-200 decoration-2 underline-offset-4">{metrics.cancelAcc.length}</span>
+              </span>
+            </div>
+
+            {/* โซนสรุปสถานะบ้าน & พอร์ตเช่า (กดดูรายการได้ทุกตัวเลข) */}
+            <div className="pt-3 mt-0.5 border-t border-gray-100 space-y-2.5">
+              <div className="text-[11px] font-black uppercase tracking-wider text-slate-400">
+                สรุปสถานะบ้าน (คลิกดูรายแปลง)
+              </div>
+
+              {/* 1. โอนสำเร็จ + รอโอน (ลูกค้าจองซื้อแล้ว) */}
+              <div className="bg-emerald-50/60 border border-emerald-100 rounded-xl p-2.5 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setDrilldownModal({
+                    isOpen: true,
+                    title: `บ้านโอนสำเร็จ + รอโอน ปี ${selectedYear}`,
+                    subtitle: `รวมทั้งหมด ${metrics.sumYearSalesCnt} หลัง (โอนสะสม ${metrics.sumYearTransCnt} หลัง • รอโอน ${metrics.sumYearWaitCnt} หลัง)`,
+                    type: 'plots',
+                    items: metrics.ytdSalesCommittedItems || []
+                  })}
+                  className="w-full flex items-center justify-between text-left hover:bg-emerald-100/60 px-1.5 py-1 -mx-1.5 rounded-lg transition-colors cursor-pointer group"
+                >
+                  <div>
+                    <div className="text-xs font-black text-emerald-950 flex items-center gap-1">
+                      🏡 โอนสำเร็จ + รอโอน
+                      <Eye className="w-3 h-3 text-emerald-500 group-hover:text-emerald-700" />
+                    </div>
+                    <div className="text-[10px] font-semibold text-emerald-700/80">ลูกค้าจองซื้อแล้ว</div>
+                  </div>
+                  <span className="text-xl font-black text-emerald-800 underline decoration-emerald-300 decoration-2 underline-offset-2">
+                    {metrics.sumYearSalesCnt}
+                  </span>
+                </button>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setDrilldownModal({
+                      isOpen: true,
+                      title: `บ้านโอนสะสม ปี ${selectedYear}`,
+                      subtitle: `โอนกรรมสิทธิ์สำเร็จแล้ว ${metrics.sumYearTransCnt} หลัง`,
+                      type: 'plots',
+                      items: metrics.ytdTransferredItems || []
+                    })}
+                    className="bg-white hover:bg-emerald-50 border border-emerald-200/70 rounded-lg px-2.5 py-1.5 flex items-center justify-between transition-colors cursor-pointer group"
+                  >
+                    <span className="text-[11px] font-bold text-emerald-800 flex items-center gap-1">
+                      โอนสะสม <Eye className="w-2.5 h-2.5 text-emerald-400 group-hover:text-emerald-700" />
+                    </span>
+                    <span className="text-base font-black text-emerald-700">{metrics.sumYearTransCnt}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDrilldownModal({
+                      isOpen: true,
+                      title: `บ้านรอโอนกรรมสิทธิ์`,
+                      subtitle: `ลูกค้าจองซื้อแล้ว รอโอนทั้งหมด ${metrics.sumYearWaitCnt} หลัง`,
+                      type: 'plots',
+                      items: metrics.ytdWaitingItems || []
+                    })}
+                    className="bg-white hover:bg-amber-50 border border-amber-200/80 rounded-lg px-2.5 py-1.5 flex items-center justify-between transition-colors cursor-pointer group"
+                  >
+                    <span className="text-[11px] font-bold text-amber-800 flex items-center gap-1">
+                      รอโอน <Eye className="w-2.5 h-2.5 text-amber-400 group-hover:text-amber-700" />
+                    </span>
+                    <span className="text-base font-black text-amber-700">{metrics.sumYearWaitCnt}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 2. เช่าทำสัญญาแล้ว (แยก 3 แบบ A / B / C) */}
+              <div className="bg-teal-50/60 border border-teal-100 rounded-xl p-2.5 space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => setDrilldownModal({
+                    isOpen: true,
+                    title: `บ้านเช่าทำสัญญาแล้ว (Active)`,
+                    subtitle: `รวม ${metrics.ytdRentContracted.all.length} หลัง (แบบ A: ${metrics.ytdRentContracted.program_a.length} • แบบ B: ${metrics.ytdRentContracted.program_b.length} • แบบ C: ${metrics.ytdRentContracted.program_c.length}${metrics.ytdRentContracted.unspecified.length > 0 ? ` • ไม่ระบุ: ${metrics.ytdRentContracted.unspecified.length}` : ''})`,
+                    type: 'plots',
+                    items: metrics.ytdRentContracted.all
+                  })}
+                  className="w-full flex items-center justify-between text-left hover:bg-teal-100/60 px-1.5 py-0.5 -mx-1.5 rounded-lg transition-colors cursor-pointer group"
+                >
+                  <span className="text-xs font-black text-teal-950 flex items-center gap-1">
+                    🔑 เช่าทำสัญญาแล้ว
+                    <Eye className="w-3 h-3 text-teal-500 group-hover:text-teal-700" />
+                  </span>
+                  <span className="text-lg font-black text-teal-800 underline decoration-teal-300 decoration-2 underline-offset-2">
+                    {metrics.ytdRentContracted.all.length}
+                  </span>
+                </button>
+                <div className="grid grid-cols-3 gap-1">
+                  {([
+                    { key: 'program_a' as const, code: 'แบบ A', sub: 'เช่า', cls: 'text-blue-700 border-blue-200/80 hover:bg-blue-50' },
+                    { key: 'program_b' as const, code: 'แบบ B', sub: 'เช่าซื้อ', cls: 'text-amber-700 border-amber-200/80 hover:bg-amber-50' },
+                    { key: 'program_c' as const, code: 'แบบ C', sub: 'เช่าออม', cls: 'text-emerald-700 border-emerald-200/80 hover:bg-emerald-50' },
+                  ]).map(prog => (
+                    <button
+                      key={`rc-${prog.key}`}
+                      type="button"
+                      onClick={() => setDrilldownModal({
+                        isOpen: true,
+                        title: `เช่าทำสัญญาแล้ว — ${prog.code} (${prog.sub})`,
+                        subtitle: `ทั้งหมด ${metrics.ytdRentContracted[prog.key].length} หลัง`,
+                        type: 'plots',
+                        items: metrics.ytdRentContracted[prog.key]
+                      })}
+                      className={`bg-white border rounded-lg px-1.5 py-1 text-center transition-colors cursor-pointer ${prog.cls}`}
+                      title={`คลิกดูรายการเช่าทำสัญญาแล้ว ${prog.code} (${prog.sub})`}
+                    >
+                      <div className="text-[10px] font-bold leading-tight">{prog.code}</div>
+                      <div className="text-[9px] text-slate-400 leading-tight">{prog.sub}</div>
+                      <div className="text-sm font-black mt-0.5">{metrics.ytdRentContracted[prog.key].length}</div>
+                    </button>
+                  ))}
+                </div>
+                {metrics.ytdRentContracted.unspecified.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setDrilldownModal({
+                      isOpen: true,
+                      title: 'เช่าทำสัญญาแล้ว — ไม่ระบุโปรแกรม',
+                      subtitle: `ทั้งหมด ${metrics.ytdRentContracted.unspecified.length} หลัง`,
+                      type: 'plots',
+                      items: metrics.ytdRentContracted.unspecified
+                    })}
+                    className="w-full bg-white hover:bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 flex items-center justify-between text-[11px] font-bold text-slate-600 cursor-pointer"
+                  >
+                    <span>ไม่ระบุโปรแกรม</span>
+                    <span>{metrics.ytdRentContracted.unspecified.length}</span>
+                  </button>
+                )}
+              </div>
+
+              {/* 3. จองเช่า รอทำสัญญา (แยก 3 แบบ A / B / C) */}
+              <div className="bg-cyan-50/60 border border-cyan-100 rounded-xl p-2.5 space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => setDrilldownModal({
+                    isOpen: true,
+                    title: `จองเช่า (รอทำสัญญา)`,
+                    subtitle: `รวม ${metrics.ytdRentPending.all.length} หลัง (แบบ A: ${metrics.ytdRentPending.program_a.length} • แบบ B: ${metrics.ytdRentPending.program_b.length} • แบบ C: ${metrics.ytdRentPending.program_c.length}${metrics.ytdRentPending.unspecified.length > 0 ? ` • ไม่ระบุ: ${metrics.ytdRentPending.unspecified.length}` : ''})`,
+                    type: 'plots',
+                    items: metrics.ytdRentPending.all
+                  })}
+                  className="w-full flex items-center justify-between text-left hover:bg-cyan-100/60 px-1.5 py-0.5 -mx-1.5 rounded-lg transition-colors cursor-pointer group"
+                >
+                  <span className="text-xs font-black text-cyan-950 flex items-center gap-1">
+                    📝 จองเช่า (รอทำสัญญา)
+                    <Eye className="w-3 h-3 text-cyan-500 group-hover:text-cyan-700" />
+                  </span>
+                  <span className="text-lg font-black text-cyan-800 underline decoration-cyan-300 decoration-2 underline-offset-2">
+                    {metrics.ytdRentPending.all.length}
+                  </span>
+                </button>
+                <div className="grid grid-cols-3 gap-1">
+                  {([
+                    { key: 'program_a' as const, code: 'แบบ A', sub: 'เช่า', cls: 'text-blue-700 border-blue-200/80 hover:bg-blue-50' },
+                    { key: 'program_b' as const, code: 'แบบ B', sub: 'เช่าซื้อ', cls: 'text-amber-700 border-amber-200/80 hover:bg-amber-50' },
+                    { key: 'program_c' as const, code: 'แบบ C', sub: 'เช่าออม', cls: 'text-emerald-700 border-emerald-200/80 hover:bg-emerald-50' },
+                  ]).map(prog => (
+                    <button
+                      key={`rp-${prog.key}`}
+                      type="button"
+                      onClick={() => setDrilldownModal({
+                        isOpen: true,
+                        title: `จองเช่า (รอทำสัญญา) — ${prog.code} (${prog.sub})`,
+                        subtitle: `ทั้งหมด ${metrics.ytdRentPending[prog.key].length} หลัง`,
+                        type: 'plots',
+                        items: metrics.ytdRentPending[prog.key]
+                      })}
+                      className={`bg-white border rounded-lg px-1.5 py-1 text-center transition-colors cursor-pointer ${prog.cls}`}
+                      title={`คลิกดูรายการจองเช่า ${prog.code} (${prog.sub})`}
+                    >
+                      <div className="text-[10px] font-bold leading-tight">{prog.code}</div>
+                      <div className="text-[9px] text-slate-400 leading-tight">{prog.sub}</div>
+                      <div className="text-sm font-black mt-0.5">{metrics.ytdRentPending[prog.key].length}</div>
+                    </button>
+                  ))}
+                </div>
+                {metrics.ytdRentPending.unspecified.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setDrilldownModal({
+                      isOpen: true,
+                      title: 'จองเช่า (รอทำสัญญา) — ไม่ระบุโปรแกรม',
+                      subtitle: `ทั้งหมด ${metrics.ytdRentPending.unspecified.length} หลัง`,
+                      type: 'plots',
+                      items: metrics.ytdRentPending.unspecified
+                    })}
+                    className="w-full bg-white hover:bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 flex items-center justify-between text-[11px] font-bold text-slate-600 cursor-pointer"
+                  >
+                    <span>ไม่ระบุโปรแกรม</span>
+                    <span>{metrics.ytdRentPending.unspecified.length}</span>
+                  </button>
+                )}
+              </div>
+
+              {/* 4. บ้านว่างพร้อมขาย/เช่า */}
+              <button
+                type="button"
+                onClick={() => setDrilldownModal({
+                  isOpen: true,
+                  title: 'รายการบ้านว่างพร้อมขาย/เช่า',
+                  subtitle: `บ้านว่างทั้งหมด ${metrics.sumAvailCnt} หลัง (โครงการที่เปิดขายอยู่)`,
+                  type: 'plots',
+                  items: metrics.ytdAvailableItems || []
+                })}
+                className="w-full flex items-center justify-between bg-slate-50 hover:bg-slate-100 border border-slate-200/80 rounded-xl px-3 py-2 transition-colors cursor-pointer group"
+              >
+                <span className="text-xs font-black text-slate-700 flex items-center gap-1.5">
+                  🏠 บ้านว่างพร้อมขาย/เช่า
+                  <Eye className="w-3 h-3 text-slate-400 group-hover:text-slate-700" />
+                </span>
+                <span className="text-lg font-black text-slate-800 underline decoration-slate-300 decoration-2 underline-offset-2">
+                  {metrics.sumAvailCnt}
+                </span>
+              </button>
             </div>
           </div>
 
@@ -1836,23 +2501,301 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                 </div>
               </div>
 
-              <div className="flex justify-between items-center pt-1 border-t border-gray-100">
-                <span className="text-gray-600 text-sm font-medium">ยอดจอง</span>
-                <span className="text-lg font-bold text-blue-600">{metrics.bookedMonth.length}</span>
+              <div className="pt-2 border-t border-gray-100">
+                <div
+                  className="flex justify-between items-center cursor-pointer hover:bg-blue-50/50 p-1 -mx-1 rounded-lg transition-colors group"
+                  onClick={() => setDrilldownModal({
+                    isOpen: true,
+                    title: `รายชื่อลูกค้าจอง ประจำเดือน ${selectedMonth}/${selectedYear}`,
+                    subtitle: `ยอดจองทั้งหมด ${metrics.bookedMonth.length} ราย (ซื้อบ้าน ${metrics.bookedMonthBuy} • เช่า ${metrics.bookedMonthRent})`,
+                    type: 'bookings',
+                    items: metrics.bookedMonthItems || []
+                  })}
+                  title="คลิกเพื่อดูรายชื่อลูกค้าจองประจำเดือนนี้"
+                >
+                  <span className="text-gray-600 text-sm font-medium group-hover:text-blue-900 flex items-center gap-1">
+                    ยอดจอง <Eye className="w-3 h-3 text-gray-400 group-hover:text-blue-600" />
+                  </span>
+                  <span className="text-lg font-bold text-blue-600 underline decoration-blue-200 decoration-2 underline-offset-2">{metrics.bookedMonth.length}</span>
+                </div>
+                <div className="mt-1.5 pl-3 border-l-2 border-indigo-200 ml-1.5 space-y-1.5">
+                  <div
+                    className="flex justify-between items-center bg-slate-50/80 hover:bg-slate-100/90 px-2.5 py-1 rounded-xl cursor-pointer transition-colors group"
+                    onClick={() => setDrilldownModal({
+                      isOpen: true,
+                      title: `รายชื่อลูกค้าจองซื้อบ้าน ประจำเดือน ${selectedMonth}/${selectedYear}`,
+                      subtitle: `ยอดจองซื้อบ้านทั้งหมด ${metrics.bookedMonthBuy} ราย`,
+                      type: 'bookings',
+                      items: metrics.bookedMonthBuyItems || []
+                    })}
+                    title="คลิกเพื่อดูรายชื่อลูกค้าจองซื้อบ้านประจำเดือนนี้"
+                  >
+                    <span className="font-bold text-slate-700 text-xs flex items-center gap-1.5">
+                      🏡 จองซื้อบ้าน <Eye className="w-3 h-3 text-slate-400 group-hover:text-slate-700" />
+                    </span>
+                    <span className="text-base font-black text-slate-800">{metrics.bookedMonthBuy}</span>
+                  </div>
+                  <div
+                    className="flex justify-between items-center bg-teal-50/80 hover:bg-teal-100/80 px-2.5 py-1 rounded-xl border border-teal-100/70 cursor-pointer transition-colors group"
+                    onClick={() => setDrilldownModal({
+                      isOpen: true,
+                      title: `รายชื่อลูกค้าจองเช่า (Rental) ประจำเดือน ${selectedMonth}/${selectedYear}`,
+                      subtitle: `ยอดจองเช่าทั้งหมด ${metrics.bookedMonthRent} ราย`,
+                      type: 'bookings',
+                      items: metrics.bookedMonthRentItems || []
+                    })}
+                    title="คลิกเพื่อดูรายชื่อลูกค้าจองเช่าประจำเดือนนี้"
+                  >
+                    <span className="font-bold text-teal-800 text-xs flex items-center gap-1.5">
+                      🔑 จองเช่า (Rental) <Eye className="w-3 h-3 text-teal-500 group-hover:text-teal-800" />
+                    </span>
+                    <span className="text-base font-black text-teal-700">{metrics.bookedMonthRent}</span>
+                  </div>
+                </div>
               </div>
-              <div className="flex justify-between items-center">
-                <span className="text-gray-600 text-sm font-medium">ยอดโอน</span>
-                <span className="text-lg font-bold text-emerald-600">{metrics.transferMonth.length}</span>
+
+              <div
+                className="flex justify-between items-center cursor-pointer hover:bg-emerald-50/60 p-1.5 -mx-1.5 rounded-lg transition-colors group"
+                onClick={() => setDrilldownModal({
+                  isOpen: true,
+                  title: `รายชื่อบ้านโอน ประจำเดือน ${selectedMonth}/${selectedYear}`,
+                  subtitle: `โอนกรรมสิทธิ์สำเร็จทั้งหมด ${metrics.transferMonth.length} หลัง`,
+                  type: 'plots',
+                  items: metrics.transferMonthItems || []
+                })}
+                title="คลิกเพื่อดูรายชื่อบ้านโอนประจำเดือนนี้"
+              >
+                <span className="text-gray-600 text-sm font-medium group-hover:text-emerald-900 flex items-center gap-1">
+                  ยอดโอน <Eye className="w-3 h-3 text-gray-400 group-hover:text-emerald-600" />
+                </span>
+                <span className="text-lg font-bold text-emerald-600 underline decoration-emerald-200 decoration-2 underline-offset-2">{metrics.transferMonth.length}</span>
               </div>
-              <div className="flex justify-between items-center">
-                <span className="text-gray-600 text-sm font-medium">ยอดยกเลิก</span>
-                <span className="text-lg font-bold text-red-600">{metrics.cancelMonth.length}</span>
+
+              <div
+                className="flex justify-between items-center bg-red-50 hover:bg-red-100/80 p-2.5 -mx-2 rounded-lg border border-red-100 cursor-pointer transition-colors group"
+                onClick={() => setDrilldownModal({
+                  isOpen: true,
+                  title: `รายชื่อลูกค้ายกเลิก ประจำเดือน ${selectedMonth}/${selectedYear}`,
+                  subtitle: `ยอดยกเลิกทั้งหมด ${metrics.cancelMonth.length} ราย`,
+                  type: 'cancellations',
+                  items: metrics.cancelMonthItems || []
+                })}
+                title="คลิกเพื่อดูรายชื่อลูกค้ายกเลิกประจำเดือนนี้"
+              >
+                <span className="text-red-600 text-sm font-bold">ยอดยกเลิก</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <Eye className="w-3.5 h-3.5 text-red-400 group-hover:text-red-600" />
+                  <span className="text-lg font-black text-red-600 underline decoration-red-200 decoration-2 underline-offset-2">{metrics.cancelMonth.length}</span>
+                </span>
+              </div>
+
+              {/* โซนสรุปสถานะบ้านประจำเดือน & พอร์ตเช่าเดือนนี้ (กดดูรายการได้ทุกตัวเลข) */}
+              <div className="pt-3 mt-0.5 border-t border-gray-100 space-y-2.5">
+                <div className="text-[11px] font-black uppercase tracking-wider text-slate-400">
+                  สรุปสถานะบ้านประจำเดือน (คลิกดูรายแปลง)
+                </div>
+
+                {/* 1. โอนสำเร็จ + รอโอน ประจำเดือน */}
+                <div className="bg-emerald-50/60 border border-emerald-100 rounded-xl p-2.5 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => setDrilldownModal({
+                      isOpen: true,
+                      title: `บ้านโอนสำเร็จ + รอโอน ประจำเดือน ${selectedMonth}/${selectedYear}`,
+                      subtitle: `รวมทั้งหมด ${metrics.monthSalesCommittedItems.length} หลัง (โอนเดือนนี้ ${metrics.monthTransferredItems.length} หลัง • รอโอนเดือนนี้ ${metrics.monthWaitingItems.length} หลัง)`,
+                      type: 'plots',
+                      items: metrics.monthSalesCommittedItems || []
+                    })}
+                    className="w-full flex items-center justify-between text-left hover:bg-emerald-100/60 px-1.5 py-1 -mx-1.5 rounded-lg transition-colors cursor-pointer group"
+                    title="คลิกดูรายแปลงโอนสำเร็จและรอโอนประจำเดือนนี้"
+                  >
+                    <div>
+                      <div className="text-xs font-black text-emerald-950 flex items-center gap-1">
+                        🏡 โอนสำเร็จ + รอโอน
+                        <Eye className="w-3 h-3 text-emerald-500 group-hover:text-emerald-700" />
+                      </div>
+                      <div className="text-[10px] font-semibold text-emerald-700/80">โอนจริง + คาดโอนเดือนนี้</div>
+                    </div>
+                    <span className="text-xl font-black text-emerald-800 underline decoration-emerald-300 decoration-2 underline-offset-2">
+                      {metrics.monthSalesCommittedItems.length}
+                    </span>
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setDrilldownModal({
+                        isOpen: true,
+                        title: `บ้านโอนสำเร็จ ประจำเดือน ${selectedMonth}/${selectedYear}`,
+                        subtitle: `โอนกรรมสิทธิ์สำเร็จแล้ว ${metrics.monthTransferredItems.length} หลัง`,
+                        type: 'plots',
+                        items: metrics.monthTransferredItems || []
+                      })}
+                      className="bg-white hover:bg-emerald-50 border border-emerald-200/70 rounded-lg px-2.5 py-1.5 flex items-center justify-between transition-colors cursor-pointer group"
+                      title="คลิกดูรายแปลงที่โอนสำเร็จเดือนนี้"
+                    >
+                      <span className="text-[11px] font-bold text-emerald-800 flex items-center gap-1">
+                        โอนเดือนนี้ <Eye className="w-2.5 h-2.5 text-emerald-400 group-hover:text-emerald-700" />
+                      </span>
+                      <span className="text-base font-black text-emerald-700">{metrics.monthTransferredItems.length}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDrilldownModal({
+                        isOpen: true,
+                        title: `บ้านรอโอน ประจำเดือน ${selectedMonth}/${selectedYear}`,
+                        subtitle: `คาดว่าจะโอนในเดือนนี้ทั้งหมด ${metrics.monthWaitingItems.length} หลัง`,
+                        type: 'plots',
+                        items: metrics.monthWaitingItems || []
+                      })}
+                      className="bg-white hover:bg-amber-50 border border-amber-200/80 rounded-lg px-2.5 py-1.5 flex items-center justify-between transition-colors cursor-pointer group"
+                      title="คลิกดูรายแปลงที่คาดว่าจะโอนเดือนนี้"
+                    >
+                      <span className="text-[11px] font-bold text-amber-800 flex items-center gap-1">
+                        รอโอนเดือนนี้ <Eye className="w-2.5 h-2.5 text-amber-400 group-hover:text-amber-700" />
+                      </span>
+                      <span className="text-base font-black text-amber-700">{metrics.monthWaitingItems.length}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* 2. เช่าทำสัญญาแล้ว ประจำเดือน (แยก 3 แบบ A / B / C) */}
+                <div className="bg-teal-50/60 border border-teal-100 rounded-xl p-2.5 space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setDrilldownModal({
+                      isOpen: true,
+                      title: `เช่าทำสัญญาแล้ว ประจำเดือน ${selectedMonth}/${selectedYear}`,
+                      subtitle: `รวม ${metrics.monthRentContracted.all.length} หลัง (แบบ A: ${metrics.monthRentContracted.program_a.length} • แบบ B: ${metrics.monthRentContracted.program_b.length} • แบบ C: ${metrics.monthRentContracted.program_c.length}${metrics.monthRentContracted.unspecified.length > 0 ? ` • ไม่ระบุ: ${metrics.monthRentContracted.unspecified.length}` : ''})`,
+                      type: 'plots',
+                      items: metrics.monthRentContracted.all
+                    })}
+                    className="w-full flex items-center justify-between text-left hover:bg-teal-100/60 px-1.5 py-0.5 -mx-1.5 rounded-lg transition-colors cursor-pointer group"
+                    title="คลิกดูรายแปลงเช่าทำสัญญาแล้วประจำเดือนนี้"
+                  >
+                    <span className="text-xs font-black text-teal-950 flex items-center gap-1">
+                      🔑 เช่าทำสัญญาแล้ว
+                      <Eye className="w-3 h-3 text-teal-500 group-hover:text-teal-700" />
+                    </span>
+                    <span className="text-lg font-black text-teal-800 underline decoration-teal-300 decoration-2 underline-offset-2">
+                      {metrics.monthRentContracted.all.length}
+                    </span>
+                  </button>
+                  <div className="grid grid-cols-3 gap-1">
+                    {([
+                      { key: 'program_a' as const, code: 'แบบ A', sub: 'เช่า', cls: 'text-blue-700 border-blue-200/80 hover:bg-blue-50' },
+                      { key: 'program_b' as const, code: 'แบบ B', sub: 'เช่าซื้อ', cls: 'text-amber-700 border-amber-200/80 hover:bg-amber-50' },
+                      { key: 'program_c' as const, code: 'แบบ C', sub: 'เช่าออม', cls: 'text-emerald-700 border-emerald-200/80 hover:bg-emerald-50' },
+                    ]).map(prog => (
+                      <button
+                        key={`mrc-${prog.key}`}
+                        type="button"
+                        onClick={() => setDrilldownModal({
+                          isOpen: true,
+                          title: `เช่าทำสัญญาแล้ว ประจำเดือน ${selectedMonth}/${selectedYear} — ${prog.code} (${prog.sub})`,
+                          subtitle: `ทั้งหมด ${metrics.monthRentContracted[prog.key].length} หลัง`,
+                          type: 'plots',
+                          items: metrics.monthRentContracted[prog.key]
+                        })}
+                        className={`bg-white border rounded-lg px-1.5 py-1 text-center transition-colors cursor-pointer ${prog.cls}`}
+                        title={`คลิกดูรายการเช่าทำสัญญาแล้วประจำเดือนนี้ ${prog.code} (${prog.sub})`}
+                      >
+                        <div className="text-[10px] font-bold leading-tight">{prog.code}</div>
+                        <div className="text-[9px] text-slate-400 leading-tight">{prog.sub}</div>
+                        <div className="text-sm font-black mt-0.5">{metrics.monthRentContracted[prog.key].length}</div>
+                      </button>
+                    ))}
+                  </div>
+                  {metrics.monthRentContracted.unspecified.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setDrilldownModal({
+                        isOpen: true,
+                        title: `เช่าทำสัญญาแล้ว ประจำเดือน ${selectedMonth}/${selectedYear} — ไม่ระบุโปรแกรม`,
+                        subtitle: `ทั้งหมด ${metrics.monthRentContracted.unspecified.length} หลัง`,
+                        type: 'plots',
+                        items: metrics.monthRentContracted.unspecified
+                      })}
+                      className="w-full bg-white hover:bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 flex items-center justify-between text-[11px] font-bold text-slate-600 cursor-pointer"
+                    >
+                      <span>ไม่ระบุโปรแกรม</span>
+                      <span>{metrics.monthRentContracted.unspecified.length}</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* 3. จองเช่า รอทำสัญญา ประจำเดือน (แยก 3 แบบ A / B / C) */}
+                <div className="bg-cyan-50/60 border border-cyan-100 rounded-xl p-2.5 space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setDrilldownModal({
+                      isOpen: true,
+                      title: `จองเช่า (รอทำสัญญา) ประจำเดือน ${selectedMonth}/${selectedYear}`,
+                      subtitle: `รวม ${metrics.monthRentPending.all.length} หลัง (แบบ A: ${metrics.monthRentPending.program_a.length} • แบบ B: ${metrics.monthRentPending.program_b.length} • แบบ C: ${metrics.monthRentPending.program_c.length}${metrics.monthRentPending.unspecified.length > 0 ? ` • ไม่ระบุ: ${metrics.monthRentPending.unspecified.length}` : ''})`,
+                      type: 'plots',
+                      items: metrics.monthRentPending.all
+                    })}
+                    className="w-full flex items-center justify-between text-left hover:bg-cyan-100/60 px-1.5 py-0.5 -mx-1.5 rounded-lg transition-colors cursor-pointer group"
+                    title="คลิกดูรายแปลงจองเช่า (รอทำสัญญา) ประจำเดือนนี้"
+                  >
+                    <span className="text-xs font-black text-cyan-950 flex items-center gap-1">
+                      📝 จองเช่า (รอทำสัญญา)
+                      <Eye className="w-3 h-3 text-cyan-500 group-hover:text-cyan-700" />
+                    </span>
+                    <span className="text-lg font-black text-cyan-800 underline decoration-cyan-300 decoration-2 underline-offset-2">
+                      {metrics.monthRentPending.all.length}
+                    </span>
+                  </button>
+                  <div className="grid grid-cols-3 gap-1">
+                    {([
+                      { key: 'program_a' as const, code: 'แบบ A', sub: 'เช่า', cls: 'text-blue-700 border-blue-200/80 hover:bg-blue-50' },
+                      { key: 'program_b' as const, code: 'แบบ B', sub: 'เช่าซื้อ', cls: 'text-amber-700 border-amber-200/80 hover:bg-amber-50' },
+                      { key: 'program_c' as const, code: 'แบบ C', sub: 'เช่าออม', cls: 'text-emerald-700 border-emerald-200/80 hover:bg-emerald-50' },
+                    ]).map(prog => (
+                      <button
+                        key={`mrp-${prog.key}`}
+                        type="button"
+                        onClick={() => setDrilldownModal({
+                          isOpen: true,
+                          title: `จองเช่า (รอทำสัญญา) ประจำเดือน ${selectedMonth}/${selectedYear} — ${prog.code} (${prog.sub})`,
+                          subtitle: `ทั้งหมด ${metrics.monthRentPending[prog.key].length} หลัง`,
+                          type: 'plots',
+                          items: metrics.monthRentPending[prog.key]
+                        })}
+                        className={`bg-white border rounded-lg px-1.5 py-1 text-center transition-colors cursor-pointer ${prog.cls}`}
+                        title={`คลิกดูรายการจองเช่าประจำเดือนนี้ ${prog.code} (${prog.sub})`}
+                      >
+                        <div className="text-[10px] font-bold leading-tight">{prog.code}</div>
+                        <div className="text-[9px] text-slate-400 leading-tight">{prog.sub}</div>
+                        <div className="text-sm font-black mt-0.5">{metrics.monthRentPending[prog.key].length}</div>
+                      </button>
+                    ))}
+                  </div>
+                  {metrics.monthRentPending.unspecified.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setDrilldownModal({
+                        isOpen: true,
+                        title: `จองเช่า (รอทำสัญญา) ประจำเดือน ${selectedMonth}/${selectedYear} — ไม่ระบุโปรแกรม`,
+                        subtitle: `ทั้งหมด ${metrics.monthRentPending.unspecified.length} หลัง`,
+                        type: 'plots',
+                        items: metrics.monthRentPending.unspecified
+                      })}
+                      className="w-full bg-white hover:bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 flex items-center justify-between text-[11px] font-bold text-slate-600 cursor-pointer"
+                    >
+                      <span>ไม่ระบุโปรแกรม</span>
+                      <span>{metrics.monthRentPending.unspecified.length}</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </div>
 
-          {/* Card 3: ภาพรวมการโอน & สัญญาเดือนนี้ */}
-          <div className="bg-gradient-to-br from-blue-900 to-indigo-950 p-5 rounded-2xl shadow-md text-white flex flex-col justify-between col-span-1 md:col-span-2 lg:col-span-5">
+          {/* Right Column: Card 3 (compact monthly pipeline) + Card 4 (vertical clickable portfolio valuation) */}
+          <div className="col-span-1 md:col-span-2 lg:col-span-5 flex flex-col gap-5">
+            {/* Card 3: ภาพรวมการโอน & สัญญาเดือนนี้ */}
+            <div className="bg-gradient-to-br from-blue-900 to-indigo-950 p-5 rounded-2xl shadow-md text-white flex flex-col">
             {/* Header: Title + Big Totals */}
             <div className="flex flex-wrap items-start justify-between gap-3 mb-2">
               <div>
@@ -1887,40 +2830,18 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                 
                 {/* 🏡 Main Left: ฝั่งขายบ้าน (โอนกรรมสิทธิ์) */}
                 <div className="space-y-2">
-                  <div className="text-blue-100 text-xs font-black flex items-center justify-between pb-1.5 border-b border-white/15">
+                  <div className="text-blue-100 text-xs font-black flex items-center justify-between gap-2 pb-1.5 border-b border-white/15">
                     <span className="flex items-center gap-1.5">
                       🏡 ฝั่งขายบ้าน (กรรมสิทธิ์)
                     </span>
-                    <span className="text-[11px] font-bold text-blue-200 bg-blue-800/60 px-2 py-0.5 rounded-md">
+                    <span className="text-[11px] font-bold text-blue-200 bg-blue-800/60 px-2 py-0.5 rounded-md whitespace-nowrap shrink-0">
                       รวม {metrics.salePipelineCount} หลัง
                     </span>
                   </div>
 
-                  {/* Sub-division: ซ้าย [โอนแล้ว] vs ขวา [รอโอน] */}
+                  {/* Sub-division: ซ้าย [รอโอน] vs ขวา [โอนแล้ว] */}
                   <div className="grid grid-cols-2 gap-3 pt-1">
-                    {/* ซ้ายในซ้าย: โอนแล้ว */}
-                    <div>
-                      <div className="text-emerald-400 text-xs font-bold mb-1.5 flex items-center gap-1">
-                        <div className="w-1.5 h-1.5 rounded-full bg-emerald-400"></div>
-                        โอนแล้ว ({metrics.saleTransferredPlots.length})
-                      </div>
-                      <div className="text-blue-100 text-xs font-medium space-y-1 max-h-40 overflow-y-auto custom-scrollbar pr-1">
-                        {metrics.saleTransferredPlots.length > 0 ? [...metrics.saleTransferredPlots].sort((a: any, b: any) => {
-                          const nameA = a.plot?.project_name && a.plot?.plot_name ? `${a.plot.project_name}-${a.plot.plot_name}` : (a.project_name && a.plot_name ? `${a.project_name}-${a.plot_name}` : '-');
-                          const nameB = b.plot?.project_name && b.plot?.plot_name ? `${b.plot.project_name}-${b.plot.plot_name}` : (b.project_name && b.plot_name ? `${b.project_name}-${b.plot_name}` : '-');
-                          return nameA.localeCompare(nameB, 'th', { numeric: true });
-                        }).map((r: any) => {
-                          const label = r.plot?.project_name && r.plot?.plot_name ? `${r.plot.project_name}-${r.plot.plot_name}` : `${r.project_name}-${r.plot_name}`;
-                          return (
-                            <div key={r.id || r.saleId} className="truncate text-emerald-100/90 hover:text-white transition-colors" title={label}>
-                              • {label}
-                            </div>
-                          );
-                        }) : <div className="text-blue-300/50 italic text-[11px]">- ไม่มี -</div>}
-                      </div>
-                    </div>
-
-                    {/* ขวาในซ้าย: รอโอน */}
+                    {/* ซ้ายในซ้าย: รอโอน */}
                     <div>
                       <div className="text-amber-400 text-xs font-bold mb-1.5 flex items-center gap-1">
                         <div className="w-1.5 h-1.5 rounded-full bg-amber-400"></div>
@@ -1941,45 +2862,45 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                         }) : <div className="text-blue-300/50 italic text-[11px]">- ไม่มี -</div>}
                       </div>
                     </div>
-                  </div>
-                </div>
 
-                {/* 🔑 Main Right: ฝั่งบ้านเช่า (Ailin Rental) */}
-                <div className="space-y-2 border-t md:border-t-0 md:border-l border-white/15 md:pl-4 pt-3 md:pt-0">
-                  <div className="text-teal-200 text-xs font-black flex items-center justify-between pb-1.5 border-b border-white/15">
-                    <span className="flex items-center gap-1.5">
-                      🔑 ฝั่งบ้านเช่า (Ailin Rental)
-                    </span>
-                    <span className="text-[11px] font-bold text-teal-200 bg-teal-800/60 px-2 py-0.5 rounded-md">
-                      รวม {metrics.rentPipelineCount} หลัง
-                    </span>
-                  </div>
-
-                  {/* Sub-division: ซ้าย [ทำสัญญาเช่าแล้ว] vs ขวา [จองเช่า] */}
-                  <div className="grid grid-cols-2 gap-3 pt-1">
-                    {/* ซ้ายในขวา: ทำสัญญาเช่าแล้ว */}
+                    {/* ขวาในซ้าย: โอนแล้ว */}
                     <div>
                       <div className="text-emerald-400 text-xs font-bold mb-1.5 flex items-center gap-1">
                         <div className="w-1.5 h-1.5 rounded-full bg-emerald-400"></div>
-                        ทำสัญญา ({metrics.rentContractedPlots.length})
+                        โอนแล้ว ({metrics.saleTransferredPlots.length})
                       </div>
-                      <div className="text-teal-100 text-xs font-medium space-y-1 max-h-40 overflow-y-auto custom-scrollbar pr-1">
-                        {metrics.rentContractedPlots.length > 0 ? [...metrics.rentContractedPlots].sort((a: any, b: any) => {
+                      <div className="text-blue-100 text-xs font-medium space-y-1 max-h-40 overflow-y-auto custom-scrollbar pr-1">
+                        {metrics.saleTransferredPlots.length > 0 ? [...metrics.saleTransferredPlots].sort((a: any, b: any) => {
                           const nameA = a.plot?.project_name && a.plot?.plot_name ? `${a.plot.project_name}-${a.plot.plot_name}` : (a.project_name && a.plot_name ? `${a.project_name}-${a.plot_name}` : '-');
                           const nameB = b.plot?.project_name && b.plot?.plot_name ? `${b.plot.project_name}-${b.plot.plot_name}` : (b.project_name && b.plot_name ? `${b.project_name}-${b.plot_name}` : '-');
                           return nameA.localeCompare(nameB, 'th', { numeric: true });
                         }).map((r: any) => {
                           const label = r.plot?.project_name && r.plot?.plot_name ? `${r.plot.project_name}-${r.plot.plot_name}` : `${r.project_name}-${r.plot_name}`;
                           return (
-                            <div key={r.id || r.saleId} className="truncate text-teal-100/90 hover:text-white transition-colors" title={label}>
+                            <div key={r.id || r.saleId} className="truncate text-emerald-100/90 hover:text-white transition-colors" title={label}>
                               • {label}
                             </div>
                           );
-                        }) : <div className="text-teal-300/50 italic text-[11px]">- ไม่มี -</div>}
+                        }) : <div className="text-blue-300/50 italic text-[11px]">- ไม่มี -</div>}
                       </div>
                     </div>
+                  </div>
+                </div>
 
-                    {/* ขวาในขวา: จองเช่า */}
+                {/* 🔑 Main Right: ฝั่งบ้านเช่า (Ailin Rental) */}
+                <div className="space-y-2 border-t md:border-t-0 md:border-l border-white/15 md:pl-4 pt-3 md:pt-0">
+                  <div className="text-teal-200 text-xs font-black flex items-center justify-between gap-2 pb-1.5 border-b border-white/15">
+                    <span className="flex items-center gap-1.5">
+                      🔑 ฝั่งบ้านเช่า (Ailin Rental)
+                    </span>
+                    <span className="text-[11px] font-bold text-teal-200 bg-teal-800/60 px-2 py-0.5 rounded-md whitespace-nowrap shrink-0">
+                      รวม {metrics.rentPipelineCount} หลัง
+                    </span>
+                  </div>
+
+                  {/* Sub-division: ซ้าย [จองเช่า] vs ขวา [ทำสัญญาเช่าแล้ว] */}
+                  <div className="grid grid-cols-2 gap-3 pt-1">
+                    {/* ซ้ายในขวา: จองเช่า */}
                     <div>
                       <div className="text-amber-400 text-xs font-bold mb-1.5 flex items-center gap-1">
                         <div className="w-1.5 h-1.5 rounded-full bg-amber-400"></div>
@@ -2000,65 +2921,225 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                         }) : <div className="text-teal-300/50 italic text-[11px]">- ไม่มี -</div>}
                       </div>
                     </div>
+
+                    {/* ขวาในขวา: ทำสัญญาเช่าแล้ว */}
+                    <div>
+                      <div className="text-emerald-400 text-xs font-bold mb-1.5 flex items-center gap-1">
+                        <div className="w-1.5 h-1.5 rounded-full bg-emerald-400"></div>
+                        ทำสัญญา ({metrics.rentContractedPlots.length})
+                      </div>
+                      <div className="text-teal-100 text-xs font-medium space-y-1 max-h-40 overflow-y-auto custom-scrollbar pr-1">
+                        {metrics.rentContractedPlots.length > 0 ? [...metrics.rentContractedPlots].sort((a: any, b: any) => {
+                          const nameA = a.plot?.project_name && a.plot?.plot_name ? `${a.plot.project_name}-${a.plot.plot_name}` : (a.project_name && a.plot_name ? `${a.project_name}-${a.plot_name}` : '-');
+                          const nameB = b.plot?.project_name && b.plot?.plot_name ? `${b.plot.project_name}-${b.plot.plot_name}` : (b.project_name && b.plot_name ? `${b.project_name}-${b.plot_name}` : '-');
+                          return nameA.localeCompare(nameB, 'th', { numeric: true });
+                        }).map((r: any) => {
+                          const label = r.plot?.project_name && r.plot?.plot_name ? `${r.plot.project_name}-${r.plot.plot_name}` : `${r.project_name}-${r.plot_name}`;
+                          return (
+                            <div key={r.id || r.saleId} className="truncate text-teal-100/90 hover:text-white transition-colors" title={label}>
+                              • {label}
+                            </div>
+                          );
+                        }) : <div className="text-teal-300/50 italic text-[11px]">- ไม่มี -</div>}
+                      </div>
+                    </div>
                   </div>
                 </div>
 
               </div>
             </div>
-          </div>
-
-          {/* Card 4: บ้านทั้งหมด */}
-          <div 
-            className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 flex flex-col justify-between cursor-pointer hover:bg-slate-50 transition-colors relative group col-span-1 md:col-span-2 lg:col-span-12"
-            onClick={() => setShowTotalBreakdown(true)}
-          >
-            <div className="absolute top-4 right-4 opacity-0 group-hover:opacity-100 transition-opacity">
-              <div className="bg-white text-gray-400 p-1.5 rounded-lg shadow-sm border border-gray-100"><BarChart size={16} /></div>
             </div>
-            <div className="grid grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x divide-gray-100 gap-4 lg:gap-0">
-              <div className="px-3">
-                <div className="text-gray-500 text-xs font-bold uppercase tracking-wider mb-1 group-hover:text-gray-700 transition-colors truncate">บ้านทั้งหมด (ปี {selectedYear})</div>
-                <div className="text-xl font-black text-gray-800 truncate">{fmtM(metrics.sumYearTotalVal)}</div>
-                <div className="flex flex-wrap justify-between gap-1 mt-1 text-xs text-gray-500 font-medium">
-                  <span className="whitespace-nowrap">{metrics.sumYearTotalCnt} หลัง</span>
-                  <span className="whitespace-nowrap">เฉลี่ย {fmtM(metrics.sumYearTotalVal / (metrics.sumYearTotalCnt || 1))}/หลัง</span>
+
+            {/* Card 4: สรุปมูลค่าพอร์ตบ้าน (เรียงแนวตั้ง กดดูรายแปลงได้ทุกแถว) */}
+            <div
+              className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 flex-1 flex flex-col justify-between cursor-pointer transition-colors relative"
+              onClick={() => setShowTotalBreakdown(true)}
+            >
+              <div className="flex items-center justify-between pb-3 mb-3 border-b border-gray-100">
+                <div className="flex items-center gap-2">
+                  <Building2 className="w-4 h-4 text-indigo-600" />
+                  <span className="font-bold text-gray-800 text-sm">สรุปมูลค่าพอร์ตบ้าน (ปี {selectedYear})</span>
                 </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowTotalBreakdown(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-100 px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
+                  title="ดูสรุปแยกรายโครงการ"
+                >
+                  <BarChart size={13} />
+                  <span>แยกรายโครงการ</span>
+                </button>
               </div>
 
-              <div className="px-3 pt-3 lg:pt-0">
-                <div className="text-gray-500 text-xs font-bold uppercase tracking-wider mb-1 truncate">ยอดโอนสะสม (ปี {selectedYear})</div>
-                <div className="text-xl font-black text-emerald-600 truncate">{fmtM(metrics.sumYearTransVal)}</div>
-                <div className="flex flex-wrap justify-between gap-1 mt-1 text-xs text-gray-500 font-medium">
-                  <span className="whitespace-nowrap">{metrics.sumYearTransCnt} หลัง</span>
-                  <span className="text-rose-500 whitespace-nowrap">ท.ด. {fmtM(metrics.sumYearTransAppraisal)}</span>
-                </div>
-              </div>
+              <div className="space-y-2.5 flex-1 flex flex-col justify-between">
+                {/* 1. บ้านทั้งหมด */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const allItems = [
+                      ...(metrics.ytdTransferredItems || []),
+                      ...(metrics.ytdWaitingItems || []),
+                      ...(metrics.ytdRentContracted?.all || []),
+                      ...(metrics.ytdRentPending?.all || []),
+                      ...(metrics.ytdAvailableItems || []),
+                    ];
+                    setDrilldownModal({
+                      isOpen: true,
+                      title: `รายการบ้านทั้งหมด (ปี ${selectedYear})`,
+                      subtitle: `รวมทั้งหมด ${metrics.sumYearTotalCnt} หลัง • มูลค่ารวม ${fmtM(metrics.sumYearTotalVal)}`,
+                      type: 'plots',
+                      items: allItems,
+                    });
+                  }}
+                  className="w-full text-left flex items-center justify-between gap-3 bg-slate-50/80 hover:bg-slate-100/90 border border-slate-200/80 rounded-xl px-3.5 py-2.5 transition-colors cursor-pointer group"
+                  title="คลิกดูรายแปลงบ้านทั้งหมด"
+                >
+                  <div className="min-w-0">
+                    <div className="text-slate-700 text-xs font-black flex items-center gap-1.5 group-hover:text-slate-900">
+                      <span>บ้านทั้งหมด (ปี {selectedYear})</span>
+                      <Eye className="w-3 h-3 text-slate-400 group-hover:text-slate-700 shrink-0" />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 mt-0.5 text-[11px] text-slate-500 font-medium">
+                      <span className="whitespace-nowrap font-bold text-slate-600">{metrics.sumYearTotalCnt} หลัง</span>
+                      <span className="whitespace-nowrap">เฉลี่ย {fmtM(metrics.sumYearTotalVal / (metrics.sumYearTotalCnt || 1))}/หลัง</span>
+                    </div>
+                  </div>
+                  <div className="text-lg sm:text-xl font-black text-slate-900 whitespace-nowrap underline decoration-slate-300 decoration-2 underline-offset-4">
+                    {fmtM(metrics.sumYearTotalVal)}
+                  </div>
+                </button>
 
-              <div className="px-3 pt-3 lg:pt-0">
-                <div className="text-gray-500 text-xs font-bold uppercase tracking-wider mb-1 truncate">ยอดรอโอน (ปี {selectedYear})</div>
-                <div className="text-xl font-black text-blue-600 truncate">{fmtM(metrics.sumYearWaitVal)}</div>
-                <div className="flex flex-wrap justify-between gap-1 mt-1 text-xs text-gray-500 font-medium">
-                  <span className="whitespace-nowrap">{metrics.sumYearWaitCnt} หลัง</span>
-                  <span className="text-rose-500 whitespace-nowrap">ท.ด. {fmtM(metrics.sumYearWaitAppraisal)}</span>
-                </div>
-              </div>
+                {/* 2. ยอดโอนสะสม */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setDrilldownModal({
+                      isOpen: true,
+                      title: `ยอดโอนสะสม (ปี ${selectedYear})`,
+                      subtitle: `โอนกรรมสิทธิ์สำเร็จ ${metrics.sumYearTransCnt} หลัง • มูลค่า ${fmtM(metrics.sumYearTransVal)} • ท.ด. ${fmtM(metrics.sumYearTransAppraisal)}`,
+                      type: 'plots',
+                      items: metrics.ytdTransferredItems || [],
+                    });
+                  }}
+                  className="w-full text-left flex items-center justify-between gap-3 bg-emerald-50/50 hover:bg-emerald-100/60 border border-emerald-100 rounded-xl px-3.5 py-2.5 transition-colors cursor-pointer group"
+                  title="คลิกดูรายแปลงยอดโอนสะสม"
+                >
+                  <div className="min-w-0">
+                    <div className="text-emerald-900 text-xs font-black flex items-center gap-1.5">
+                      <span>ยอดโอนสะสม (ปี {selectedYear})</span>
+                      <Eye className="w-3 h-3 text-emerald-500 group-hover:text-emerald-700 shrink-0" />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 mt-0.5 text-[11px] text-slate-500 font-medium">
+                      <span className="whitespace-nowrap font-bold text-emerald-700">{metrics.sumYearTransCnt} หลัง</span>
+                      <span className="text-rose-500 whitespace-nowrap font-semibold">ท.ด. {fmtM(metrics.sumYearTransAppraisal)}</span>
+                    </div>
+                  </div>
+                  <div className="text-lg sm:text-xl font-black text-emerald-600 whitespace-nowrap underline decoration-emerald-200 decoration-2 underline-offset-4">
+                    {fmtM(metrics.sumYearTransVal)}
+                  </div>
+                </button>
 
-              <div className="px-3 pt-3 lg:pt-0">
-                <div className="text-gray-500 text-xs font-bold uppercase tracking-wider mb-1 truncate">ยอดเช่า (ปี {selectedYear})</div>
-                <div className="text-xl font-black text-teal-600 truncate">{fmtM(metrics.sumRentedVal || 0)}</div>
-                <div className="flex flex-wrap justify-between gap-1 mt-1 text-xs text-gray-500 font-medium">
-                  <span className="whitespace-nowrap">{metrics.sumRentedCnt || 0} หลัง</span>
-                  <span className="whitespace-nowrap">เฉลี่ย {fmtM((metrics.sumRentedVal || 0) / (metrics.sumRentedCnt || 1))}/หลัง</span>
-                </div>
-              </div>
+                {/* 3. ยอดรอโอน */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setDrilldownModal({
+                      isOpen: true,
+                      title: `ยอดรอโอน (ปี ${selectedYear})`,
+                      subtitle: `บ้านรอโอนกรรมสิทธิ์ ${metrics.sumYearWaitCnt} หลัง • มูลค่า ${fmtM(metrics.sumYearWaitVal)} • ท.ด. ${fmtM(metrics.sumYearWaitAppraisal)}`,
+                      type: 'plots',
+                      items: metrics.ytdWaitingItems || [],
+                    });
+                  }}
+                  className="w-full text-left flex items-center justify-between gap-3 bg-blue-50/50 hover:bg-blue-100/60 border border-blue-100 rounded-xl px-3.5 py-2.5 transition-colors cursor-pointer group"
+                  title="คลิกดูรายแปลงยอดรอโอน"
+                >
+                  <div className="min-w-0">
+                    <div className="text-blue-900 text-xs font-black flex items-center gap-1.5">
+                      <span>ยอดรอโอน (ปี {selectedYear})</span>
+                      <Eye className="w-3 h-3 text-blue-500 group-hover:text-blue-700 shrink-0" />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 mt-0.5 text-[11px] text-slate-500 font-medium">
+                      <span className="whitespace-nowrap font-bold text-blue-700">{metrics.sumYearWaitCnt} หลัง</span>
+                      <span className="text-rose-500 whitespace-nowrap font-semibold">ท.ด. {fmtM(metrics.sumYearWaitAppraisal)}</span>
+                    </div>
+                  </div>
+                  <div className="text-lg sm:text-xl font-black text-blue-600 whitespace-nowrap underline decoration-blue-200 decoration-2 underline-offset-4">
+                    {fmtM(metrics.sumYearWaitVal)}
+                  </div>
+                </button>
 
-              <div className="px-3 pt-3 lg:pt-0">
-                <div className="text-gray-500 text-xs font-bold uppercase tracking-wider mb-1 truncate">ยอดคงเหลือ (ว่าง)</div>
-                <div className="text-xl font-black text-gray-800 truncate">{fmtM(metrics.sumAvailVal)}</div>
-                <div className="flex flex-wrap justify-between gap-1 mt-1 text-xs text-gray-500 font-medium">
-                  <span className="whitespace-nowrap">{metrics.sumAvailCnt} หลัง</span>
-                  <span className="whitespace-nowrap">เฉลี่ย {fmtM(metrics.sumAvailVal / (metrics.sumAvailCnt || 1))}/หลัง</span>
-                </div>
+                {/* 4. ยอดเช่า */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const allRentalItems = [
+                      ...(metrics.ytdRentContracted?.all || []),
+                      ...(metrics.ytdRentPending?.all || []),
+                    ];
+                    setDrilldownModal({
+                      isOpen: true,
+                      title: `ยอดเช่า (ปี ${selectedYear})`,
+                      subtitle: `พอร์ตบ้านเช่าทั้งหมด ${metrics.sumRentedCnt || 0} หลัง • มูลค่าบ้าน ${fmtM(metrics.sumRentedVal || 0)}`,
+                      type: 'plots',
+                      items: allRentalItems,
+                    });
+                  }}
+                  className="w-full text-left flex items-center justify-between gap-3 bg-teal-50/50 hover:bg-teal-100/60 border border-teal-100 rounded-xl px-3.5 py-2.5 transition-colors cursor-pointer group"
+                  title="คลิกดูรายแปลงยอดเช่า"
+                >
+                  <div className="min-w-0">
+                    <div className="text-teal-900 text-xs font-black flex items-center gap-1.5">
+                      <span>ยอดเช่า (ปี {selectedYear})</span>
+                      <Eye className="w-3 h-3 text-teal-500 group-hover:text-teal-700 shrink-0" />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 mt-0.5 text-[11px] text-slate-500 font-medium">
+                      <span className="whitespace-nowrap font-bold text-teal-700">{metrics.sumRentedCnt || 0} หลัง</span>
+                      <span className="whitespace-nowrap">เฉลี่ย {fmtM((metrics.sumRentedVal || 0) / (metrics.sumRentedCnt || 1))}/หลัง</span>
+                    </div>
+                  </div>
+                  <div className="text-lg sm:text-xl font-black text-teal-600 whitespace-nowrap underline decoration-teal-200 decoration-2 underline-offset-4">
+                    {fmtM(metrics.sumRentedVal || 0)}
+                  </div>
+                </button>
+
+                {/* 5. ยอดคงเหลือ (ว่าง) */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setDrilldownModal({
+                      isOpen: true,
+                      title: `ยอดคงเหลือ (บ้านว่าง)`,
+                      subtitle: `บ้านว่างพร้อมขาย/เช่า ${metrics.sumAvailCnt} หลัง • มูลค่ารวม ${fmtM(metrics.sumAvailVal)}`,
+                      type: 'plots',
+                      items: metrics.ytdAvailableItems || [],
+                    });
+                  }}
+                  className="w-full text-left flex items-center justify-between gap-3 bg-slate-50/70 hover:bg-slate-100/90 border border-slate-200/70 rounded-xl px-3.5 py-2.5 transition-colors cursor-pointer group"
+                  title="คลิกดูรายแปลงบ้านว่างคงเหลือ"
+                >
+                  <div className="min-w-0">
+                    <div className="text-slate-700 text-xs font-black flex items-center gap-1.5 group-hover:text-slate-900">
+                      <span>ยอดคงเหลือ (ว่าง)</span>
+                      <Eye className="w-3 h-3 text-slate-400 group-hover:text-slate-700 shrink-0" />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 mt-0.5 text-[11px] text-slate-500 font-medium">
+                      <span className="whitespace-nowrap font-bold text-slate-600">{metrics.sumAvailCnt} หลัง</span>
+                      <span className="whitespace-nowrap">เฉลี่ย {fmtM(metrics.sumAvailVal / (metrics.sumAvailCnt || 1))}/หลัง</span>
+                    </div>
+                  </div>
+                  <div className="text-lg sm:text-xl font-black text-slate-800 whitespace-nowrap underline decoration-slate-300 decoration-2 underline-offset-4">
+                    {fmtM(metrics.sumAvailVal)}
+                  </div>
+                </button>
               </div>
             </div>
           </div>
@@ -2499,15 +3580,15 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
           </div>
         </div>
 
-        {/* WAITING FOR TRANSFER DETAILS */}
+        {/* WAITING FOR TRANSFER DETAILS (เฉพาะคาดโอนในเดือนที่เลือกเท่านั้น) */}
         <div className="mt-8 pt-6 border-t-2 border-gray-200">
           <WaitingForTransferDetails 
             plots={[
               ...metrics.transferMonthPlots,
               ...metrics.expectingThisMonthPlots
             ].filter((plot: any, index: number, self: any[]) => self.findIndex((p: any) => p.id === plot.id) === index)}
-            carriedOverPlots={metrics.carriedOverPlots.filter((plot: any, index: number, self: any[]) => self.findIndex((p: any) => p.id === plot.id) === index)}
-            unscheduledPlots={metrics.unscheduledPlots.filter((plot: any, index: number, self: any[]) => self.findIndex((p: any) => p.id === plot.id) === index)}
+            carriedOverPlots={[]}
+            unscheduledPlots={[]}
             validRecords={metrics.rawValidRecords}
             onViewDefects={onViewDefects}
           />
@@ -2662,18 +3743,26 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
         </SalesOverlay>
       )}
 
-      {/* DRILL-DOWN MODAL FOR LEADS & VISITS */}
+      {/* DRILL-DOWN MODAL FOR LEADS, VISITS, BOOKINGS & PLOTS */}
       {drilldownModal.isOpen && (
-        <SalesOverlay className="fixed inset-0 z-[500] bg-black/50 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-150">
-          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-150 border border-slate-200">
+        <SalesOverlay className="fixed inset-0 z-[500] bg-black/50 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 lg:p-6 animate-in fade-in duration-150">
+          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-7xl max-h-[88vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-150 border border-slate-200">
             {/* Modal Header */}
             <div className="p-5 sm:p-6 border-b border-gray-100 flex items-start justify-between gap-4 bg-slate-50/70 shrink-0">
               <div>
                 <div className="flex items-center gap-2 mb-1">
                   <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
-                    drilldownModal.type === 'leads' ? 'bg-indigo-100 text-indigo-700' : 'bg-purple-100 text-purple-700'
+                    drilldownModal.type === 'leads' ? 'bg-indigo-100 text-indigo-700' :
+                    drilldownModal.type === 'visits' ? 'bg-purple-100 text-purple-700' :
+                    drilldownModal.type === 'bookings' ? 'bg-blue-100 text-blue-700' :
+                    drilldownModal.type === 'cancellations' ? 'bg-rose-100 text-rose-700' :
+                    'bg-emerald-100 text-emerald-700'
                   }`}>
-                    {drilldownModal.type === 'leads' ? 'ยอด Lead ลูกค้า' : 'ยอดลูกค้าเข้าชม'}
+                    {drilldownModal.type === 'leads' ? 'ยอด Lead ลูกค้า' :
+                     drilldownModal.type === 'visits' ? 'ยอดลูกค้าเข้าชม' :
+                     drilldownModal.type === 'bookings' ? 'รายการจองสะสม' :
+                     drilldownModal.type === 'cancellations' ? 'รายการยกเลิกสะสม' :
+                     'รายการแปลงบ้าน'}
                   </span>
                   <h3 className="text-lg sm:text-xl font-black text-gray-900">{drilldownModal.title}</h3>
                 </div>
@@ -2683,6 +3772,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                 onClick={() => {
                   setDrilldownModal(prev => ({ ...prev, isOpen: false }));
                   setModalSearch('');
+                  setModalOutcomeFilter('all');
                 }} 
                 className="w-9 h-9 rounded-full hover:bg-gray-200 flex items-center justify-center text-gray-500 transition-colors shrink-0"
               >
@@ -2690,35 +3780,80 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
               </button>
             </div>
 
-            {/* Modal Search Bar */}
-            <div className="p-4 bg-white border-b border-gray-100 shrink-0">
+            {/* Modal Search Bar + Booking Outcome Quick Filter */}
+            <div className="p-4 bg-white border-b border-gray-100 shrink-0 space-y-2.5">
               <div className="relative">
                 <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={modalSearch}
                   onChange={e => setModalSearch(e.target.value)}
-                  placeholder="ค้นหาชื่อลูกค้า, เบอร์โทร, โครงการ, เซลส์..."
+                  placeholder="ค้นหาชื่อลูกค้า, เบอร์โทร, โครงการ, เลขแปลง, เซลส์, สถานะ (เช่น โอนแล้ว / ยกเลิก)..."
                   className="w-full pl-9 pr-4 py-2 bg-gray-50 rounded-xl border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
                 />
                 {modalSearch && (
                   <button onClick={() => setModalSearch('')} className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 hover:text-gray-600">✕</button>
                 )}
               </div>
+
+              {drilldownModal.type === 'bookings' && (() => {
+                const items = drilldownModal.items || [];
+                const counts = {
+                  all: items.length,
+                  transferred: items.filter((i: any) => i.outcomeKey === 'transferred').length,
+                  waiting: items.filter((i: any) => i.outcomeKey === 'waiting').length,
+                  rent_contracted: items.filter((i: any) => i.outcomeKey === 'rent_contracted').length,
+                  rent_pending: items.filter((i: any) => i.outcomeKey === 'rent_pending').length,
+                  rent_ended: items.filter((i: any) => i.outcomeKey === 'rent_ended').length,
+                  cancelled: items.filter((i: any) => i.outcomeKey === 'cancelled').length,
+                };
+                const pills = [
+                  { key: 'all', label: `ทั้งหมด (${counts.all})`, activeCls: 'bg-slate-800 text-white border-slate-800', idleCls: 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100', show: true },
+                  { key: 'transferred', label: `🟢 โอนแล้ว (${counts.transferred})`, activeCls: 'bg-emerald-600 text-white border-emerald-600', idleCls: 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100', show: counts.transferred > 0 || items.some((i: any) => !i.isRental) },
+                  { key: 'waiting', label: `⏳ รอโอน (${counts.waiting})`, activeCls: 'bg-amber-600 text-white border-amber-600', idleCls: 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100', show: counts.waiting > 0 || items.some((i: any) => !i.isRental) },
+                  { key: 'rent_contracted', label: `🔑 ทำสัญญาเช่าแล้ว (${counts.rent_contracted})`, activeCls: 'bg-teal-600 text-white border-teal-600', idleCls: 'bg-teal-50 text-teal-800 border-teal-200 hover:bg-teal-100', show: counts.rent_contracted > 0 || items.some((i: any) => i.isRental) },
+                  { key: 'rent_pending', label: `📝 รอทำสัญญาเช่า (${counts.rent_pending})`, activeCls: 'bg-cyan-600 text-white border-cyan-600', idleCls: 'bg-cyan-50 text-cyan-800 border-cyan-200 hover:bg-cyan-100', show: counts.rent_pending > 0 || items.some((i: any) => i.isRental) },
+                  { key: 'rent_ended', label: `📦 ย้ายออกแล้ว (${counts.rent_ended})`, activeCls: 'bg-slate-600 text-white border-slate-600', idleCls: 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100', show: counts.rent_ended > 0 },
+                  { key: 'cancelled', label: `🔴 ยกเลิกแล้ว (${counts.cancelled})`, activeCls: 'bg-rose-600 text-white border-rose-600', idleCls: 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100', show: true },
+                ].filter(p => p.show);
+
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {pills.map(p => (
+                      <button
+                        key={p.key}
+                        type="button"
+                        onClick={() => setModalOutcomeFilter(p.key)}
+                        className={`px-2.5 py-1 rounded-full text-xs font-bold border transition-colors cursor-pointer ${
+                          modalOutcomeFilter === p.key ? p.activeCls : p.idleCls
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Modal Table Content */}
-            <div className="p-0 overflow-y-auto flex-1 bg-white">
+            <div className="p-0 overflow-auto flex-1 bg-white">
               {(() => {
                 const term = modalSearch.trim().toLowerCase();
                 const filtered = (drilldownModal.items || []).filter((item: any) => {
+                  if (drilldownModal.type === 'bookings' && modalOutcomeFilter !== 'all' && item.outcomeKey !== modalOutcomeFilter) {
+                    return false;
+                  }
                   if (!term) return true;
                   const cName = (item.customerName || item.customer_name || '').toLowerCase();
                   const phone = (item.phone || '').toLowerCase();
                   const proj = (item.projectName || item.project_name || '').toLowerCase();
-                  const plot = (item.plotName || item.plot_name || '').toLowerCase();
+                  const plot = String(item.plotName || item.plot_name || '').toLowerCase();
                   const agent = (item.agentName || item.agent_name || '').toLowerCase();
-                  return cName.includes(term) || phone.includes(term) || proj.includes(term) || plot.includes(term) || agent.includes(term);
+                  const statusTxt = (item.outcomeLabel || item.statusLabel || item.status || '').toLowerCase();
+                  const dealTxt = (item.dealTypeLabel || '').toLowerCase();
+                  const progTxt = (item.programLabel || '').toLowerCase();
+                  return cName.includes(term) || phone.includes(term) || proj.includes(term) || plot.includes(term) || agent.includes(term) || statusTxt.includes(term) || dealTxt.includes(term) || progTxt.includes(term);
                 });
 
                 if (filtered.length === 0) {
@@ -2726,9 +3861,164 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                     <div className="p-12 text-center text-gray-400">
                       <Users className="w-10 h-10 mx-auto mb-2 text-gray-300" />
                       <p className="font-semibold text-sm">
-                        {modalSearch ? `ไม่พบรายชื่อลูกค้าที่ตรงกับ "${modalSearch}"` : 'ไม่มีรายชื่อลูกค้าในรายการนี้'}
+                        {modalSearch ? `ไม่พบข้อมูลที่ตรงกับ "${modalSearch}"` : 'ไม่มีรายการในหมวดหมู่นี้'}
                       </p>
                     </div>
+                  );
+                }
+
+                if (drilldownModal.type === 'plots') {
+                  return (
+                    <table className="w-full text-sm text-left">
+                      <thead className="bg-slate-50 text-slate-600 text-xs uppercase sticky top-0 z-10 border-b border-gray-200">
+                        <tr>
+                          <th className="px-3 py-2.5 font-bold whitespace-nowrap w-12 text-center">ลำดับ</th>
+                          <th className="px-3 py-2.5 font-bold whitespace-nowrap">โครงการ / แปลง</th>
+                          <th className="px-3 py-2.5 font-bold whitespace-nowrap">ลูกค้า / ผู้เช่า</th>
+                          <th className="px-3 py-2.5 font-bold whitespace-nowrap">เบอร์โทร</th>
+                          <th className="px-3 py-2.5 font-bold whitespace-nowrap">เซลส์ผู้ดูแล</th>
+                          <th className="px-3 py-2.5 font-bold whitespace-nowrap text-right">ราคา / ค่าเช่า</th>
+                          <th className="px-3 py-2.5 font-bold whitespace-nowrap">วันที่</th>
+                          <th className="px-3 py-2.5 font-bold whitespace-nowrap text-center">สถานะ</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100">
+                        {filtered.map((item: any, idx: number) => {
+                          const toneCls =
+                            item.statusTone === 'emerald' ? 'bg-emerald-100 text-emerald-800 border-emerald-200' :
+                            item.statusTone === 'amber' ? 'bg-amber-100 text-amber-800 border-amber-200' :
+                            item.statusTone === 'teal' ? 'bg-teal-100 text-teal-800 border-teal-200' :
+                            item.statusTone === 'cyan' ? 'bg-cyan-100 text-cyan-800 border-cyan-200' :
+                            'bg-slate-100 text-slate-700 border-slate-200';
+                          return (
+                            <tr key={item.key || item.plotId || idx} className="hover:bg-slate-50/80 transition-colors">
+                              <td className="px-3 py-2.5 text-gray-400 text-xs font-mono text-center">{idx + 1}</td>
+                              <td className="px-3 py-2.5 whitespace-nowrap">
+                                <div className="font-bold text-gray-900 text-xs">
+                                  {item.projectName} <span className="inline-block ml-1 px-1.5 py-0.5 bg-slate-100 rounded text-slate-800">แปลง {item.plotName}</span>
+                                </div>
+                                {item.houseModel && <div className="text-[11px] text-slate-400">{item.houseModel}</div>}
+                              </td>
+                              <td className="px-3 py-2.5 font-bold text-gray-800 text-xs max-w-[240px] leading-snug">{item.customerName}</td>
+                              <td className="px-3 py-2.5 text-gray-600 text-xs font-mono whitespace-nowrap">{item.phone}</td>
+                              <td className="px-3 py-2.5 text-gray-600 text-xs whitespace-nowrap">{item.agentName}</td>
+                              <td className="px-3 py-2.5 text-right whitespace-nowrap text-xs font-bold">
+                                {item.monthlyRent > 0 ? (
+                                  <div>
+                                    <div className="text-teal-700">฿{item.monthlyRent.toLocaleString()}/ด.</div>
+                                    {item.price > 0 && <div className="text-[10px] text-slate-400">บ้าน ฿{item.price.toLocaleString()}</div>}
+                                  </div>
+                                ) : item.price > 0 ? (
+                                  <span className="text-slate-800">฿{item.price.toLocaleString()}</span>
+                                ) : (
+                                  <span className="text-slate-400">-</span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2.5 text-gray-600 text-xs whitespace-nowrap font-medium">
+                                {item.dateValue && item.dateValue !== '-' ? (
+                                  <span>{item.dateLabel ? `${item.dateLabel}: ` : ''}{item.dateValue}</span>
+                                ) : '-'}
+                              </td>
+                              <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                                <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${toneCls}`}>
+                                  {item.statusLabel}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  );
+                }
+
+                if (drilldownModal.type === 'bookings' || drilldownModal.type === 'cancellations') {
+                  return (
+                    <table className="w-full text-sm text-left">
+                      <thead className="bg-slate-50 text-slate-600 text-xs uppercase sticky top-0 z-10 border-b border-gray-200">
+                        <tr>
+                          <th className="px-3 py-2.5 font-bold whitespace-nowrap w-12 text-center">ลำดับ</th>
+                          <th className="px-3 py-2.5 font-bold whitespace-nowrap">{drilldownModal.type === 'cancellations' ? 'วันที่ยกเลิก' : 'วันที่จอง'}</th>
+                          <th className="px-3 py-2.5 font-bold whitespace-nowrap">ชื่อลูกค้า</th>
+                          <th className="px-3 py-2.5 font-bold whitespace-nowrap">เบอร์โทร</th>
+                          <th className="px-3 py-2.5 font-bold whitespace-nowrap">โครงการ / แปลง</th>
+                          <th className="px-3 py-2.5 font-bold whitespace-nowrap">เซลส์ผู้ดูแล</th>
+                          <th className="px-3 py-2.5 font-bold whitespace-nowrap text-center">ประเภท</th>
+                          <th className="px-3 py-2.5 font-bold whitespace-nowrap text-center">สถานะล่าสุด</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100">
+                        {filtered.map((item: any, idx: number) => {
+                          const outcomeCls =
+                            item.outcomeTone === 'emerald' ? 'bg-emerald-100 text-emerald-800 border-emerald-200' :
+                            item.outcomeTone === 'amber' ? 'bg-amber-100 text-amber-800 border-amber-200' :
+                            item.outcomeTone === 'teal' ? 'bg-teal-100 text-teal-800 border-teal-200' :
+                            item.outcomeTone === 'cyan' ? 'bg-cyan-100 text-cyan-800 border-cyan-200' :
+                            item.outcomeTone === 'rose' ? 'bg-rose-100 text-rose-700 border-rose-200' :
+                            'bg-slate-100 text-slate-700 border-slate-200';
+                          return (
+                            <tr key={item.key || idx} className="hover:bg-slate-50/80 transition-colors">
+                              <td className="px-3 py-2.5 text-gray-400 text-xs font-mono text-center">{idx + 1}</td>
+                              <td className="px-3 py-2.5 text-gray-600 whitespace-nowrap text-xs font-medium">
+                                {drilldownModal.type === 'bookings' ? (
+                                  isAdmin && (item.saleId || item.leadId) ? (
+                                    <AdminBookingDateControl
+                                      value={item.bookDate || ''}
+                                      ariaLabel={`วันที่จองของ ${item.customerName}`}
+                                      saving={savingBookingKeys.includes(item.key)}
+                                      onSave={(newDate) => handleAdminUpdateBookingDate(item, newDate)}
+                                    />
+                                  ) : (
+                                    item.dateValue || '-'
+                                  )
+                                ) : (
+                                  <div className="flex flex-col gap-1">
+                                    <span>{item.dateValue || '-'}</span>
+                                    {isAdmin && (item.saleId || item.leadId) && (
+                                      <div className="inline-flex items-center gap-1">
+                                        <span className="text-[10px] font-bold text-indigo-700">จอง:</span>
+                                        <AdminBookingDateControl
+                                          value={item.bookDate || ''}
+                                          ariaLabel={`วันที่จองของ ${item.customerName}`}
+                                          saving={savingBookingKeys.includes(item.key)}
+                                          compact
+                                          onSave={(newDate) => handleAdminUpdateBookingDate(item, newDate)}
+                                        />
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-3 py-2.5 font-bold text-gray-900 text-xs max-w-[240px] leading-snug">{item.customerName}</td>
+                              <td className="px-3 py-2.5 text-gray-600 text-xs font-mono whitespace-nowrap">{item.phone}</td>
+                              <td className="px-3 py-2.5 text-gray-700 whitespace-nowrap text-xs font-medium">
+                                {item.projectName}{item.plotName && item.plotName !== '-' ? ` (แปลง ${item.plotName})` : ''}
+                              </td>
+                              <td className="px-3 py-2.5 text-gray-600 text-xs whitespace-nowrap font-medium">{item.agentName}</td>
+                              <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                                <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${
+                                  item.isRental ? 'bg-teal-50 text-teal-800 border-teal-200' : 'bg-slate-50 text-slate-700 border-slate-200'
+                                }`}>
+                                  {item.isRental ? '🔑 ' : '🏡 '}{item.dealTypeLabel || (item.isRental ? 'เช่า' : 'ซื้อบ้าน')}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                                <div className="inline-flex flex-col items-center gap-0.5">
+                                  <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${outcomeCls}`}>
+                                    {item.outcomeLabel || item.statusLabel}
+                                  </span>
+                                  {item.outcomeDate && (
+                                    <span className="text-[10px] text-slate-500 font-medium">
+                                      {item.outcomeDateLabel ? `${item.outcomeDateLabel}: ` : ''}{item.outcomeDate}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   );
                 }
 
@@ -2736,13 +4026,13 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                   <table className="w-full text-sm text-left">
                     <thead className="bg-slate-50 text-slate-600 text-xs uppercase sticky top-0 z-10 border-b border-gray-200">
                       <tr>
-                        <th className="p-3 font-bold">ลำดับ</th>
-                        <th className="p-3 font-bold">วันที่</th>
-                        <th className="p-3 font-bold">ชื่อลูกค้า</th>
-                        <th className="p-3 font-bold">เบอร์โทร</th>
-                        <th className="p-3 font-bold">โครงการ / แปลง</th>
-                        <th className="p-3 font-bold">เซลส์ผู้ดูแล</th>
-                        <th className="p-3 font-bold text-center">
+                        <th className="px-3 py-2.5 font-bold whitespace-nowrap w-12 text-center">ลำดับ</th>
+                        <th className="px-3 py-2.5 font-bold whitespace-nowrap">วันที่</th>
+                        <th className="px-3 py-2.5 font-bold whitespace-nowrap">ชื่อลูกค้า</th>
+                        <th className="px-3 py-2.5 font-bold whitespace-nowrap">เบอร์โทร</th>
+                        <th className="px-3 py-2.5 font-bold whitespace-nowrap">โครงการ / แปลง</th>
+                        <th className="px-3 py-2.5 font-bold whitespace-nowrap">เซลส์ผู้ดูแล</th>
+                        <th className="px-3 py-2.5 font-bold whitespace-nowrap text-center">
                           {drilldownModal.type === 'leads' ? 'การเข้าชม / สถานะ' : 'แบบสอบถาม / สถานะ'}
                         </th>
                       </tr>
@@ -2760,31 +4050,31 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
 
                         return (
                           <tr key={item.key || item.customerId || idx} className="hover:bg-slate-50/80 transition-colors">
-                            <td className="p-3 text-gray-400 text-xs font-mono">{idx + 1}</td>
-                            <td className="p-3 text-gray-600 whitespace-nowrap text-xs font-medium">{dateStr}</td>
-                            <td className="p-3 font-bold text-gray-900 whitespace-nowrap">
-                              <div className="flex items-center gap-1.5">
+                            <td className="px-3 py-2.5 text-gray-400 text-xs font-mono text-center">{idx + 1}</td>
+                            <td className="px-3 py-2.5 text-gray-600 whitespace-nowrap text-xs font-medium">{dateStr}</td>
+                            <td className="px-3 py-2.5 font-bold text-gray-900 max-w-[280px] leading-snug">
+                              <div className="flex flex-wrap items-center gap-1.5">
                                 <span>{cName}</span>
                                 {drilldownModal.type === 'leads' && (
                                   hasVisited ? (
-                                    <span className="text-[11px] font-bold text-purple-700 bg-purple-50 border border-purple-200 px-1.5 py-0.5 rounded-full inline-flex items-center gap-1">
+                                    <span className="text-[11px] font-bold text-purple-700 bg-purple-50 border border-purple-200 px-1.5 py-0.5 rounded-full inline-flex items-center gap-1 whitespace-nowrap">
                                       <CheckCircle2 className="w-3 h-3 text-purple-600" />
                                       เข้าชมแล้ว
                                     </span>
                                   ) : (
-                                    <span className="text-[11px] font-medium text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded-full">
+                                    <span className="text-[11px] font-medium text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded-full whitespace-nowrap">
                                       ยังไม่เข้าชม
                                     </span>
                                   )
                                 )}
                               </div>
                             </td>
-                            <td className="p-3 text-gray-600 text-xs font-mono whitespace-nowrap">{phone}</td>
-                            <td className="p-3 text-gray-700 whitespace-nowrap text-xs font-medium">
+                            <td className="px-3 py-2.5 text-gray-600 text-xs font-mono whitespace-nowrap">{phone}</td>
+                            <td className="px-3 py-2.5 text-gray-700 whitespace-nowrap text-xs font-medium">
                               {proj}{plot}
                             </td>
-                            <td className="p-3 text-gray-600 text-xs whitespace-nowrap font-medium">{agent}</td>
-                            <td className="p-3 text-center whitespace-nowrap">
+                            <td className="px-3 py-2.5 text-gray-600 text-xs whitespace-nowrap font-medium">{agent}</td>
+                            <td className="px-3 py-2.5 text-center whitespace-nowrap">
                               {drilldownModal.type === 'leads' ? (
                                 <div className="inline-flex items-center gap-1">
                                   {hasSurvey && (
@@ -2827,11 +4117,12 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
             
             {/* Modal Footer */}
             <div className="p-3.5 px-6 bg-slate-50 border-t border-gray-100 flex justify-between items-center text-xs text-gray-500 font-medium shrink-0">
-              <span>แสดงทั้งหมด {drilldownModal.items?.length || 0} ราย</span>
+              <span>แสดงทั้งหมด {drilldownModal.items?.length || 0} {drilldownModal.type === 'plots' ? 'หลัง' : 'ราย'}</span>
               <button 
                 onClick={() => {
                   setDrilldownModal(prev => ({ ...prev, isOpen: false }));
                   setModalSearch('');
+                  setModalOutcomeFilter('all');
                 }}
                 className="px-4 py-1.5 bg-white border border-gray-200 rounded-xl font-bold text-gray-700 hover:bg-gray-100 transition-colors shadow-sm"
               >

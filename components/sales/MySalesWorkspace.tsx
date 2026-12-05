@@ -1,5 +1,6 @@
 'use client';
-import { customerExpectedTransferDay, customerOperationalYear } from '@/lib/sales/customerBusinessDate';
+import { customerBusinessDay, customerExpectedTransferDay, customerOperationalYear } from '@/lib/sales/customerBusinessDate';
+import { extractExpectedTransferDate } from '@/lib/sales/customerDealDetails';
 import { salesDealStages } from '@/lib/sales/dealStatus';
 import { crmSaleCustomer, SALES_WITH_CUSTOMER_SELECT } from '@/lib/sales/saleCustomer';
 import { bangkokToday, isDueSalesLead, isUpcomingSalesLead } from '@/lib/sales/actionFilters';
@@ -37,7 +38,9 @@ import {
 } from '@/lib/sales/dealClassification';
 import CancelRentalBookingModal from './CancelRentalBookingModal';
 import { isCancelledBookingLead } from '@/lib/sales/leadLifecycle';
-import { broadcastSalesSync } from '@/lib/sales/salesSyncBroadcast';
+import { broadcastSalesSync, subscribeToSalesSync } from '@/lib/sales/salesSyncBroadcast';
+import { formatExpectedTransferError, saveExpectedTransferDate } from '@/lib/sales/expectedTransferDate';
+import ExpectedTransferDateControl from './ExpectedTransferDateControl';
 import { stageToKanbanStatus, parseStageFromNoteText } from './SalesKanban';
 const RentalActionModal = dynamic(() => import('./RentalActionModal'));
 const SalesDealStatusModal = dynamic(() => import('./SalesDealStatusModal'));
@@ -179,6 +182,7 @@ export default function MySalesWorkspace({
   const [isSavingCustomer, setIsSavingCustomer] = useState(false);
   const [customerEditError, setCustomerEditError] = useState<string | null>(null);
   const [checkingInLeadId, setCheckingInLeadId] = useState<string | null>(null);
+  const [savingExpectedTransferIds, setSavingExpectedTransferIds] = useState<string[]>([]);
 
   useEffect(() => {
     setBookingTarget(null); setStatusTarget(null); setFollowUpTarget(null); setAppointmentTarget(null);
@@ -349,6 +353,9 @@ export default function MySalesWorkspace({
           if (matchedSale.importedHistory?.bookedDate && !lead.booking_date) {
             lead.booking_date = matchedSale.importedHistory.bookedDate;
           }
+          if (matchedSale.expectedTransferDate) {
+            lead.expectedTransferDate = matchedSale.expectedTransferDate;
+          }
 
           if (!baseDeal.isRentalPending && !baseDeal.isRentalActive) {
             if (matchedSale.stage === 'transferred') {
@@ -369,6 +376,13 @@ export default function MySalesWorkspace({
               if (progressLabel) lead.crm_status = progressLabel;
             }
           }
+        }
+
+        // Ensure expectedTransferDate is populated even if stored in lead notes / direct column
+        if (!lead.expectedTransferDate) {
+          lead.expectedTransferDate =
+            extractExpectedTransferDate(lead.notes) ||
+            (lead.expected_transfer_date ? customerBusinessDay(lead.expected_transfer_date) : null);
         }
 
         // Fast O(1) Match for Plots by name, tenant, or plot key
@@ -415,6 +429,7 @@ export default function MySalesWorkspace({
               sale_price: s.salePrice,
               booking_date: s.bookedAt || s.importedHistory?.bookedDate || null,
               transferred_date: s.transferredAt || s.importedHistory?.transferredDate || null,
+              expectedTransferDate: s.expectedTransferDate || null,
               created_at: s.recordedAt,
               updated_at: s.updatedAt,
               notes: s.importedHistory ? `[ประวัติการขายเดิม: แถวที่ ${s.importedHistory.sourceRow || '-'}]` : '',
@@ -488,6 +503,54 @@ export default function MySalesWorkspace({
     fetchData();
     return () => { requests.current++; };
   }, [fetchData, myUsername, myUserId, currentUser?.role]);
+
+  // Keep My Sales Hub in sync when SalesKanban or Dashboard updates sales/expected transfer dates
+  useEffect(() => {
+    const unsubscribe = subscribeToSalesSync(() => {
+      fetchData(true);
+    });
+    return () => unsubscribe();
+  }, [fetchData]);
+
+  // Shared expected transfer date saver (same RPC & leads sync as SalesKanban)
+  const handleUpdateExpectedTransferDate = useCallback(async (lead: any, newDate: string) => {
+    if (!canWrite || !lead) return;
+    const rowKey = String(lead.id || lead.saleId || lead.leadId || '');
+    if (!rowKey || savingExpectedTransferIds.includes(rowKey)) return;
+
+    setSavingExpectedTransferIds(prev => [...prev, rowKey]);
+    try {
+      const targetSaleId = lead.saleId || (lead.sourceKind === 'sale' ? lead.id : null);
+      const targetLeadId = lead.leadId || (lead.sourceKind !== 'sale' ? lead.id : null);
+      const result = await saveExpectedTransferDate({
+        saleId: targetSaleId,
+        leadId: targetLeadId,
+        newDate,
+        currentNotes: lead.notes,
+      });
+
+      setLeads(prev => prev.map(item =>
+        String(item.id || '') === rowKey
+          ? {
+              ...item,
+              expectedTransferDate: result.expectedTransferDate,
+              notes: result.updatedNotes,
+              saleId: result.saleId || item.saleId,
+            }
+          : item
+      ));
+      setNotice(
+        result.expectedTransferDate
+          ? `บันทึกวันคาดโอน (${result.expectedTransferDate}) สำหรับ ${lead.customer_name || 'ลูกค้า'} เรียบร้อย`
+          : `ล้างวันคาดโอนสำหรับ ${lead.customer_name || 'ลูกค้า'} เรียบร้อย`
+      );
+    } catch (err) {
+      console.error('Failed to update expected transfer date from MySalesWorkspace', err);
+      alert(`บันทึกวันคาดโอนไม่สำเร็จ: ${formatExpectedTransferError(err)}`);
+    } finally {
+      setSavingExpectedTransferIds(prev => prev.filter(id => id !== rowKey));
+    }
+  }, [canWrite, savingExpectedTransferIds]);
 
   // Notice auto-dismiss
   useEffect(() => {
@@ -1647,6 +1710,9 @@ export default function MySalesWorkspace({
                     <th className="py-3 px-4">ช่องทาง</th>
                     <th className="py-3 px-4">ผู้ดูแล</th>
                     <th className="py-3 px-4">สถานะการขาย</th>
+                    {(selectedStage === 'booked' || selectedStage === 'transferred') && (
+                      <th className="py-3 px-4 whitespace-nowrap">วันคาดโอน</th>
+                    )}
                     <th className="py-3 px-4 text-center">การจัดการ / บันทึก</th>
                   </tr>
                 </thead>
@@ -1781,8 +1847,44 @@ export default function MySalesWorkspace({
                                 <span>นัดดู: {formatAppointmentDate(lead.appointment_date)}</span>
                               </span>
                             )}
+                            {selectedStage !== 'booked' && selectedStage !== 'transferred' && deal.isPurchaseFlow && (stage === 'booked' || stage === 'transferred') && (
+                              <div className="pt-1 flex items-center gap-1.5 flex-wrap">
+                                <span className="text-[10px] font-bold text-blue-700 whitespace-nowrap">คาดโอน:</span>
+                                {canWrite ? (
+                                  <ExpectedTransferDateControl
+                                    value={lead.expectedTransferDate || ''}
+                                    ariaLabel={`วันคาดโอนของ ${lead.customer_name || plotName || lead.id}`}
+                                    saving={savingExpectedTransferIds.includes(String(lead.id || lead.saleId || lead.leadId || ''))}
+                                    compact
+                                    onSave={(newDate) => handleUpdateExpectedTransferDate(lead, newDate)}
+                                  />
+                                ) : (
+                                  <span className="text-[11px] font-semibold text-slate-600">{lead.expectedTransferDate || '-'}</span>
+                                )}
+                              </div>
+                            )}
                           </div>
                         </td>
+
+                        {/* Expected Transfer Date Column (shown on วางจองแล้ว & โอนกรรมสิทธิ์แล้ว tabs) */}
+                        {(selectedStage === 'booked' || selectedStage === 'transferred') && (
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            {deal.isPurchaseFlow && !deal.isRentalPending && !deal.isRentalActive ? (
+                              canWrite ? (
+                                <ExpectedTransferDateControl
+                                  value={lead.expectedTransferDate || ''}
+                                  ariaLabel={`วันคาดโอนของ ${lead.customer_name || plotName || lead.id}`}
+                                  saving={savingExpectedTransferIds.includes(String(lead.id || lead.saleId || lead.leadId || ''))}
+                                  onSave={(newDate) => handleUpdateExpectedTransferDate(lead, newDate)}
+                                />
+                              ) : (
+                                <span className="text-xs font-semibold text-slate-600">{lead.expectedTransferDate || '-'}</span>
+                              )
+                            ) : (
+                              <span className="text-xs text-slate-400">-</span>
+                            )}
+                          </td>
+                        )}
 
                         {/* Actions */}
                         <td className="py-3 px-4 text-center">
@@ -2040,6 +2142,8 @@ export default function MySalesWorkspace({
                     isCancellingRental={cancellingRentalLeadId === String(lead.leadId || lead.id || '')}
                     onQuickStatus={(status, label) => handleQuickStatusChange(lead.id, status, label)}
                     onEditCustomer={() => handleOpenEditCustomer(lead)}
+                    onUpdateExpectedTransfer={(newDate) => handleUpdateExpectedTransferDate(lead, newDate)}
+                    isSavingExpectedTransfer={savingExpectedTransferIds.includes(String(lead.id || lead.saleId || lead.leadId || ''))}
                   />
                 ))}
               </div>
@@ -2070,6 +2174,8 @@ export default function MySalesWorkspace({
                     onRent={() => openRental(lead)}
                     onQuickStatus={(status, label) => handleQuickStatusChange(lead.id, status, label)}
                     onEditCustomer={() => handleOpenEditCustomer(lead)}
+                    onUpdateExpectedTransfer={(newDate) => handleUpdateExpectedTransferDate(lead, newDate)}
+                    isSavingExpectedTransfer={savingExpectedTransferIds.includes(String(lead.id || lead.saleId || lead.leadId || ''))}
                   />
                 ))}
               </div>
@@ -2627,7 +2733,9 @@ function LeadKanbanCard({
   isCancellingRental,
   onQuickStatus,
   canWrite,
-  onEditCustomer
+  onEditCustomer,
+  onUpdateExpectedTransfer,
+  isSavingExpectedTransfer
 }: {
   lead: any;
   canWrite: boolean;
@@ -2644,6 +2752,8 @@ function LeadKanbanCard({
   isCancellingRental?: boolean;
   onQuickStatus: (status: string, label: string) => void;
   onEditCustomer?: () => void;
+  onUpdateExpectedTransfer?: (newDate: string) => Promise<void> | void;
+  isSavingExpectedTransfer?: boolean;
 }) {
   const deal = classifySalesDeal(lead);
   const canStartDeal = !deal.isConflict && !deal.isRentalPending && !deal.isRentalActive && !deal.isRentalEnded && canStartSalesDeal(lead);
@@ -2732,6 +2842,24 @@ function LeadKanbanCard({
           </span>
         ) : null}
       </div>
+
+      {/* Expected Transfer Date (for booked / transferred house sales) */}
+      {deal.isPurchaseFlow && !deal.isRentalPending && !deal.isRentalActive && (stage === 'booked' || stage === 'transferred') && (
+        <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-1.5 flex-wrap">
+          <span className="text-[10px] font-bold text-blue-700 whitespace-nowrap">คาดโอน:</span>
+          {canWrite && onUpdateExpectedTransfer ? (
+            <ExpectedTransferDateControl
+              value={lead.expectedTransferDate || ''}
+              ariaLabel={`วันคาดโอนของ ${lead.customer_name || plotName || lead.id}`}
+              saving={Boolean(isSavingExpectedTransfer)}
+              compact
+              onSave={onUpdateExpectedTransfer}
+            />
+          ) : (
+            <span className="text-[11px] font-semibold text-slate-600">{lead.expectedTransferDate || '-'}</span>
+          )}
+        </div>
+      )}
 
       {/* Actions */}
       <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-1 flex-wrap">

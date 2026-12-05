@@ -128,9 +128,28 @@ describe('per-booking forecast and actual transfer dates', () => {
   it('shows the actual transfer date independently of the forecast', async () => {
     mocks.read.mockImplementation(async (table: string) => table === 'plots' ? [plot] : table === 'sales'
       ? [{ ...sale, crm_stage: 'transferred', transferred_at: '2024-01-08', expected_transfer_date: '2026-10-30' }] : []);
-    render(<SalesKanban project={{ name: 'Project' }} initialTab="transferred" />);
+    const view = render(<SalesKanban project={{ name: 'Project' }} initialTab="transferred" />);
     await screen.findByText('Customer A');
     expect(screen.getByText('2024-01-08')).toBeInTheDocument();
     expect(screen.queryByText('2026-10-30')).not.toBeInTheDocument();
+    const forecastInput = view.container.querySelector('input[type="date"]') as HTMLInputElement;
+    expect(forecastInput).not.toBeNull();
+    expect(forecastInput.value).toBe('2026-10-30');
+  });
+  it('allows filling or updating expected_transfer_date on a transferred sale via RPC without altering actual transfer date', async () => {
+    mocks.read.mockImplementation(async (table: string) => table === 'plots' ? [plot] : table === 'sales'
+      ? [{ ...sale, crm_stage: 'transferred', transferred_at: '2026-11-06', expected_transfer_date: null }] : []);
+    mocks.result.mockResolvedValue({ data: { id: sale.id, expected_transfer_date: '2026-11-15' }, error: null });
+    const view = render(<SalesKanban project={{ name: 'Project' }} initialTab="transferred" />);
+    await screen.findByText('Customer A');
+    const forecastInput = view.container.querySelector('input[type="date"]') as HTMLInputElement;
+    expect(forecastInput.value).toBe('');
+    fireEvent.change(forecastInput, { target: { value: '2026-11-15' } });
+    await waitFor(() => expect(forecastInput.value).toBe('2026-11-15'));
+    expect(mocks.rpc).toHaveBeenCalledWith('update_sale_expected_transfer_date', {
+      p_sale_id: sale.id,
+      p_expected_transfer_date: '2026-11-15',
+    });
+    expect(screen.getByText('2026-11-06')).toBeInTheDocument();
   });
 });

@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import SalesDashboardExcelStyle from '../SalesDashboardExcelStyle';
 
@@ -245,4 +245,131 @@ describe('SalesDashboard Card 3 Pipeline - Sales vs Rental Separation', () => {
       expect(screen.queryByText(/• ไอลิน6-44/)).toBeNull();
     });
   });
+
+  it('displays YTD house status summary (โอน+รอโอน, เช่าทำสัญญาแล้ว A/B/C, จองเช่า A/B/C, บ้านว่าง) and opens drilldown modal on click', async () => {
+    render(<SalesDashboardExcelStyle isActive={true} />);
+
+    let ytdSection!: HTMLElement;
+    await waitFor(() => {
+      const heading = screen.getByText(/สรุปสถานะบ้าน \(คลิกดูรายแปลง\)/);
+      ytdSection = heading.parentElement as HTMLElement;
+      expect(ytdSection).toBeInTheDocument();
+    });
+
+    const ytdScope = within(ytdSection);
+
+    // 1. Click "โอนสำเร็จ + รอโอน" -> shows the 3 waiting purchase plots
+    const salesCommittedBtn = ytdScope.getByRole('button', { name: /โอนสำเร็จ \+ รอโอน/i });
+    expect(salesCommittedBtn.textContent).toContain('3');
+    fireEvent.click(salesCommittedBtn);
+
+    await waitFor(() => {
+      const heading = screen.getByText(/บ้านโอนสำเร็จ \+ รอโอน ปี 2026/);
+      const modal = within(heading.closest('.rounded-3xl') as HTMLElement);
+      expect(modal.getByText('คุณสมชาย ใจดี')).toBeInTheDocument();
+      expect(modal.getByText('คุณเทพวรรณ ขยันทำ')).toBeInTheDocument();
+      expect(modal.getByText('คุณมธุริยา เชื้อนุ่น')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'ปิดหน้าต่าง' }));
+
+    // 2. Click "เช่าทำสัญญาแล้ว" -> shows both active rental contracts (โยริว-35 & ไอลิน6-44)
+    const rentContractedBtn = ytdScope.getByRole('button', { name: /🔑 เช่าทำสัญญาแล้ว/i });
+    expect(rentContractedBtn.textContent).toContain('2');
+    fireEvent.click(rentContractedBtn);
+
+    await waitFor(() => {
+      const heading = screen.getByText('บ้านเช่าทำสัญญาแล้ว (Active)');
+      const modal = within(heading.closest('.rounded-3xl') as HTMLElement);
+      expect(modal.getByText('บจก.อาร์ติแฟคท์')).toBeInTheDocument();
+      expect(modal.getByText('คุณนภา ผู้เช่าเก่า')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'ปิดหน้าต่าง' }));
+
+    // 3. Click "จองเช่า (รอทำสัญญา)" -> shows pending rental booking (โยริว-42)
+    const rentPendingBtn = ytdScope.getByRole('button', { name: /📝 จองเช่า \(รอทำสัญญา\)/i });
+    expect(rentPendingBtn.textContent).toContain('1');
+    fireEvent.click(rentPendingBtn);
+
+    await waitFor(() => {
+      const heading = screen.getByText('จองเช่า (รอทำสัญญา)');
+      const modal = within(heading.closest('.rounded-3xl') as HTMLElement);
+      expect(modal.getByText('คุณวิชัย ลูกค้าเช่า')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'ปิดหน้าต่าง' }));
+
+    // 4. Verify 3 program buttons (แบบ A / แบบ B / แบบ C) and บ้านว่างพร้อมขาย/เช่า button exist
+    expect(ytdScope.getAllByText('แบบ A').length).toBe(2);
+    expect(ytdScope.getAllByText('แบบ B').length).toBe(2);
+    expect(ytdScope.getAllByText('แบบ C').length).toBe(2);
+    const vacantBtn = ytdScope.getByRole('button', { name: /บ้านว่างพร้อมขาย\/เช่า/i });
+    expect(vacantBtn.textContent).toContain('0');
+  }, 15000);
+
+  it('opens monthly booking (buy/rent), transfer, cancellation, and monthly house status drilldown modals from Card 2', async () => {
+    render(<SalesDashboardExcelStyle isActive={true} />);
+
+    await waitFor(() => {
+      expect(screen.getByTitle('คลิกเพื่อดูรายชื่อลูกค้าจองประจำเดือนนี้')).toBeInTheDocument();
+    });
+
+    const monthlyBookTrigger = screen.getByTitle('คลิกเพื่อดูรายชื่อลูกค้าจองประจำเดือนนี้');
+    expect(monthlyBookTrigger.textContent).toContain('3'); // Oct bookings: สมชาย, เทพวรรณ (buy), วิชัย (rent)
+    fireEvent.click(monthlyBookTrigger);
+
+    await waitFor(() => {
+      const heading = screen.getByText(/รายชื่อลูกค้าจอง ประจำเดือน 10\/2026/);
+      const modal = within(heading.closest('.rounded-3xl') as HTMLElement);
+      expect(modal.getByText('คุณสมชาย ใจดี')).toBeInTheDocument();
+      expect(modal.getByText('คุณเทพวรรณ ขยันทำ')).toBeInTheDocument();
+      expect(modal.getByText('คุณวิชัย ลูกค้าเช่า')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'ปิดหน้าต่าง' }));
+
+    const monthlyRentBookTrigger = screen.getByTitle('คลิกเพื่อดูรายชื่อลูกค้าจองเช่าประจำเดือนนี้');
+    expect(monthlyRentBookTrigger.textContent).toContain('1');
+    fireEvent.click(monthlyRentBookTrigger);
+
+    await waitFor(() => {
+      const heading = screen.getByText(/รายชื่อลูกค้าจองเช่า \(Rental\) ประจำเดือน 10\/2026/);
+      const modal = within(heading.closest('.rounded-3xl') as HTMLElement);
+      expect(modal.getByText('คุณวิชัย ลูกค้าเช่า')).toBeInTheDocument();
+      expect(modal.queryByText('คุณสมชาย ใจดี')).toBeNull();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'ปิดหน้าต่าง' }));
+
+    expect(screen.getByTitle('คลิกเพื่อดูรายชื่อบ้านโอนประจำเดือนนี้')).toBeInTheDocument();
+    expect(screen.getByTitle('คลิกเพื่อดูรายชื่อลูกค้ายกเลิกประจำเดือนนี้')).toBeInTheDocument();
+
+    // Monthly house status summary (โอนสำเร็จ + รอโอน, เช่าทำสัญญาแล้ว A/B/C, จองเช่า A/B/C)
+    const monthlyStatusSection = screen.getByText(/สรุปสถานะบ้านประจำเดือน \(คลิกดูรายแปลง\)/).parentElement as HTMLElement;
+    const mScope = within(monthlyStatusSection);
+
+    const monthSalesBtn = mScope.getByTitle('คลิกดูรายแปลงโอนสำเร็จและรอโอนประจำเดือนนี้');
+    expect(monthSalesBtn.textContent).toContain('1'); // Oct expected transfer: ไอลิน6-10 (คุณสมชาย ใจดี)
+    fireEvent.click(monthSalesBtn);
+    await waitFor(() => {
+      const heading = screen.getByText(/บ้านโอนสำเร็จ \+ รอโอน ประจำเดือน 10\/2026/);
+      const modal = within(heading.closest('.rounded-3xl') as HTMLElement);
+      expect(modal.getByText('คุณสมชาย ใจดี')).toBeInTheDocument();
+      expect(modal.queryByText('คุณเทพวรรณ ขยันทำ')).toBeNull();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'ปิดหน้าต่าง' }));
+
+    const monthRentContractBtn = mScope.getByTitle('คลิกดูรายแปลงเช่าทำสัญญาแล้วประจำเดือนนี้');
+    expect(monthRentContractBtn.textContent).toContain('1'); // Oct contract: โยริว-35 (บจก.อาร์ติแฟคท์)
+    fireEvent.click(monthRentContractBtn);
+    await waitFor(() => {
+      const heading = screen.getByText(/เช่าทำสัญญาแล้ว ประจำเดือน 10\/2026/);
+      const modal = within(heading.closest('.rounded-3xl') as HTMLElement);
+      expect(modal.getByText('บจก.อาร์ติแฟคท์')).toBeInTheDocument();
+      expect(modal.queryByText('คุณนภา ผู้เช่าเก่า')).toBeNull();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'ปิดหน้าต่าง' }));
+
+    const monthRentPendingBtn = mScope.getByTitle('คลิกดูรายแปลงจองเช่า (รอทำสัญญา) ประจำเดือนนี้');
+    expect(monthRentPendingBtn.textContent).toContain('1'); // Oct pending rent: โยริว-42 (คุณวิชัย)
+    expect(mScope.getAllByText('แบบ A').length).toBe(2);
+    expect(mScope.getAllByText('แบบ B').length).toBe(2);
+    expect(mScope.getAllByText('แบบ C').length).toBe(2);
+  }, 15000);
 });

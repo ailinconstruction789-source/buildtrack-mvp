@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import SalesDashboardExcelStyle from '../SalesDashboardExcelStyle';
 import WaitingForTransferDetails from '../WaitingForTransferDetails';
@@ -247,8 +247,24 @@ describe('SalesDashboard and WaitingForTransferDetails Price & Transfer Sync', (
     // Gross bookings in 2026 includes all bookings occurred in 2026 (2 active + 1 cancelled with booking_date in 2026 = 3)
     const bookedLabel = screen.getByText('ยอดลูกค้าจองสะสม');
     expect(bookedLabel.parentElement?.textContent).toContain('3');
-    expect(screen.getByText(/จองซื้อบ้าน/)).toBeInTheDocument();
-    expect(screen.getByText(/จองเช่า \(Rental\)/)).toBeInTheDocument();
+    expect(screen.getAllByText(/จองซื้อบ้าน/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText(/จองเช่า \(Rental\)/).length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText(/ภาพรวมการโอน & สัญญาเดือนนี้/)).toBeInTheDocument();
+
+    // Clicking ยอดลูกค้าจองสะสม opens modal with outcome badges (ยกเลิกแล้ว / รอโอน / โอนแล้ว) & quick-filter pills
+    fireEvent.click(bookedLabel);
+    await waitFor(() => {
+      const heading = screen.getByText(/รายชื่อลูกค้าจองสะสม ปี 2026/);
+      const modal = within(heading.closest('.rounded-3xl') as HTMLElement);
+      expect(modal.getByRole('button', { name: /🔴 ยกเลิกแล้ว \(1\)/ })).toBeInTheDocument();
+      expect(modal.getByText('ยกเลิกแล้ว')).toBeInTheDocument();
+    });
+    // Filter down to cancelled bookings only
+    fireEvent.click(screen.getByRole('button', { name: /🔴 ยกเลิกแล้ว \(1\)/ }));
+    await waitFor(() => {
+      const heading = screen.getByText(/รายชื่อลูกค้าจองสะสม ปี 2026/);
+      const modal = within(heading.closest('.rounded-3xl') as HTMLElement);
+      expect(modal.getAllByText('ยกเลิกแล้ว').length).toBe(1);
+    });
   });
 });

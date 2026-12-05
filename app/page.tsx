@@ -5907,6 +5907,7 @@ export default function ConstructionApp() {
                   key={JSON.stringify([loggedInUser?.username, loggedInUser?.role])}
                   dataRevision={salesDataRevision}
                   isActive={!loadingView && view === 'sales-dashboard-excel'}
+                  isAdmin={isAdmin}
                   project={null}
                   onViewDefects={(plot: any) => {
                     const foundProj = projects.find((p: any) => p.name === plot.project_name || p.project_name === plot.project_name);
