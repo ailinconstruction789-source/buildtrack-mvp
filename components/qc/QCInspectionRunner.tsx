@@ -376,38 +376,107 @@ export default function QCInspectionRunner({
 
   // Save Draft
   const handleSaveDraft = async () => {
-    if (!formTemplate) return;
+    if (!formTemplate || isSaving || isSubmitting || isApproving) return;
     setIsSaving(true);
     setStatusMessage(null);
 
-    const res = await saveInspectionDraft({
-      inspectionId: currentInspection?.id,
-      projectName,
-      plotId,
-      taskTemplateId,
-      taskName,
-      roundNumber: currentInspection?.round_number || 1,
-      previousInspectionId: currentInspection?.previous_inspection_id,
-      formTemplate,
-      drawing: referenceDrawing ? { id: referenceDrawing.id, version: referenceDrawing.version, title: referenceDrawing.title } : null,
-      inspectorName: loggedInUser.username,
-      inspectorRole: currentUserRole,
-      answers,
-      annotations,
-      notes: currentInspection?.notes || '',
-      photoUrls
-    });
+    try {
+      const res = await saveInspectionDraft({
+        inspectionId: currentInspection?.id,
+        projectName,
+        plotId,
+        taskTemplateId,
+        taskName,
+        roundNumber: currentInspection?.round_number || 1,
+        previousInspectionId: currentInspection?.previous_inspection_id,
+        formTemplate,
+        drawing: referenceDrawing ? { id: referenceDrawing.id, version: referenceDrawing.version, title: referenceDrawing.title } : null,
+        inspectorName: loggedInUser.username,
+        inspectorRole: currentUserRole,
+        answers,
+        annotations,
+        notes: currentInspection?.notes || '',
+        photoUrls
+      });
 
-    setIsSaving(false);
-    if (res.success) {
-      setStatusMessage({ text: 'บันทึกร่างเรียบร้อยแล้ว', type: 'success' });
-      setCurrentInspection(prev => ({
+      if (res.success) {
+        setStatusMessage({ text: 'บันทึกร่างเรียบร้อยแล้ว', type: 'success' });
+        setCurrentInspection(prev => ({
+          ...(prev || {
+            project_name: projectName,
+            plot_id: plotId,
+            task_template_id: taskTemplateId,
+            task_name: taskName,
+            round_number: 1,
+            inspection_method: 'form_v2',
+            form_template_id: formTemplate.id,
+            form_version: formTemplate.version,
+            form_title: formTemplate.title,
+            drawing_id: referenceDrawing?.id || null,
+            drawing_version: referenceDrawing?.version || null,
+            drawing_title: referenceDrawing?.title || null,
+            inspector_name: loggedInUser.username,
+            inspector_role: currentUserRole,
+            document_status: 'draft',
+            total_items: formTemplate.items?.length || answers.length,
+            passed_items: answers.filter(a => a.status === 'passed').length,
+            failed_items: answers.filter(a => a.status === 'failed').length,
+            conditional_items: answers.filter(a => a.status === 'conditional').length,
+            na_items: answers.filter(a => a.status === 'na').length
+          }),
+          id: res.inspectionId,
+          photo_urls: photoUrls
+        }));
+        onInspectionUpdated();
+        setTimeout(() => setStatusMessage(null), 2500);
+      } else {
+        setStatusMessage({ text: res.error || 'บันทึกร่างไม่สำเร็จ', type: 'error' });
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // Submit Inspection
+  const handleSubmitInspection = async () => {
+    if (!formTemplate?.items || isSaving || isSubmitting || isApproving) return;
+
+    setIsSubmitting(true);
+    setStatusMessage(null);
+
+    try {
+      // Auto-save latest draft (answers, annotations, and photoUrls) before submitting
+      const draftRes = await saveInspectionDraft({
+        inspectionId: currentInspection?.id,
+        projectName,
+        plotId,
+        taskTemplateId,
+        taskName,
+        roundNumber: currentInspection?.round_number || 1,
+        previousInspectionId: currentInspection?.previous_inspection_id,
+        formTemplate,
+        drawing: referenceDrawing ? { id: referenceDrawing.id, version: referenceDrawing.version, title: referenceDrawing.title } : null,
+        inspectorName: loggedInUser.username,
+        inspectorRole: currentUserRole,
+        answers,
+        annotations,
+        notes: currentInspection?.notes || '',
+        photoUrls
+      });
+      if (!draftRes.success) {
+        setStatusMessage({ text: draftRes.error || 'บันทึกร่างไม่สำเร็จก่อนส่งผลตรวจ', type: 'error' });
+        return;
+      }
+      const activeInspectionId = draftRes.inspectionId;
+
+      // ยึด inspectionId ไว้ใน state ทันที เพื่อไม่ให้เกิดการ insert รอบซ้ำหากขั้นตอนส่งผลตรวจมี error
+      setCurrentInspection(prev => prev?.id === activeInspectionId ? prev : ({
         ...(prev || {
           project_name: projectName,
           plot_id: plotId,
           task_template_id: taskTemplateId,
           task_name: taskName,
-          round_number: 1,
+          round_number: currentInspection?.round_number || 1,
           inspection_method: 'form_v2',
           form_template_id: formTemplate.id,
           form_version: formTemplate.version,
@@ -424,129 +493,101 @@ export default function QCInspectionRunner({
           conditional_items: answers.filter(a => a.status === 'conditional').length,
           na_items: answers.filter(a => a.status === 'na').length
         }),
-        id: res.inspectionId,
+        id: activeInspectionId,
         photo_urls: photoUrls
       }));
-      setTimeout(() => setStatusMessage(null), 2500);
-    } else {
-      setStatusMessage({ text: res.error || 'บันทึกร่างไม่สำเร็จ', type: 'error' });
-    }
-  };
 
-  // Submit Inspection
-  const handleSubmitInspection = async () => {
-    if (!formTemplate?.items) return;
+      const subRes = await submitInspection({
+        inspectionId: activeInspectionId,
+        items: formTemplate.items,
+        answers,
+        annotations,
+        actorUsername: loggedInUser.username,
+        actorRole: currentUserRole
+      });
 
-    // Auto-save latest draft (answers, annotations, and photoUrls) before submitting
-    const draftRes = await saveInspectionDraft({
-      inspectionId: currentInspection?.id,
-      projectName,
-      plotId,
-      taskTemplateId,
-      taskName,
-      roundNumber: currentInspection?.round_number || 1,
-      previousInspectionId: currentInspection?.previous_inspection_id,
-      formTemplate,
-      drawing: referenceDrawing ? { id: referenceDrawing.id, version: referenceDrawing.version, title: referenceDrawing.title } : null,
-      inspectorName: loggedInUser.username,
-      inspectorRole: currentUserRole,
-      answers,
-      annotations,
-      notes: currentInspection?.notes || '',
-      photoUrls
-    });
-    if (!draftRes.success) {
-      setStatusMessage({ text: 'บันทึกร่างไม่สำเร็จก่อนส่งผลตรวจ', type: 'error' });
-      return;
-    }
-    const activeInspectionId = draftRes.inspectionId;
-
-    setIsSubmitting(true);
-    const subRes = await submitInspection({
-      inspectionId: activeInspectionId,
-      items: formTemplate.items,
-      answers,
-      annotations,
-      actorUsername: loggedInUser.username,
-      actorRole: currentUserRole
-    });
-    setIsSubmitting(false);
-
-    if (subRes.success) {
-      const submittedInspectionObj: QCInspection = {
-        ...(currentInspection || {
-          project_name: projectName,
-          plot_id: plotId,
-          task_template_id: taskTemplateId,
-          task_name: taskName,
-          round_number: 1,
-          inspection_method: 'form_v2',
-          form_template_id: formTemplate.id,
-          form_version: formTemplate.version,
-          form_title: formTemplate.title,
-          drawing_id: referenceDrawing?.id || null,
-          drawing_version: referenceDrawing?.version || null,
-          drawing_title: referenceDrawing?.title || null,
-          inspector_name: loggedInUser.username,
-          inspector_role: currentUserRole,
-          total_items: subRes.evaluation.totalItems,
+      if (subRes.success) {
+        const submittedInspectionObj: QCInspection = {
+          ...(currentInspection || {
+            project_name: projectName,
+            plot_id: plotId,
+            task_template_id: taskTemplateId,
+            task_name: taskName,
+            round_number: 1,
+            inspection_method: 'form_v2',
+            form_template_id: formTemplate.id,
+            form_version: formTemplate.version,
+            form_title: formTemplate.title,
+            drawing_id: referenceDrawing?.id || null,
+            drawing_version: referenceDrawing?.version || null,
+            drawing_title: referenceDrawing?.title || null,
+            inspector_name: loggedInUser.username,
+            inspector_role: currentUserRole,
+            total_items: subRes.evaluation.totalItems,
+            passed_items: subRes.evaluation.passedItems,
+            failed_items: subRes.evaluation.failedItems,
+            conditional_items: subRes.evaluation.conditionalItems,
+            na_items: subRes.evaluation.naItems
+          }),
+          id: activeInspectionId,
+          document_status: subRes.evaluation.overallResult === 'conditional' ? 'pending_pe' : 'submitted',
+          inspection_result: subRes.evaluation.overallResult,
           passed_items: subRes.evaluation.passedItems,
           failed_items: subRes.evaluation.failedItems,
           conditional_items: subRes.evaluation.conditionalItems,
-          na_items: subRes.evaluation.naItems
-        }),
-        id: activeInspectionId,
-        document_status: subRes.evaluation.overallResult === 'conditional' ? 'pending_pe' : 'submitted',
-        inspection_result: subRes.evaluation.overallResult,
-        passed_items: subRes.evaluation.passedItems,
-        failed_items: subRes.evaluation.failedItems,
-        conditional_items: subRes.evaluation.conditionalItems,
-        na_items: subRes.evaluation.naItems,
-        photo_urls: photoUrls
-      };
+          na_items: subRes.evaluation.naItems,
+          photo_urls: photoUrls
+        };
 
-      // หากผลรวมคือผ่านปกติ (passed) หรือไม่ผ่าน (failed) และผู้ส่งคือ QC/Admin ให้รับรองผลพร้อมบันทึกเข้าห้องแชทและ Live Feed ทันทีในคลิกเดียว
-      if ((isQC || isAdmin) && (subRes.evaluation.overallResult === 'passed' || subRes.evaluation.overallResult === 'failed')) {
-        const autoDecision = subRes.evaluation.overallResult === 'passed' ? 'approve' : 'reject';
-        setIsApproving(true);
-        const appRes = await approveInspection({
-          inspection: submittedInspectionObj,
-          answers,
-          actorUsername: loggedInUser.username,
-          actorRole: currentUserRole,
-          decision: autoDecision
-        });
-        setIsApproving(false);
+        // หากผลรวมคือผ่านปกติ (passed) หรือไม่ผ่าน (failed) และผู้ส่งคือ QC/Admin ให้รับรองผลพร้อมบันทึกเข้าห้องแชทและ Live Feed ทันทีในคลิกเดียว
+        if ((isQC || isAdmin) && (subRes.evaluation.overallResult === 'passed' || subRes.evaluation.overallResult === 'failed')) {
+          const autoDecision = subRes.evaluation.overallResult === 'passed' ? 'approve' : 'reject';
+          setIsApproving(true);
+          try {
+            const appRes = await approveInspection({
+              inspection: submittedInspectionObj,
+              answers,
+              actorUsername: loggedInUser.username,
+              actorRole: currentUserRole,
+              decision: autoDecision
+            });
 
-        if (appRes.success) {
-          setStatusMessage({
-            text: autoDecision === 'approve'
-              ? 'ส่งผลตรวจและอนุมัติผ่านงาน QC เรียบร้อยแล้ว (Progress 100%)'
-              : 'ส่งผลตรวจและแจ้งแก้ไขงานไปยังผู้เกี่ยวข้องแล้ว (Progress 95%)',
-            type: 'success'
-          });
-          setCurrentInspection({
-            ...submittedInspectionObj,
-            document_status: autoDecision === 'approve' ? 'approved' : 'rejected',
-            inspection_result: autoDecision === 'approve' ? 'passed' : 'failed',
-            approved_by: loggedInUser.username,
-            approved_at: new Date().toISOString()
-          });
-          onInspectionUpdated();
-          return;
+            if (appRes.success) {
+              setStatusMessage({
+                text: autoDecision === 'approve'
+                  ? 'ส่งผลตรวจและอนุมัติผ่านงาน QC เรียบร้อยแล้ว (Progress 100%)'
+                  : 'ส่งผลตรวจและแจ้งแก้ไขงานไปยังผู้เกี่ยวข้องแล้ว (Progress 95%)',
+                type: 'success'
+              });
+              setCurrentInspection({
+                ...submittedInspectionObj,
+                document_status: autoDecision === 'approve' ? 'approved' : 'rejected',
+                inspection_result: autoDecision === 'approve' ? 'passed' : 'failed',
+                approved_by: loggedInUser.username,
+                approved_at: new Date().toISOString()
+              });
+              onInspectionUpdated();
+              return;
+            }
+          } finally {
+            setIsApproving(false);
+          }
         }
-      }
 
-      setStatusMessage({
-        text: subRes.evaluation.overallResult === 'conditional'
-          ? 'ส่งผลการตรวจแบบมีเงื่อนไขเรียบร้อยแล้ว รอวิศวกรโครงการ (PE) พิจารณาอนุมัติ'
-          : 'ส่งผลการตรวจเรียบร้อยแล้ว รอดำเนินการรับรอง',
-        type: 'success'
-      });
-      setCurrentInspection(submittedInspectionObj);
-      onInspectionUpdated();
-    } else {
-      setStatusMessage({ text: subRes.error || 'ไม่สามารถส่งผลตรวจได้เนื่องจากข้อมูลยังไม่ครบถ้วน', type: 'error' });
+        setStatusMessage({
+          text: subRes.evaluation.overallResult === 'conditional'
+            ? 'ส่งผลการตรวจแบบมีเงื่อนไขเรียบร้อยแล้ว รอวิศวกรโครงการ (PE) พิจารณาอนุมัติ'
+            : 'ส่งผลการตรวจเรียบร้อยแล้ว รอดำเนินการรับรอง',
+          type: 'success'
+        });
+        setCurrentInspection(submittedInspectionObj);
+        onInspectionUpdated();
+      } else {
+        setStatusMessage({ text: subRes.error || 'ไม่สามารถส่งผลตรวจได้เนื่องจากข้อมูลยังไม่ครบถ้วน', type: 'error' });
+        onInspectionUpdated();
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -747,7 +788,7 @@ export default function QCInspectionRunner({
             <>
               <button
                 onClick={handleSaveDraft}
-                disabled={isSaving || isUploadingPhotos.uploading}
+                disabled={isSaving || isSubmitting || isApproving || isUploadingPhotos.uploading}
                 className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-50"
                 title="บันทึกร่าง"
               >
@@ -757,10 +798,10 @@ export default function QCInspectionRunner({
 
               <button
                 onClick={handleSubmitInspection}
-                disabled={isSubmitting || isUploadingPhotos.uploading || !currentEvaluation?.isValid}
+                disabled={isSaving || isSubmitting || isApproving || isUploadingPhotos.uploading || !currentEvaluation?.isValid}
                 className="px-4 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-md transition-all disabled:opacity-40"
               >
-                {isSubmitting ? <Loader2 className="animate-spin" size={14} /> : <Send size={14} />}
+                {isSubmitting || isApproving ? <Loader2 className="animate-spin" size={14} /> : <Send size={14} />}
                 <span>ส่งผลตรวจ</span>
               </button>
             </>

@@ -263,6 +263,34 @@ export async function saveInspectionDraft(params: {
     };
 
     let actualId = inspectionId;
+    const inspTable: any = supabase.from('qc_inspections');
+
+    const findExistingRound = async (): Promise<{ id: string; document_status?: string } | null> => {
+      if (typeof inspTable?.select !== 'function') return null;
+      const { data: existingRow } = await supabase
+        .from('qc_inspections')
+        .select('id, document_status')
+        .eq('plot_id', plotId)
+        .eq('task_template_id', taskTemplateId)
+        .eq('round_number', roundNumber)
+        .maybeSingle();
+      return existingRow || null;
+    };
+
+    // ป้องกัน duplicate key "uq_qc_inspection_round" กรณีหน้าจอค้าง state เก่าหรือเคยบันทึกร่างรอบนี้ไว้แล้ว
+    if (!actualId) {
+      const existingRow = await findExistingRound();
+      if (existingRow?.id) {
+        if (existingRow.document_status && existingRow.document_status !== 'draft') {
+          return {
+            success: false,
+            inspectionId: existingRow.id,
+            error: `รอบการตรวจที่ ${roundNumber} ถูกส่งผลแล้ว กรุณารีเฟรชหน้าจอหรือสร้างรอบตรวจซ้ำ`
+          };
+        }
+        actualId = existingRow.id;
+      }
+    }
 
     if (actualId) {
       const { error: updErr } = await supabase
@@ -276,8 +304,37 @@ export async function saveInspectionDraft(params: {
         .insert([payload])
         .select('id')
         .single();
-      if (insErr) throw insErr;
-      actualId = newInsp.id;
+
+      if (insErr) {
+        const isDuplicateRound =
+          insErr.code === '23505' ||
+          String(insErr.message || '').includes('uq_qc_inspection_round');
+
+        if (isDuplicateRound) {
+          const racedRow = await findExistingRound();
+          if (racedRow?.id) {
+            if (racedRow.document_status && racedRow.document_status !== 'draft') {
+              return {
+                success: false,
+                inspectionId: racedRow.id,
+                error: `รอบการตรวจที่ ${roundNumber} ถูกส่งผลแล้ว กรุณารีเฟรชหน้าจอหรือสร้างรอบตรวจซ้ำ`
+              };
+            }
+            actualId = racedRow.id;
+            const { error: retryUpdErr } = await supabase
+              .from('qc_inspections')
+              .update(payload)
+              .eq('id', actualId);
+            if (retryUpdErr) throw retryUpdErr;
+          } else {
+            throw insErr;
+          }
+        } else {
+          throw insErr;
+        }
+      } else {
+        actualId = newInsp.id;
+      }
     }
 
     // บันทึกคำตอบ
@@ -301,9 +358,10 @@ export async function saveInspectionDraft(params: {
         updated_at: new Date().toISOString()
       }));
 
-      await supabase
+      const ansRes = await supabase
         .from('qc_inspection_answers')
         .upsert(answersPayload, { onConflict: 'inspection_id,form_item_id' });
+      if (ansRes?.error) throw ansRes.error;
     }
 
     // บันทึกจุดปักหมุด
@@ -611,7 +669,29 @@ export async function createRetestRound(params: {
       .select('id')
       .single();
 
-    if (insErr) throw insErr;
+    if (insErr) {
+      const isDuplicateRound =
+        insErr.code === '23505' ||
+        String(insErr.message || '').includes('uq_qc_inspection_round');
+
+      if (isDuplicateRound) {
+        const inspTable: any = supabase.from('qc_inspections');
+        if (typeof inspTable?.select === 'function') {
+          const { data: existingNext } = await supabase
+            .from('qc_inspections')
+            .select('id, document_status')
+            .eq('plot_id', previousInspection.plot_id)
+            .eq('task_template_id', previousInspection.task_template_id)
+            .eq('round_number', nextRound)
+            .maybeSingle();
+
+          if (existingNext?.id && existingNext.document_status === 'draft') {
+            return { success: true, newInspectionId: existingNext.id };
+          }
+        }
+      }
+      throw insErr;
+    }
 
     // 2. คัดลอกคำตอบ โดยข้อที่เคยผ่านอาจให้คงผ่าน หรือตั้ง uninspected สำหรับข้อที่เคยตก
     if (previousAnswers.length > 0) {

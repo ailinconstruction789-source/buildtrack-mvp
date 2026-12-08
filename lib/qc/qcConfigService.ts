@@ -375,7 +375,13 @@ export async function resolveTaskInspectionConfig(params: {
               .select('*, items:qc_form_items(*)')
               .eq('id', latest.form_template_id)
               .single();
-            return tmplData || undefined;
+            if (!tmplData) return undefined;
+            return {
+              ...tmplData,
+              items: Array.isArray(tmplData.items)
+                ? [...tmplData.items].sort((a: any, b: any) => (a.item_order || 0) - (b.item_order || 0))
+                : []
+            };
           })(),
           (async (): Promise<{ refDrawing?: QCReferenceDrawing; resolvedViewport: QCPlotDrawingViewport | null }> => {
             if (!latest?.drawing_id) return { resolvedViewport: null };
@@ -403,6 +409,7 @@ export async function resolveTaskInspectionConfig(params: {
           formTemplate: formTmpl,
           referenceDrawing: drawingResult.refDrawing,
           viewport: drawingResult.resolvedViewport,
+          garageOrientation: plotGarageOrientation,
           latestInspection: latest,
           allInspections: latestInspections || [],
           totalRounds: latestInspections?.length || 1

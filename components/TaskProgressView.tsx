@@ -706,7 +706,10 @@ const TaskProgressView = function TaskProgressView(props: TaskProgressViewProps)
                          role: currentUserRole
                        }}
                        currentUserRole={currentUserRole}
-                       onBack={() => setShowQCRunner(false)}
+                       onBack={() => {
+                         setShowQCRunner(false);
+                         void loadQCResolution();
+                       }}
                        onInspectionUpdated={async () => {
                          setHistoryRetry(r => r + 1);
                          await loadQCResolution();

@@ -373,7 +373,7 @@ describe('Project Engineer (PE) Review & Conditional Approval', () => {
         document_status: 'approved',
         inspection_result: 'conditional',
         pe_reviewer_name: 'EngSomkid',
-        pe_review_decision: 'approve'
+        pe_review_decision: 'approved'
       })
     );
 
@@ -597,4 +597,196 @@ describe('QC Form Display in Task Chat and Live Feed', () => {
     expect(feed[0].qc_inspection?.answers?.[0].item_text).toBe('การยึดกิ๊บจับท่อทุกระยะ 1.5 เมตร');
   });
 });
+
+describe('Save Draft Duplicate Round Protection (uq_qc_inspection_round)', () => {
+  const sampleTemplate: any = {
+    id: 'tmpl-ceiling',
+    title: 'งานฝ้าเพดาน(ยกเว้นห้องน้ำ)',
+    version: 1,
+    items: [
+      {
+        id: 'item-5',
+        form_template_id: 'tmpl-ceiling',
+        item_order: 5,
+        item_code: 'Q05',
+        item_text: 'ฝ้าภายนอกไม่หย่อน ไม่พริ้ว',
+        item_type: 'pass_fail_na',
+        is_required: true,
+        is_critical: false,
+        require_remark_on_fail: true,
+        require_photo_on_fail: false
+      }
+    ]
+  };
+
+  const sampleAnswers: QCInspectionAnswer[] = [
+    {
+      form_item_id: 'item-5',
+      item_code: 'Q05',
+      item_text: 'ฝ้าภายนอกไม่หย่อน ไม่พริ้ว',
+      item_type: 'pass_fail_na',
+      is_critical: false,
+      status: 'failed',
+      remarks: 'ไม่มีรูปฝ้าภายนอก'
+    }
+  ];
+
+  it('reuses and updates an existing draft row when inspectionId is omitted instead of throwing duplicate key error', async () => {
+    const mockUpdateEq = vi.fn().mockResolvedValue({ error: null });
+    const mockUpdate = vi.fn().mockReturnValue({ eq: mockUpdateEq });
+    const mockInsert = vi.fn();
+    const mockUpsert = vi.fn().mockResolvedValue({ error: null });
+    const mockDeleteEq = vi.fn().mockResolvedValue({ error: null });
+
+    vi.mocked(supabase.from).mockImplementation((table: string) => {
+      if (table === 'qc_inspections') {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                eq: vi.fn().mockReturnValue({
+                  maybeSingle: vi.fn().mockResolvedValue({
+                    data: { id: 'existing-draft-80', document_status: 'draft' },
+                    error: null
+                  })
+                })
+              })
+            })
+          }),
+          update: mockUpdate,
+          insert: mockInsert
+        } as any;
+      }
+      if (table === 'qc_inspection_answers') {
+        return { upsert: mockUpsert } as any;
+      }
+      if (table === 'qc_drawing_annotations') {
+        return { delete: vi.fn().mockReturnValue({ eq: mockDeleteEq }) } as any;
+      }
+      return {} as any;
+    });
+
+    const result = await saveInspectionDraft({
+      projectName: 'ไอลิน6',
+      plotId: '80',
+      taskTemplateId: 'task-ceiling',
+      taskName: 'งานฝ้าเพดานบ้านทั้งหมดยกเว้นห้องน้ำ',
+      roundNumber: 1,
+      formTemplate: sampleTemplate,
+      inspectorName: 'QC1',
+      inspectorRole: 'QC',
+      answers: sampleAnswers,
+      annotations: []
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.inspectionId).toBe('existing-draft-80');
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(mockUpdateEq).toHaveBeenCalledWith('id', 'existing-draft-80');
+    expect(mockUpsert).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers gracefully when a concurrent insert hits unique constraint uq_qc_inspection_round (23505)', async () => {
+    let lookupCount = 0;
+    const mockUpdateEq = vi.fn().mockResolvedValue({ error: null });
+    const mockUpsert = vi.fn().mockResolvedValue({ error: null });
+
+    vi.mocked(supabase.from).mockImplementation((table: string) => {
+      if (table === 'qc_inspections') {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                eq: vi.fn().mockReturnValue({
+                  maybeSingle: vi.fn().mockImplementation(async () => {
+                    lookupCount++;
+                    // First lookup before insert finds nothing; second lookup after 23505 finds the raced draft
+                    if (lookupCount === 1) return { data: null, error: null };
+                    return { data: { id: 'raced-draft-80', document_status: 'draft' }, error: null };
+                  })
+                })
+              })
+            })
+          }),
+          insert: vi.fn().mockReturnValue({
+            select: vi.fn().mockReturnValue({
+              single: vi.fn().mockResolvedValue({
+                data: null,
+                error: { code: '23505', message: 'duplicate key value violates unique constraint "uq_qc_inspection_round"' }
+              })
+            })
+          }),
+          update: vi.fn().mockReturnValue({ eq: mockUpdateEq })
+        } as any;
+      }
+      if (table === 'qc_inspection_answers') {
+        return { upsert: mockUpsert } as any;
+      }
+      if (table === 'qc_drawing_annotations') {
+        return { delete: vi.fn().mockReturnValue({ eq: vi.fn().mockResolvedValue({ error: null }) }) } as any;
+      }
+      return {} as any;
+    });
+
+    const result = await saveInspectionDraft({
+      projectName: 'ไอลิน6',
+      plotId: '80',
+      taskTemplateId: 'task-ceiling',
+      taskName: 'งานฝ้าเพดานบ้านทั้งหมดยกเว้นห้องน้ำ',
+      roundNumber: 1,
+      formTemplate: sampleTemplate,
+      inspectorName: 'QC1',
+      inspectorRole: 'QC',
+      answers: sampleAnswers,
+      annotations: []
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.inspectionId).toBe('raced-draft-80');
+    expect(mockUpdateEq).toHaveBeenCalledWith('id', 'raced-draft-80');
+  });
+
+  it('refuses to overwrite a finalized (non-draft) round and returns a clear Thai message', async () => {
+    const mockUpdate = vi.fn();
+
+    vi.mocked(supabase.from).mockImplementation((table: string) => {
+      if (table === 'qc_inspections') {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                eq: vi.fn().mockReturnValue({
+                  maybeSingle: vi.fn().mockResolvedValue({
+                    data: { id: 'finalized-round-1', document_status: 'approved' },
+                    error: null
+                  })
+                })
+              })
+            })
+          }),
+          update: mockUpdate
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const result = await saveInspectionDraft({
+      projectName: 'ไอลิน6',
+      plotId: '80',
+      taskTemplateId: 'task-ceiling',
+      taskName: 'งานฝ้าเพดานบ้านทั้งหมดยกเว้นห้องน้ำ',
+      roundNumber: 1,
+      formTemplate: sampleTemplate,
+      inspectorName: 'QC1',
+      inspectorRole: 'QC',
+      answers: sampleAnswers,
+      annotations: []
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('ถูกส่งผลแล้ว');
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+});
+
 
