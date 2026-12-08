@@ -22,6 +22,7 @@ import {
   type RawPlotRow,
   type RawSaleRow,
 } from './dailySummaryData';
+import { buildUnifiedBookingRecords } from './lineBookings';
 
 export type AdminDocType = 'permit' | 'registration' | 'water_meter' | 'electric_meter';
 
@@ -145,6 +146,8 @@ export interface MonthlyBookingItem {
   plotLabel: string;
   bookingDate: string;
   stageLabel: string;
+  isRental: boolean;
+  isCancelled: boolean;
   agentName: string | null;
 }
 
@@ -152,6 +155,8 @@ export interface MonthlyBookingsReport {
   reportDate: string;
   monthLabel: string;
   bookingsCount: number;
+  purchaseBookingsCount: number;
+  rentalBookingsCount: number;
   cancellationsCount: number;
   netBookingsCount: number;
   byProject: Array<{ projectName: string; count: number }>;
@@ -645,70 +650,33 @@ export function buildMonthlyBookingsReport(
   reportDate?: string | Date,
 ): MonthlyBookingsReport {
   const window = getBangkokDayWindow(reportDate);
-  const monthEndStr = getMonthEndStr(window.dateStr);
   const { salesKeys } = getScopedProjects(raw);
-  const { plotById, leadById, matchesSales } = buildSalesPlotAndLeadMaps(raw, salesKeys);
+  const { matchesSales } = buildSalesPlotAndLeadMaps(raw, salesKeys);
 
-  const itemsByKey = new Map<string, MonthlyBookingItem>();
-  const cancelledKeys = new Set<string>();
+  // Unified Gross bookings & cancellations (1:1 parity with SalesDashboardExcelStyle & /สรุป)
+  const unified = buildUnifiedBookingRecords(raw, matchesSales);
 
-  for (const sale of raw.sales || []) {
-    const plot = sale.plot_id ? plotById.get(String(sale.plot_id)) : null;
-    const lead = sale.lead_id ? leadById.get(String(sale.lead_id)) : null;
-    const projName = String(plot?.project_name || lead?.project_name || '').trim();
-    if (!matchesSales(projName)) continue;
-
-    const key = sale.plot_id ? `plot:${sale.plot_id}` : `sale:${sale.id}`;
-    if (isCancelledStatus(sale.contract_status, sale.crm_stage) || sale.cancelled_at) {
-      const updDay = toBangkokDateString(sale.cancelled_at || sale.updated_at || sale.created_at);
-      if (updDay && updDay >= window.monthStartStr && updDay <= monthEndStr) {
-        cancelledKeys.add(key);
-      }
-      continue;
-    }
-
-    const bDay = toBangkokDateString(lead?.booking_date || sale.created_at);
-    if (!bDay || bDay < window.monthStartStr || bDay > monthEndStr) continue;
-
-    if (!itemsByKey.has(key)) {
-      itemsByKey.set(key, {
-        projectName: projName,
-        plotLabel: String(plot?.plot_name || plot?.id || lead?.interested_plot_name || 'ไม่ระบุแปลง'),
-        bookingDate: bDay,
-        stageLabel: getSaleStageLabel(sale, lead),
-        agentName: resolveAgentName(lead),
-      });
-    }
-  }
-
-  for (const lead of raw.leads || []) {
-    if (!matchesSales(lead.project_name)) continue;
-    const key = lead.interested_plot_id ? `plot:${lead.interested_plot_id}` : `lead:${lead.id}`;
-    if (isCancelledStatus(lead.status, lead.crm_status)) {
-      const updDay = toBangkokDateString(lead.updated_at);
-      if (updDay && updDay >= window.monthStartStr && updDay <= monthEndStr) {
-        cancelledKeys.add(key);
-      }
-      continue;
-    }
-
-    const bDay = toBangkokDateString(lead.booking_date);
-    if (!bDay || bDay < window.monthStartStr || bDay > monthEndStr) continue;
-    if (itemsByKey.has(key)) continue;
-
-    const plot = lead.interested_plot_id ? plotById.get(String(lead.interested_plot_id)) : null;
-    itemsByKey.set(key, {
-      projectName: String(plot?.project_name || lead.project_name || ''),
-      plotLabel: String(plot?.plot_name || lead.interested_plot_name || 'ไม่ระบุแปลง'),
-      bookingDate: bDay,
-      stageLabel: getSaleStageLabel(null, lead),
-      agentName: resolveAgentName(lead),
-    });
-  }
-
-  const items = Array.from(itemsByKey.values()).sort(
-    (a, b) => compareProjectPlot(a, b) || a.bookingDate.localeCompare(b.bookingDate),
+  const bookedMtd = unified.filter(
+    (r) => r.bookDate !== null && r.bookDate >= window.monthStartStr && r.bookDate <= window.dateStr,
   );
+  const cancelledMtdCount = unified.filter(
+    (r) => r.cancelDate !== null && r.cancelDate >= window.monthStartStr && r.cancelDate <= window.dateStr,
+  ).length;
+
+  const items: MonthlyBookingItem[] = bookedMtd
+    .map((r) => ({
+      projectName: r.projectName,
+      plotLabel: r.plotLabel,
+      bookingDate: r.bookDate as string,
+      stageLabel: r.stageLabel,
+      isRental: r.isRental,
+      isCancelled: r.isCancelled,
+      agentName: r.agentName,
+    }))
+    .sort((a, b) => compareProjectPlot(a, b) || a.bookingDate.localeCompare(b.bookingDate));
+
+  const rentalBookingsCount = items.filter((i) => i.isRental).length;
+  const purchaseBookingsCount = items.length - rentalBookingsCount;
 
   const countByProj = new Map<string, number>();
   for (const item of items) {
@@ -722,8 +690,10 @@ export function buildMonthlyBookingsReport(
     reportDate: window.dateStr,
     monthLabel: getThaiMonthLabel(window.dateStr),
     bookingsCount: items.length,
-    cancellationsCount: cancelledKeys.size,
-    netBookingsCount: items.length - cancelledKeys.size,
+    purchaseBookingsCount,
+    rentalBookingsCount,
+    cancellationsCount: cancelledMtdCount,
+    netBookingsCount: items.length - cancelledMtdCount,
     byProject,
     items,
   };

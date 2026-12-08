@@ -57,9 +57,14 @@ export interface SalesSummaryMetrics {
   leadsToday: number;
   visitsToday: number;
   bookingsToday: number;
+  bookingsTodayBuy: number;
+  bookingsTodayRent: number;
   cancellationsToday: number;
   loanApprovedToday: number;
   bookingsMtd: number;
+  bookingsMtdBuy: number;
+  bookingsMtdRent: number;
+  cancellationsMtd: number;
   transfersMtd: number;
   leadsMtd: number;
   slaBreachCount: number;

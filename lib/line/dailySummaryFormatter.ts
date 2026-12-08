@@ -135,10 +135,14 @@ export function formatDailySummaryText(report: DailySummaryReport): string {
   lines.push('');
   lines.push(salesHeader);
 
+  const todayBookingText =
+    s.bookingsTodayRent > 0
+      ? `จอง ${s.bookingsToday} (ซื้อ ${s.bookingsTodayBuy} | เช่า ${s.bookingsTodayRent})`
+      : `จอง ${s.bookingsToday}`;
   const todayFunnelParts = [
     `Lead ใหม่ ${s.leadsToday}`,
     `เข้าชม ${s.visitsToday}`,
-    `จอง ${s.bookingsToday}`,
+    todayBookingText,
   ];
   if (s.loanApprovedToday > 0) {
     todayFunnelParts.push(`สินเชื่อผ่าน ${s.loanApprovedToday}`);
@@ -148,9 +152,19 @@ export function formatDailySummaryText(report: DailySummaryReport): string {
   }
   lines.push(`• วันนี้: ${todayFunnelParts.join(' | ')}`);
 
-  lines.push(
-    `• สะสมเดือนนี้: Lead ${s.leadsMtd} | จอง ${s.bookingsMtd} แปลง | โอน ${s.transfersMtd} แปลง`,
-  );
+  const mtdBookingText =
+    s.bookingsMtdRent > 0
+      ? `จอง ${s.bookingsMtd} แปลง (ซื้อ ${s.bookingsMtdBuy} | เช่า ${s.bookingsMtdRent})`
+      : `จอง ${s.bookingsMtd} แปลง`;
+  const mtdParts = [
+    `Lead ${s.leadsMtd}`,
+    mtdBookingText,
+  ];
+  if (s.cancellationsMtd > 0) {
+    mtdParts.push(`ยกเลิก ${s.cancellationsMtd}`);
+  }
+  mtdParts.push(`โอน ${s.transfersMtd} แปลง`);
+  lines.push(`• สะสมเดือนนี้: ${mtdParts.join(' | ')}`);
 
   if (s.includedProjects.length > 0 && s.totalRemainingPlots > 0) {
     const breakdown = s.includedProjects

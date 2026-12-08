@@ -153,9 +153,14 @@ export function formatTransfersCommand(r: MonthlyTransfersReport): string {
 }
 
 export function formatBookingsCommand(r: MonthlyBookingsReport): string {
+  const bookingBreakdown =
+    r.rentalBookingsCount > 0
+      ? `${r.bookingsCount} แปลง (ซื้อ ${r.purchaseBookingsCount} | เช่า ${r.rentalBookingsCount})`
+      : `${r.bookingsCount} แปลง`;
+
   const lines: string[] = [
     `📝 ยอดจอง | เดือน ${r.monthLabel}`,
-    `• จองใหม่: ${r.bookingsCount} แปลง | ยกเลิก: ${r.cancellationsCount} | สุทธิ: ${r.netBookingsCount} แปลง`,
+    `• จองรวม: ${bookingBreakdown} | ยกเลิก: ${r.cancellationsCount} | สุทธิ: ${r.netBookingsCount} แปลง`,
   ];
 
   if (r.byProject.length > 0) {
@@ -168,13 +173,18 @@ export function formatBookingsCommand(r: MonthlyBookingsReport): string {
   }
 
   lines.push('', '📋 รายการแปลงที่จองเดือนนี้:');
-  for (const item of r.items.slice(0, 30)) {
+  for (const item of r.items.slice(0, 40)) {
     const d = formatThaiShortDate(item.bookingDate, false);
     const agent = item.agentName ? ` | เซลล์: ${item.agentName}` : '';
-    lines.push(`  • [${item.projectName}] แปลง ${item.plotLabel} (${d} | ${item.stageLabel}${agent})`);
+    const stageDisplay = item.isRental
+      ? item.isCancelled
+        ? `🔑 เช่า · ${item.stageLabel}`
+        : `🔑 ${item.stageLabel}`
+      : item.stageLabel;
+    lines.push(`  • [${item.projectName}] แปลง ${item.plotLabel} (${d} | ${stageDisplay}${agent})`);
   }
-  if (r.items.length > 30) {
-    lines.push(`  … และอีก ${r.items.length - 30} แปลง`);
+  if (r.items.length > 40) {
+    lines.push(`  … และอีก ${r.items.length - 40} แปลง`);
   }
 
   return lines.join('\n');

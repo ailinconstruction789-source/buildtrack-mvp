@@ -336,6 +336,145 @@ describe('computeDailySummaryReport & formatDailySummaryText', () => {
     expect(text).not.toContain('คาดการณ์โอนใน 7 วัน');
     expect(text).not.toContain('📣');
   });
+
+  it('matches SalesDashboardExcelStyle Gross bookings 1:1 (real booked_at/booking_date, cross-table dedupe, cancellation, and buy/rent split)', () => {
+    const raw: DailySummaryRawData = {
+      ...createEmptyRawData(),
+      projects: [
+        { name: 'ไอลิน6', is_closed: false, is_external: false },
+        { name: 'ไอลิน 4', is_closed: false, is_external: false },
+      ],
+      plots: [
+        { id: 'ไอลิน 4-52', plot_name: '52', project_name: 'ไอลิน 4', house_type_id: 'ht1', is_completed: false },
+        { id: 'ไอลิน6-10', plot_name: '10', project_name: 'ไอลิน6', house_type_id: 'ht1', is_completed: false },
+        { id: 'ไอลิน6-11', plot_name: '11', project_name: 'ไอลิน6', house_type_id: 'ht1', is_completed: false },
+        { id: 'ไอลิน6-12', plot_name: '12', project_name: 'ไอลิน6', house_type_id: 'ht1', is_completed: false },
+        { id: 'ไอลิน6-13', plot_name: '13', project_name: 'ไอลิน6', house_type_id: 'ht1', is_completed: false },
+      ],
+      leads: [
+        // 1) Booked in NOV, but sale row created in DEC -> must NOT count as Dec booking!
+        {
+          id: 'l-nov',
+          project_name: 'ไอลิน6',
+          customer_name: 'ลูกค้าจองเดือนก่อน',
+          status: 'Contracted',
+          booking_date: '2026-11-20',
+          interested_plot_id: 'ไอลิน6-10',
+        },
+        // 2) Booked TODAY (2026-12-08) with mismatched interested_plot_id ('52' vs 'ไอลิน 4-52') -> must count ONCE, not twice!
+        {
+          id: 'l-today-buy',
+          project_name: 'ไอลิน 4',
+          customer_name: 'ลูกค้าซื้อวันนี้',
+          status: 'Booked',
+          booking_date: '2026-12-08',
+          interested_plot_id: '52',
+          interested_plot_name: '52',
+        },
+        // 3) Booked in DEC (2026-12-02) and CANCELLED TODAY (2026-12-08) -> Gross booking = counted in MTD + counted in cancellations!
+        {
+          id: 'l-dec-cancelled',
+          project_name: 'ไอลิน6',
+          customer_name: 'ลูกค้ายกเลิกกลางเดือน',
+          status: 'Cancelled',
+          crm_status: 'Cancelled — ยกเลิกจอง',
+          booking_date: '2026-12-02',
+          cancelled_at: '2026-12-08T10:00:00+07:00',
+          interested_plot_id: 'ไอลิน6-11',
+        },
+        // 4) Rental lead booked TODAY (2026-12-08) -> counted as Rental booking today & MTD!
+        {
+          id: 'l-today-rent',
+          project_name: 'ไอลิน6',
+          customer_name: 'ลูกค้าเช่าวันนี้',
+          status: 'Booked',
+          deal_type: 'rent',
+          rental_status: 'PendingContract',
+          crm_status: 'จองเช่า — รอทำสัญญา',
+          booking_date: '2026-12-08',
+          interested_plot_id: 'ไอลิน6-12',
+        },
+      ],
+      sales: [
+        {
+          id: 's-nov',
+          lead_id: 'l-nov',
+          plot_id: 'ไอลิน6-10',
+          contract_status: 'Contracted',
+          created_at: '2026-12-05T10:00:00+07:00', // entered in Dec, real booking was Nov!
+        },
+        {
+          id: 's-today-buy',
+          lead_id: 'l-today-buy',
+          plot_id: 'ไอลิน 4-52',
+          contract_status: 'Reserved',
+          booked_at: '2026-12-08T11:00:00+07:00',
+          created_at: '2026-12-08T11:00:00+07:00',
+        },
+        {
+          id: 's-dec-cancelled',
+          lead_id: 'l-dec-cancelled',
+          plot_id: 'ไอลิน6-11',
+          contract_status: 'Cancelled',
+          booked_at: '2026-12-02T09:00:00+07:00',
+          cancelled_at: '2026-12-08T10:00:00+07:00',
+          created_at: '2026-12-02T09:00:00+07:00',
+        },
+        // Unusable legacy_import stub row -> must be ignored when authoritative leads exist
+        {
+          id: 's-legacy-stub',
+          plot_id: 'ไอลิน6-13',
+          booking_route: 'legacy_import',
+          contract_status: 'Reserved',
+          created_at: '2026-12-08T08:00:00+07:00',
+        },
+      ],
+      rentalContracts: [
+        // Duplicate of l-today-rent -> must NOT double-count!
+        {
+          id: 'rc-dup',
+          lead_id: 'l-today-rent',
+          plot_id: 'ไอลิน6-12',
+          project_name: 'ไอลิน6',
+          status: 'PendingContract',
+          booking_date: '2026-12-08',
+        },
+        // Orphan active rental contract on 2026-12-03 -> counted as 1 MTD rental booking!
+        {
+          id: 'rc-orphan',
+          plot_id: 'ไอลิน6-13',
+          plot_name: '13',
+          project_name: 'ไอลิน6',
+          status: 'Active',
+          lease_start_date: '2026-12-03',
+          created_at: '2026-12-03T10:00:00+07:00',
+        },
+      ],
+    };
+
+    const report = computeDailySummaryReport(raw, { reportDate: '2026-12-08' });
+
+    // Today (2026-12-08): 1 buy (l-today-buy) + 1 rent (l-today-rent) = 2 gross, 1 cancellation (l-dec-cancelled)
+    expect(report.sales.bookingsToday).toBe(2);
+    expect(report.sales.bookingsTodayBuy).toBe(1);
+    expect(report.sales.bookingsTodayRent).toBe(1);
+    expect(report.sales.cancellationsToday).toBe(1);
+
+    // MTD (Dec 2026): 2 buy (l-today-buy + l-dec-cancelled Gross) + 2 rent (l-today-rent + rc-orphan) = 4 gross, 1 cancellation
+    // (s-nov with Nov booking_date and s-legacy-stub are excluded; rc-dup & l-today-buy are deduplicated!)
+    expect(report.sales.bookingsMtd).toBe(4);
+    expect(report.sales.bookingsMtdBuy).toBe(2);
+    expect(report.sales.bookingsMtdRent).toBe(2);
+    expect(report.sales.cancellationsMtd).toBe(1);
+
+    const text = formatDailySummaryText(report);
+    expect(text).toContain('จอง 2 (ซื้อ 1 | เช่า 1)');
+    expect(text).toContain('ยกเลิก 1');
+    expect(text).toContain('จอง 4 แปลง (ซื้อ 2 | เช่า 2) | ยกเลิก 1');
+    // Privacy: no customer names exposed
+    expect(text).not.toContain('ลูกค้าซื้อวันนี้');
+    expect(text).not.toContain('ลูกค้าเช่าวันนี้');
+  });
 });
 
 describe('lineMessagingClient', () => {

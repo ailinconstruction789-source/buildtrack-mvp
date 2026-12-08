@@ -686,4 +686,73 @@ describe('LINE slash command reports & privacy guarantee', () => {
     const detail = buildPlotDetailReport(raw, 'ไอลิน6 13', '2026-12-05');
     expect(formatPlotDetailCommand(detail)).toContain('เอกสาร/มิเตอร์: ใบอนุญาต ✅ | ทะเบียนบ้าน ✅ | น้ำ ✅ | ไฟ 💳');
   });
+
+  it('aligns /จอง with SalesDashboard Gross bookings, buy/rent split, deduplication, and zero PII', () => {
+    const raw = buildFixtureData();
+    raw.plots.push(
+      { id: 'ไอลิน 4-52', plot_name: '52', project_name: 'ไอลิน 4', house_type_id: 'ht1', is_completed: false },
+      { id: 'A6-30', plot_name: 'A-30', project_name: 'ไอลิน6', house_type_id: 'ht1', is_completed: false },
+      { id: 'A6-31', plot_name: 'A-31', project_name: 'ไอลิน6', house_type_id: 'ht1', is_completed: false },
+    );
+    raw.leads.push(
+      // Booked in Dec with mismatched interested_plot_id vs sale.plot_id -> count ONCE
+      {
+        id: 'l-dec-buy',
+        project_name: 'ไอลิน 4',
+        customer_name: 'คุณความลับซื้อ',
+        agent_name: 'Aom',
+        status: 'Booked',
+        booking_date: '2026-12-02',
+        interested_plot_id: '52',
+      },
+      // Booked in Dec & later cancelled in Dec -> counted in Gross AND cancellations
+      {
+        id: 'l-dec-cancel',
+        project_name: 'ไอลิน6',
+        customer_name: 'คุณความลับยกเลิก',
+        agent_name: 'Bell',
+        status: 'Cancelled',
+        crm_status: 'Cancelled — ยกเลิกจอง',
+        booking_date: '2026-12-03',
+        notes: '[2026-12-06T10:00:00+07:00] Cancelled — ยกเลิกจอง',
+        interested_plot_id: 'A6-30',
+      },
+      // Rental booking in Dec
+      {
+        id: 'l-dec-rent',
+        project_name: 'ไอลิน6',
+        customer_name: 'คุณความลับเช่า',
+        agent_name: 'Bell',
+        status: 'Rented',
+        deal_type: 'rent',
+        rental_status: 'Active',
+        booking_date: '2026-12-04',
+        interested_plot_id: 'A6-31',
+      },
+    );
+    raw.sales.push({
+      id: 's-dec-buy',
+      lead_id: 'l-dec-buy',
+      plot_id: 'ไอลิน 4-52',
+      contract_status: 'Reserved',
+      booked_at: '2026-12-02',
+      created_at: '2026-12-02T10:00:00+07:00',
+    });
+
+    const bookings = buildMonthlyBookingsReport(raw, '2026-12-08');
+    expect(bookings.bookingsCount).toBe(3);
+    expect(bookings.purchaseBookingsCount).toBe(2);
+    expect(bookings.rentalBookingsCount).toBe(1);
+    expect(bookings.cancellationsCount).toBe(1);
+    expect(bookings.netBookingsCount).toBe(2);
+
+    const text = formatBookingsCommand(bookings);
+    expect(text).toContain('จองรวม: 3 แปลง (ซื้อ 2 | เช่า 1) | ยกเลิก: 1 | สุทธิ: 2 แปลง');
+    expect(text).toContain('[ไอลิน 4] แปลง 52 (2 ธ.ค. | จองแล้ว | เซลล์: Aom)');
+    expect(text).toContain('[ไอลิน6] แปลง A-30 (3 ธ.ค. | ยกเลิกจอง | เซลล์: Bell)');
+    expect(text).toContain('[ไอลิน6] แปลง A-31 (4 ธ.ค. | 🔑 ทำสัญญาเช่าแล้ว | เซลล์: Bell)');
+    expect(text).not.toContain('คุณความลับซื้อ');
+    expect(text).not.toContain('คุณความลับยกเลิก');
+    expect(text).not.toContain('คุณความลับเช่า');
+  });
 });

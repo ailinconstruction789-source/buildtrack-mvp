@@ -15,6 +15,7 @@ import type {
   TransferScheduleItem,
   UrgentAlertItem,
 } from './dailySummaryTypes';
+import { buildUnifiedBookingRecords } from './lineBookings';
 
 export interface RawProjectRow {
   id?: string | number;
@@ -71,10 +72,16 @@ export interface RawHouseTypeRow {
 
 export interface RawRentalContractRow {
   id?: string | number;
+  lead_id?: string | number | null;
   plot_id?: string | number | null;
   plot_name?: string | null;
   project_name?: string | null;
   status?: string | null;
+  program_type?: string | null;
+  rental_program?: string | null;
+  tenant_name?: string | null;
+  agent_name?: string | null;
+  booking_date?: string | null;
   lease_start_date?: string | null;
   lease_end_date?: string | null;
   created_at?: string | null;
@@ -176,10 +183,16 @@ export interface RawLeadRow {
   customer_name?: string | null;
   agent_name?: string | null;
   closing_agent?: string | null;
+  created_by_agent?: string | null;
   status?: string | null;
   crm_status?: string | null;
+  auto_status?: string | null;
+  lost_reason?: string | null;
+  lost_reason_detail?: string | null;
   notes?: string | null;
   expected_transfer_date?: string | null;
+  deal_type?: string | null;
+  rental_program?: string | null;
   rental_status?: string | null;
   rental_start_date?: string | null;
   active_rental_contract_id?: string | null;
@@ -190,8 +203,12 @@ export interface RawLeadRow {
   appointment_date?: string | null;
   actual_visit_date?: string | null;
   booking_date?: string | null;
+  booking_amount?: number | string | null;
+  contract_date?: string | null;
   loan_approved_date?: string | null;
   transferred_date?: string | null;
+  cancelled_at?: string | null;
+  cancelled_date?: string | null;
   interested_plot_id?: string | number | null;
   interested_plot_name?: string | null;
 }
@@ -202,10 +219,20 @@ export interface RawSaleRow {
   plot_id?: string | number | null;
   plot_name?: string | null;
   project_name?: string | null;
+  customer_name?: string | null;
+  agent_name?: string | null;
+  owner_name?: string | null;
   contract_status?: string | null;
   crm_stage?: string | null;
   bank_status?: string | null;
   notes?: string | null;
+  booking_route?: string | null;
+  booked_at?: string | null;
+  deal_type?: string | null;
+  rental_program?: string | null;
+  rental_status?: string | null;
+  rental_start_date?: string | null;
+  contract_date?: string | null;
   expected_transfer_date?: string | null;
   transferred_at?: string | null;
   cancelled_at?: string | null;
@@ -996,11 +1023,7 @@ export function computeDailySummaryReport(
   let leadsToday = 0;
   let leadsMtd = 0;
   const visitedLeadIdsToday = new Set<string>();
-  const bookedKeysToday = new Set<string>();
-  const bookedKeysMtd = new Set<string>();
-  const transferredKeysMtd = new Set<string>();
   let loanApprovedToday = 0;
-  let cancellationsToday = 0;
   let slaBreachCount = 0;
 
   const twentyFourHoursAgoMs = window.endMs - 24 * 60 * 60 * 1000;
@@ -1017,32 +1040,10 @@ export function computeDailySummaryReport(
 
     const cancelled = isCancelledStatus(lead.status, lead.crm_status);
 
-    const bookDay = toBangkokDateString(lead.booking_date);
-    if (bookDay && !cancelled) {
-      const bookKey = lead.interested_plot_id
-        ? `plot:${lead.interested_plot_id}`
-        : `lead:${lead.id}`;
-      if (bookDay === window.dateStr) bookedKeysToday.add(bookKey);
-      if (bookDay >= window.monthStartStr && bookDay <= window.dateStr) {
-        bookedKeysMtd.add(bookKey);
-      }
-    }
-
     const loanDay = toBangkokDateString(lead.loan_approved_date);
     if (loanDay === window.dateStr) loanApprovedToday++;
 
-    const transferDay = toBangkokDateString(lead.transferred_date);
-    if (transferDay && transferDay >= window.monthStartStr && transferDay <= window.dateStr) {
-      const tKey = lead.interested_plot_id
-        ? `plot:${lead.interested_plot_id}`
-        : `lead:${lead.id}`;
-      transferredKeysMtd.add(tKey);
-    }
-
-    if (cancelled) {
-      const updDay = toBangkokDateString(lead.updated_at);
-      if (updDay === window.dateStr) cancellationsToday++;
-    } else if (!isTransferredStatus(lead.status, lead.crm_status)) {
+    if (!cancelled && !isTransferredStatus(lead.status, lead.crm_status)) {
       if (!lead.contacted_date) {
         const createdMs = Date.parse(lead.lead_date || lead.created_at || '');
         if (Number.isFinite(createdMs) && createdMs <= twentyFourHoursAgoMs) {
@@ -1051,6 +1052,26 @@ export function computeDailySummaryReport(
       }
     }
   }
+
+  // Unified Gross bookings, cancellations, and transfers (1:1 parity with SalesDashboardExcelStyle)
+  const unifiedBookings = buildUnifiedBookingRecords(raw, matchesSalesScope);
+  const bookedTodayRecords = unifiedBookings.filter((r) => r.bookDate === window.dateStr);
+  const bookingsTodayRent = bookedTodayRecords.filter((r) => r.isRental).length;
+  const bookingsTodayBuy = bookedTodayRecords.length - bookingsTodayRent;
+
+  const bookedMtdRecords = unifiedBookings.filter(
+    (r) => r.bookDate !== null && r.bookDate >= window.monthStartStr && r.bookDate <= window.dateStr,
+  );
+  const bookingsMtdRent = bookedMtdRecords.filter((r) => r.isRental).length;
+  const bookingsMtdBuy = bookedMtdRecords.length - bookingsMtdRent;
+
+  const cancellationsToday = unifiedBookings.filter((r) => r.cancelDate === window.dateStr).length;
+  const cancellationsMtd = unifiedBookings.filter(
+    (r) => r.cancelDate !== null && r.cancelDate >= window.monthStartStr && r.cancelDate <= window.dateStr,
+  ).length;
+  const transfersMtd = unifiedBookings.filter(
+    (r) => r.transferDate !== null && r.transferDate >= window.monthStartStr && r.transferDate <= window.dateStr,
+  ).length;
 
   let extraVisitsToday = 0;
   for (const v of raw.leadVisits || []) {
@@ -1068,33 +1089,21 @@ export function computeDailySummaryReport(
   for (const sale of raw.sales || []) {
     const plot = sale.plot_id ? salesPlotById.get(String(sale.plot_id)) : null;
     const lead = sale.lead_id ? leadById.get(String(sale.lead_id)) : null;
-    const projName = String(plot?.project_name || lead?.project_name || '').trim();
+    const projName = String(plot?.project_name || lead?.project_name || sale.project_name || '').trim();
     if (!matchesSalesScope(projName)) continue;
 
-    const cancelled = isCancelledStatus(sale.contract_status, sale.crm_stage);
+    const cancelled =
+      isCancelledStatus(sale.contract_status, sale.crm_stage) ||
+      Boolean(sale.cancelled_at) ||
+      isCancelledStatus(lead?.status, lead?.crm_status);
     const transferred = isTransferredStatus(sale.contract_status, lead?.crm_status, sale.crm_stage);
 
     if (cancelled) {
-      const updDay = toBangkokDateString(sale.updated_at);
-      if (updDay === window.dateStr && !lead) {
-        cancellationsToday++;
-      }
       continue;
-    }
-
-    const saleCreatedDay = toBangkokDateString(sale.created_at);
-    const bookKey = sale.plot_id ? `plot:${sale.plot_id}` : `sale:${sale.id}`;
-    if (saleCreatedDay === window.dateStr) bookedKeysToday.add(bookKey);
-    if (saleCreatedDay && saleCreatedDay >= window.monthStartStr && saleCreatedDay <= window.dateStr) {
-      bookedKeysMtd.add(bookKey);
     }
 
     const actualTransferDay = toBangkokDateString(sale.transferred_at || lead?.transferred_date);
     const expectedTransferDay = toBangkokDateString(sale.expected_transfer_date);
-
-    if (actualTransferDay && actualTransferDay >= window.monthStartStr && actualTransferDay <= window.dateStr) {
-      transferredKeysMtd.add(bookKey);
-    }
 
     const plotId = String(sale.plot_id || sale.id);
     const plotLabel = String(plot?.plot_name || plot?.id || lead?.interested_plot_name || 'ไม่ระบุแปลง');
@@ -1248,11 +1257,16 @@ export function computeDailySummaryReport(
     totalRemainingPlots,
     leadsToday,
     visitsToday: visitedLeadIdsToday.size + extraVisitsToday,
-    bookingsToday: bookedKeysToday.size,
+    bookingsToday: bookedTodayRecords.length,
+    bookingsTodayBuy,
+    bookingsTodayRent,
     cancellationsToday,
     loanApprovedToday,
-    bookingsMtd: bookedKeysMtd.size,
-    transfersMtd: transferredKeysMtd.size,
+    bookingsMtd: bookedMtdRecords.length,
+    bookingsMtdBuy,
+    bookingsMtdRent,
+    cancellationsMtd,
+    transfersMtd,
     leadsMtd,
     slaBreachCount,
     transfersToday,
@@ -1313,7 +1327,7 @@ export async function fetchDailySummaryRawData(
     fetchAllRows<RawRentalContractRow>(
       supabase,
       'rental_contracts',
-      'id, plot_id, plot_name, project_name, status, lease_start_date, lease_end_date, created_at',
+      '*',
       { optional: true },
     ),
     fetchAllRows<RawTaskTemplateRow>(
@@ -1379,13 +1393,13 @@ export async function fetchDailySummaryRawData(
     fetchAllRows<RawLeadRow>(
       supabase,
       'leads',
-      'id, project_name, customer_name, agent_name, closing_agent, status, crm_status, notes, rental_status, rental_start_date, active_rental_contract_id, lead_date, created_at, updated_at, contacted_date, appointment_date, actual_visit_date, booking_date, loan_approved_date, transferred_date, interested_plot_id, interested_plot_name',
+      '*',
       { optional: true, orderBy: 'created_at', ascending: false },
     ),
     fetchAllRows<RawSaleRow>(
       supabase,
       'sales',
-      'id, lead_id, plot_id, contract_status, crm_stage, bank_status, expected_transfer_date, transferred_at, cancelled_at, created_at, updated_at',
+      '*',
       { optional: true, orderBy: 'created_at', ascending: false },
     ),
     fetchAllRows<RawLeadVisitRow>(
