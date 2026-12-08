@@ -2,7 +2,8 @@
 // 📑 BUILDTRACK: QC INSPECTION REPORT MODAL (รายงานการตรวจ QC แบบฟอร์มใหม่)
 // ==============================================================================
 
-import React, { useRef } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   X, Printer, CheckCircle, XCircle, AlertTriangle, MapPin, 
   FileText, Calendar, User, ShieldCheck, Download 
@@ -23,8 +24,14 @@ export default function QCInspectionReportModal({
   houseTypeName = ''
 }: QCInspectionReportModalProps) {
   const printRef = useRef<HTMLDivElement>(null);
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   if (!isOpen || !inspection) return null;
+  if (!mounted) return null;
 
   const handlePrint = () => {
     window.print();
@@ -33,11 +40,101 @@ export default function QCInspectionReportModal({
   const isApproved = inspection.document_status === 'approved' || (inspection.document_status === 'submitted' && inspection.inspection_result === 'passed');
   const isRejected = inspection.document_status === 'rejected' || inspection.inspection_result === 'failed';
 
-  return (
-    <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 z-[999] animate-in fade-in">
-      <div className="bg-white rounded-3xl max-w-4xl w-full h-[92vh] flex flex-col overflow-hidden shadow-2xl border border-slate-200">
+  const modalContent = (
+    <div 
+      id="qc-report-print-portal" 
+      className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 z-[999] animate-in fade-in"
+    >
+      {/* 🖨️ CSS Print Styles for high-quality, full-page printing */}
+      <style>{`
+        @media print {
+          @page {
+            size: A4 portrait;
+            margin: 10mm 12mm;
+          }
+          /* 1. Hide the entire background app cleanly */
+          body > *:not(#qc-report-print-portal) {
+            display: none !important;
+          }
+          /* 2. Reset html & body layout so print engine can paginate freely */
+          html, body {
+            background: #ffffff !important;
+            color: #000000 !important;
+            height: auto !important;
+            min-height: auto !important;
+            overflow: visible !important;
+            margin: 0 !important;
+            padding: 0 !important;
+          }
+          /* 3. Make portal and modal container normal flow */
+          #qc-report-print-portal {
+            display: block !important;
+            position: static !important;
+            width: 100% !important;
+            height: auto !important;
+            min-height: auto !important;
+            overflow: visible !important;
+            background: #ffffff !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            inset: auto !important;
+            z-index: auto !important;
+          }
+          #qc-report-print-modal-card {
+            display: block !important;
+            max-width: 100% !important;
+            width: 100% !important;
+            height: auto !important;
+            max-height: none !important;
+            overflow: visible !important;
+            box-shadow: none !important;
+            border: none !important;
+            border-radius: 0 !important;
+            background: #ffffff !important;
+            padding: 0 !important;
+            margin: 0 !important;
+          }
+          #printable-qc-report {
+            display: block !important;
+            position: static !important;
+            width: 100% !important;
+            height: auto !important;
+            max-height: none !important;
+            overflow: visible !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            background: #ffffff !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+          }
+          .no-print {
+            display: none !important;
+          }
+          table {
+            page-break-inside: auto;
+            width: 100% !important;
+            border-collapse: collapse !important;
+          }
+          tr {
+            page-break-inside: avoid;
+            page-break-after: auto;
+          }
+          thead {
+            display: table-header-group;
+          }
+          .print-avoid-break {
+            break-inside: avoid;
+            page-break-inside: avoid;
+          }
+        }
+      `}</style>
+
+      <div 
+        id="qc-report-print-modal-card" 
+        className="bg-white rounded-3xl max-w-4xl w-full h-[92vh] flex flex-col overflow-hidden shadow-2xl border border-slate-200"
+      >
         {/* Header Action Bar (Not printed) */}
-        <div className="bg-slate-900 text-white px-6 py-4 flex items-center justify-between border-b border-slate-800 shrink-0 print:hidden">
+        <div className="no-print bg-slate-900 text-white px-6 py-4 flex items-center justify-between border-b border-slate-800 shrink-0">
           <div className="flex items-center gap-3">
             <div className="bg-purple-600 p-2 rounded-xl">
               <FileText size={20} />
@@ -50,17 +147,21 @@ export default function QCInspectionReportModal({
           <div className="flex items-center gap-2">
             <button
               onClick={handlePrint}
-              className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-md"
+              className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-md cursor-pointer"
             >
               <Printer size={16} />
               <span>พิมพ์รายงาน (Print)</span>
             </button>
-            <button onClick={onClose} className="p-1 text-slate-400 hover:text-white rounded-lg"><X size={20} /></button>
+            <button onClick={onClose} className="p-1 text-slate-400 hover:text-white rounded-lg cursor-pointer"><X size={20} /></button>
           </div>
         </div>
 
         {/* Printable Document Body */}
-        <div ref={printRef} className="flex-1 overflow-y-auto p-6 sm:p-10 bg-white text-slate-800 space-y-6">
+        <div 
+          id="printable-qc-report"
+          ref={printRef} 
+          className="flex-1 overflow-y-auto p-6 sm:p-10 bg-white text-slate-800 space-y-6"
+        >
           {/* Document Header */}
           <div className="border-b-2 border-slate-900 pb-5 flex flex-wrap items-start justify-between gap-4">
             <div>
@@ -266,11 +367,11 @@ export default function QCInspectionReportModal({
 
           {/* Photo Evidence Grid */}
           {inspection.photo_urls && inspection.photo_urls.length > 0 && (
-            <div className="space-y-2">
+            <div className="space-y-2 print-avoid-break">
               <h3 className="font-bold text-sm text-slate-800">รูปภาพหลักฐานการตรวจ</h3>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 print:grid-cols-4">
                 {inspection.photo_urls.map((url, uIdx) => (
-                  <div key={uIdx} className="h-28 rounded-xl overflow-hidden border border-slate-200">
+                  <div key={uIdx} className="h-28 rounded-xl overflow-hidden border border-slate-200 print:h-24 print:border-slate-300">
                     <img src={url} alt={`หลักฐาน ${uIdx + 1}`} className="w-full h-full object-cover" />
                   </div>
                 ))}
@@ -279,7 +380,7 @@ export default function QCInspectionReportModal({
           )}
 
           {/* Signature Block */}
-          <div className="pt-8 border-t border-slate-200 grid grid-cols-2 gap-8 text-center text-xs">
+          <div className="pt-8 border-t border-slate-200 grid grid-cols-2 gap-8 text-center text-xs print-avoid-break">
             <div className="space-y-12">
               <p className="font-bold text-slate-600">ลงชื่อผู้ตรวจสอบ (Inspector)</p>
               <div>
@@ -300,4 +401,6 @@ export default function QCInspectionReportModal({
       </div>
     </div>
   );
+
+  return createPortal(modalContent, document.body);
 }

@@ -21,6 +21,7 @@ import {
   CalendarDays,
   ListTodo,
   Home,
+  Timer,
 } from 'lucide-react';
 import {
   buildQCDailyInspectionPlan,
@@ -41,6 +42,7 @@ import QCLeaveRequestModal from './QCLeaveRequestModal';
 import QCStandInAssignmentModal from './QCStandInAssignmentModal';
 import QCInspectionAuditCalendar from './QCInspectionAuditCalendar';
 import QCCapacityThresholdModal from './QCCapacityThresholdModal';
+import QCTimeAnalysisTab from './QCTimeAnalysisTab';
 
 interface QCDailyInspectionPlanViewProps {
   inspectionQueue?: any[];
@@ -72,7 +74,7 @@ export default function QCDailyInspectionPlanView({
   setView,
 }: QCDailyInspectionPlanViewProps) {
   const [activeTab, setActiveTab] = useState<'all' | 'hold_point' | 'late' | 'rework'>('all');
-  const [viewMode, setViewMode] = useState<'queue' | 'audit_calendar'>('queue');
+  const [viewMode, setViewMode] = useState<'queue' | 'audit_calendar' | 'time_analysis'>('queue');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedProjectFilter, setSelectedProjectFilter] = useState('all');
   const [weightsMap, setWeightsMap] = useState<Map<string, QCTaskWeight>>(new Map());
@@ -196,11 +198,11 @@ export default function QCDailyInspectionPlanView({
 
           <div className="flex items-center gap-2.5 flex-wrap">
             {/* View Mode Switcher */}
-            <div className="bg-slate-800/80 p-1 rounded-2xl border border-purple-500/30 flex items-center">
+            <div className="bg-slate-800/80 p-1 rounded-2xl border border-purple-500/30 flex items-center flex-wrap gap-1">
               <button
                 type="button"
                 onClick={() => setViewMode('queue')}
-                className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
                   viewMode === 'queue'
                     ? 'bg-purple-600 text-white shadow-md'
                     : 'text-slate-300 hover:text-white'
@@ -212,7 +214,7 @@ export default function QCDailyInspectionPlanView({
               <button
                 type="button"
                 onClick={() => setViewMode('audit_calendar')}
-                className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
                   viewMode === 'audit_calendar'
                     ? 'bg-purple-600 text-white shadow-md'
                     : 'text-slate-300 hover:text-white'
@@ -220,6 +222,19 @@ export default function QCDailyInspectionPlanView({
               >
                 <BarChart3 size={14} />
                 <span>ปฏิทินตรวจสอบภาระงาน</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('time_analysis')}
+                className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                  viewMode === 'time_analysis'
+                    ? 'bg-indigo-600 text-white shadow-md'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+                title="วิเคราะห์ช่วงเวลาระหว่างส่งผลตรวจ โดยช่วงเวลาอาจรวมการตรวจ การเคลื่อนย้าย การรอ และกิจกรรมระหว่างงาน"
+              >
+                <Timer size={14} className="text-amber-300" />
+                <span>วิเคราะห์เวลาตรวจ</span>
               </button>
             </div>
 
@@ -260,7 +275,14 @@ export default function QCDailyInspectionPlanView({
       </div>
 
       {/* 📊 Content Switcher 📊 */}
-      {viewMode === 'audit_calendar' ? (
+      {viewMode === 'time_analysis' ? (
+        <QCTimeAnalysisTab
+          projects={projects}
+          currentUserRole={currentUserRole}
+          loggedInUsername={loggedInUsername}
+          defaultProjectName={selectedProjectFilter !== 'all' ? selectedProjectFilter : 'all'}
+        />
+      ) : viewMode === 'audit_calendar' ? (
         <div className="bg-white rounded-3xl p-6 sm:p-8 shadow-sm border border-slate-200">
           <QCInspectionAuditCalendar
             planItems={monthlyPlanItems}
