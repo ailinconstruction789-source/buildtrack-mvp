@@ -12,6 +12,7 @@ import {
   buildPlotDetailReport,
   buildQcCommandReport,
   buildStockReport,
+  buildTransferReadinessReport,
   parseLineCommand,
   parseProjectAndPlotsArg,
 } from '../lineCommands';
@@ -28,6 +29,7 @@ import {
   formatPlotDetailCommand,
   formatQcCommand,
   formatStockCommand,
+  formatTransferReadinessCommand,
   formatTransfersCommand,
 } from '../lineCommandFormatters';
 
@@ -815,5 +817,290 @@ describe('LINE slash command reports & privacy guarantee', () => {
     // Non-meter doc (/ทะเบียนบ้าน) returns null flex
     const regReport = buildAdminDocReport(raw, 'registration', 'ไอลิน6 40', '2026-12-08');
     expect(formatAdminDocPhotoFlex(regReport)).toBeNull();
+  });
+
+  it('parses /พร้อมโอน, /พร้อมโอน 7วัน, /พร้อมโอน 7 วัน, and invalid params cleanly', () => {
+    expect(parseLineCommand('พร้อมโอน')).toBeNull();
+    expect(parseLineCommand('/พร้อมโอน')).toEqual({
+      kind: 'transfer_readiness',
+      range: 'month',
+      rawArgs: '',
+    });
+    expect(parseLineCommand('/พร้อมโอน 7วัน')).toEqual({
+      kind: 'transfer_readiness',
+      range: 'next_7_days',
+      rawArgs: '7วัน',
+    });
+    expect(parseLineCommand('/พร้อมโอน 7 วัน')).toEqual({
+      kind: 'transfer_readiness',
+      range: 'next_7_days',
+      rawArgs: '7 วัน',
+    });
+    expect(parseLineCommand('/พร้อมโอน 30วัน')).toEqual({
+      kind: 'transfer_readiness',
+      range: 'invalid',
+      rawArgs: '30วัน',
+    });
+
+    const invalidText = formatTransferReadinessCommand(
+      buildTransferReadinessReport(buildFixtureData(), 'invalid', '30วัน', '2026-12-08'),
+    );
+    expect(invalidText).toContain('/พร้อมโอน');
+    expect(invalidText).toContain('/พร้อมโอน 7วัน');
+    expect(formatHelpCommand()).toContain('/พร้อมโอน');
+    expect(formatHelpCommand()).toContain('/พร้อมโอน 7วัน');
+  });
+
+  it('builds /พร้อมโอน for current month (including overdue in-month, sorting oldest->newest, excluding transferred/rental/cancelled, handling ready/follow_up/verify)', () => {
+    const raw: DailySummaryRawData = {
+      ...buildFixtureData(),
+      projects: [
+        { name: 'ไอลิน6', is_closed: false, is_external: false },
+        { name: 'ไอลิน 4', is_closed: false, is_external: false },
+        { name: 'บ้านคุณโอ', is_closed: false, is_external: true },
+      ],
+      plots: [
+        // 1) Overdue in Dec (2026-12-05 on reportDate 2026-12-08 -> เลยกำหนด 3 วัน): 2 open defects + electric meter Waiting
+        {
+          id: 'P-13',
+          plot_name: '13',
+          project_name: 'ไอลิน6',
+          house_type_id: 'ht1',
+          is_completed: false,
+          sale_status: 'booked',
+          has_customer: true,
+          handover_foreman_name: 'ช่างบอย',
+          permit_status: 'Received',
+          registration_status: 'Received',
+          water_meter_status: 'Installed',
+          electric_meter_status: 'Waiting',
+        },
+        // 2) Ready to transfer on 2026-12-13 (all confirmed complete + loan approved)
+        {
+          id: 'P-15',
+          plot_name: '15',
+          project_name: 'ไอลิน6',
+          house_type_id: 'ht1',
+          is_completed: false,
+          sale_status: 'ready_for_sale',
+          has_customer: true,
+          foreman_name: 'ช่างต้น',
+          permit_status: 'Received',
+          registration_status: 'Received',
+          water_meter_status: 'Installed',
+          electric_meter_status: 'Installed',
+        },
+        // 3) Missing bank status on 2026-12-14 -> ต้องตรวจสอบเพิ่ม — สถานะสินเชื่อ
+        {
+          id: 'P-18',
+          plot_name: '18',
+          project_name: 'ไอลิน6',
+          house_type_id: 'ht1',
+          is_completed: false,
+          sale_status: 'ready_for_sale',
+          has_customer: true,
+          permit_status: 'Received',
+          registration_status: 'Received',
+          water_meter_status: 'Installed',
+          electric_meter_status: 'Installed',
+        },
+        // 4) Cash buyer on 2026-12-20 with all docs/meters done -> พร้อมโอน (no loan required!)
+        {
+          id: 'P-22',
+          plot_name: '22',
+          project_name: 'ไอลิน 4',
+          house_type_id: 'ht1',
+          is_completed: false,
+          sale_status: 'ready_for_sale',
+          has_customer: true,
+          permit_status: 'Received',
+          registration_status: 'Received',
+          water_meter_status: 'Installed',
+          electric_meter_status: 'Installed',
+        },
+        // 5) Transferred plot in Dec -> MUST BE EXCLUDED
+        {
+          id: 'P-TR',
+          plot_name: '90',
+          project_name: 'ไอลิน6',
+          house_type_id: 'ht1',
+          is_completed: true,
+          sale_status: 'transferred',
+          has_customer: true,
+        },
+        // 6) Rental plot in Dec -> MUST BE EXCLUDED
+        {
+          id: 'P-RENT',
+          plot_name: '91',
+          project_name: 'ไอลิน6',
+          house_type_id: 'ht1',
+          is_completed: false,
+          sale_status: 'rented',
+          rental_program: 'program_a',
+          lease_start_date: '2026-12-10',
+        },
+        // 7) Cancelled deal in Dec -> MUST BE EXCLUDED
+        {
+          id: 'P-CAN',
+          plot_name: '92',
+          project_name: 'ไอลิน6',
+          house_type_id: 'ht1',
+          is_completed: false,
+          sale_status: 'booked',
+          has_customer: true,
+        },
+        // 8) External site in Dec -> MUST BE EXCLUDED
+        {
+          id: 'P-EXT',
+          plot_name: 'O-1',
+          project_name: 'บ้านคุณโอ',
+          house_type_id: 'ht1',
+          is_completed: false,
+          sale_status: 'booked',
+          has_customer: true,
+        },
+      ],
+      assignments: [
+        { plot_id: 'P-13', task_template_id: 't1', current_progress: 100 },
+        { plot_id: 'P-13', task_template_id: 't2', current_progress: 100 },
+        { plot_id: 'P-15', task_template_id: 't1', current_progress: 100 },
+        { plot_id: 'P-15', task_template_id: 't2', current_progress: 100 },
+        { plot_id: 'P-18', task_template_id: 't1', current_progress: 100 },
+        { plot_id: 'P-18', task_template_id: 't2', current_progress: 100 },
+        { plot_id: 'P-22', task_template_id: 't1', current_progress: 100 },
+        { plot_id: 'P-22', task_template_id: 't2', current_progress: 100 },
+      ],
+      inspectionQueue: [],
+      defects: [
+        { id: 'def1', plot_id: 'P-13', status: 'open', description: 'เก็บสีผนัง' },
+        { id: 'def2', plot_id: 'P-13', status: 'in_progress', description: 'ปรับประตู' },
+      ],
+      leads: [
+        { id: 'ld-13', project_name: 'ไอลิน6', customer_name: 'ความลับ13', agent_name: 'Aom', status: 'Contracted', interested_plot_id: 'P-13' },
+        { id: 'ld-15', project_name: 'ไอลิน6', customer_name: 'ความลับ15', agent_name: 'Bell', status: 'Contracted', interested_plot_id: 'P-15' },
+        { id: 'ld-18', project_name: 'ไอลิน6', customer_name: 'ความลับ18', agent_name: 'Aom', status: 'Contracted', interested_plot_id: 'P-18' },
+        { id: 'ld-22', project_name: 'ไอลิน 4', customer_name: 'ความลับ22', agent_name: 'Bell', status: 'Contracted', notes: 'ลูกค้าซื้อเงินสด', interested_plot_id: 'P-22' },
+        { id: 'ld-can', project_name: 'ไอลิน6', customer_name: 'ความลับยกเลิก', status: 'Cancelled', crm_status: 'Cancelled — ยกเลิกจอง', interested_plot_id: 'P-CAN' },
+      ],
+      sales: [
+        { id: 'sl-18', lead_id: 'ld-18', plot_id: 'P-18', contract_status: 'Contracted', expected_transfer_date: '2026-12-14', created_at: '2026-12-01T10:00:00+07:00' },
+        { id: 'sl-15', lead_id: 'ld-15', plot_id: 'P-15', contract_status: 'Contracted', bank_status: 'Approved', expected_transfer_date: '2026-12-13', created_at: '2026-12-01T10:00:00+07:00' },
+        { id: 'sl-13', lead_id: 'ld-13', plot_id: 'P-13', contract_status: 'Contracted', bank_status: 'Approved', expected_transfer_date: '2026-12-05', created_at: '2026-12-01T10:00:00+07:00' },
+        { id: 'sl-22', lead_id: 'ld-22', plot_id: 'P-22', contract_status: 'Contracted', expected_transfer_date: '2026-12-20', created_at: '2026-12-01T10:00:00+07:00' },
+        { id: 'sl-tr', plot_id: 'P-TR', contract_status: 'Transferred', expected_transfer_date: '2026-12-10', transferred_at: '2026-12-06', created_at: '2026-11-15T10:00:00+07:00' },
+        { id: 'sl-can', lead_id: 'ld-can', plot_id: 'P-CAN', contract_status: 'Cancelled', expected_transfer_date: '2026-12-12', cancelled_at: '2026-12-04', created_at: '2026-11-20T10:00:00+07:00' },
+        { id: 'sl-ext', plot_id: 'P-EXT', contract_status: 'Contracted', expected_transfer_date: '2026-12-11', created_at: '2026-12-01T10:00:00+07:00' },
+      ],
+    };
+
+    const report = buildTransferReadinessReport(raw, 'month', '', '2026-12-08');
+    expect(report.startDate).toBe('2026-12-01');
+    expect(report.endDate).toBe('2026-12-31');
+    // Strictly sorted oldest -> newest: 13 (Dec 5), 15 (Dec 13), 18 (Dec 14), 22 (Dec 20)
+    expect(report.items.map((i) => i.plotLabel)).toEqual(['13', '15', '18', '22']);
+
+    expect(report.items[0]).toMatchObject({
+      plotLabel: '13',
+      daysDiffFromToday: -3,
+      status: 'follow_up',
+      followUpItems: ['Defect ค้าง 2 รายการ', 'มิเตอร์ไฟอยู่ระหว่างดำเนินการ'],
+      agentName: 'Aom',
+      foremanName: 'ช่างบอย',
+    });
+    expect(report.items[1]).toMatchObject({ plotLabel: '15', status: 'ready' });
+    expect(report.items[2]).toMatchObject({
+      plotLabel: '18',
+      status: 'verify',
+      verifyItems: ['สถานะสินเชื่อ'],
+    });
+    expect(report.items[3]).toMatchObject({ plotLabel: '22', status: 'ready' }); // cash buyer!
+
+    const text = formatTransferReadinessCommand(report);
+    expect(text).toContain('🏠 ความพร้อมโอน | 1–31 ธ.ค. | 4 แปลง');
+    expect(text).toContain('• ไอลิน6 แปลง 13 · 5 ธ.ค. (เลยกำหนด 3 วัน)');
+    expect(text).toContain('ต้องติดตาม — Defect ค้าง 2 รายการ · มิเตอร์ไฟอยู่ระหว่างดำเนินการ');
+    expect(text).toContain('ผู้รับผิดชอบ: เซลล์ Aom · โฟร์แมน ช่างบอย');
+    expect(text).toContain('• ไอลิน6 แปลง 15 · 13 ธ.ค. (อีก 5 วัน)\n  พร้อมโอน');
+    expect(text).toContain('• ไอลิน6 แปลง 18 · 14 ธ.ค. (อีก 6 วัน)\n  ต้องตรวจสอบเพิ่ม — สถานะสินเชื่อ');
+    // Never expose customer names or excluded plots
+    expect(text).not.toContain('ความลับ13');
+    expect(text).not.toContain('แปลง 90');
+    expect(text).not.toContain('แปลง 91');
+    expect(text).not.toContain('แปลง 92');
+    expect(text).not.toContain('บ้านคุณโอ');
+  });
+
+  it('builds /พร้อมโอน 7วัน across month boundary, across year boundary, and empty range cleanly', () => {
+    const base = buildFixtureData();
+    const mkPlot = (id: string, name: string) => ({
+      id,
+      plot_name: name,
+      project_name: 'ไอลิน6',
+      house_type_id: 'ht1',
+      is_completed: false,
+      sale_status: 'ready_for_sale',
+      has_customer: true,
+      permit_status: 'Received',
+      registration_status: 'Received',
+      water_meter_status: 'Installed',
+      electric_meter_status: 'Installed',
+    });
+
+    // Cross-month: today = 2026-11-28 -> window = 2026-11-28 .. 2026-12-04 (inclusive)
+    const crossMonthRaw: DailySummaryRawData = {
+      ...base,
+      plots: [mkPlot('M-0', '10'), mkPlot('M-1', '11'), mkPlot('M-2', '12'), mkPlot('M-3', '13')],
+      assignments: [],
+      inspectionQueue: [],
+      defects: [],
+      leads: [],
+      sales: [
+        { id: 'sm0', plot_id: 'M-0', contract_status: 'Contracted', bank_status: 'Approved', expected_transfer_date: '2026-11-27' }, // before window
+        { id: 'sm1', plot_id: 'M-1', contract_status: 'Contracted', bank_status: 'Approved', expected_transfer_date: '2026-11-28' }, // today (day 0)
+        { id: 'sm2', plot_id: 'M-2', contract_status: 'Contracted', bank_status: 'Approved', expected_transfer_date: '2026-12-04' }, // +6 days (next month!)
+        { id: 'sm3', plot_id: 'M-3', contract_status: 'Contracted', bank_status: 'Approved', expected_transfer_date: '2026-12-05' }, // +7 days -> outside
+      ],
+    };
+    const crossMonth = buildTransferReadinessReport(crossMonthRaw, 'next_7_days', '7วัน', '2026-11-28');
+    expect(crossMonth.startDate).toBe('2026-11-28');
+    expect(crossMonth.endDate).toBe('2026-12-04');
+    expect(crossMonth.items.map((i) => i.plotLabel)).toEqual(['11', '12']);
+    const crossMonthText = formatTransferReadinessCommand(crossMonth);
+    expect(crossMonthText).toContain('🏠 ความพร้อมโอน | 28 พ.ย.–4 ธ.ค. | 2 แปลง');
+    expect(crossMonthText).toContain('แปลง 11 · 28 พ.ย. (วันนี้)');
+    expect(crossMonthText).toContain('แปลง 12 · 4 ธ.ค. (อีก 6 วัน)');
+
+    // Cross-year: today = 2026-12-28 -> window = 2026-12-28 .. 2027-01-03 (inclusive)
+    const crossYearRaw: DailySummaryRawData = {
+      ...base,
+      plots: [mkPlot('Y-1', '21'), mkPlot('Y-2', '22'), mkPlot('Y-3', '23')],
+      assignments: [],
+      inspectionQueue: [],
+      defects: [],
+      leads: [],
+      sales: [
+        { id: 'sy1', plot_id: 'Y-1', contract_status: 'Contracted', bank_status: 'Approved', expected_transfer_date: '2026-12-28' },
+        { id: 'sy2', plot_id: 'Y-2', contract_status: 'Contracted', bank_status: 'Approved', expected_transfer_date: '2027-01-03' }, // +6 days next year!
+        { id: 'sy3', plot_id: 'Y-3', contract_status: 'Contracted', bank_status: 'Approved', expected_transfer_date: '2027-01-04' }, // +7 days -> outside
+      ],
+    };
+    const crossYear = buildTransferReadinessReport(crossYearRaw, 'next_7_days', '7 วัน', '2026-12-28');
+    expect(crossYear.startDate).toBe('2026-12-28');
+    expect(crossYear.endDate).toBe('2027-01-03');
+    expect(crossYear.items.map((i) => i.plotLabel)).toEqual(['21', '22']);
+    const crossYearText = formatTransferReadinessCommand(crossYear);
+    expect(crossYearText).toContain('🏠 ความพร้อมโอน | 28 ธ.ค. 2569–3 ม.ค. 2570 | 2 แปลง');
+    expect(crossYearText).toContain('แปลง 22 · 3 ม.ค. (อีก 6 วัน)');
+
+    // Empty state
+    const emptyReport = buildTransferReadinessReport(
+      { ...crossYearRaw, sales: [] },
+      'next_7_days',
+      '7วัน',
+      '2026-12-28',
+    );
+    const emptyText = formatTransferReadinessCommand(emptyReport);
+    expect(emptyText).toContain('🏠 ความพร้อมโอน | 28 ธ.ค. 2569–3 ม.ค. 2570 | 0 แปลง');
+    expect(emptyText).toContain('ไม่พบรายการรอโอนในช่วง 28 ธ.ค. 2569–3 ม.ค. 2570');
   });
 });

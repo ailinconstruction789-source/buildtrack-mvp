@@ -15,6 +15,7 @@ import type {
   PlotDetailReport,
   QcCommandReport,
   StockReport,
+  TransferReadinessReport,
 } from './lineCommands';
 
 function fmtPct(value: number): string {
@@ -62,14 +63,20 @@ export function formatHelpCommand(): string {
     '• /มิเตอร์ไฟ <โครงการ> [เลขแปลง] — สถานะมิเตอร์ไฟ + ก่อสร้าง (หรือ /ไฟฟ้า)',
     '',
     '🏗️ ฝั่งก่อสร้าง & QC (ไอลิน 6+)',
+    '• /รูปวันนี้ [โครงการ] — การ์ดรูปอัปเดตหน้างาน + QC + เก็บงานวันนี้',
+    '• /รูป <โครงการ> <เลขแปลง> — การ์ดรูปล่าสุดของแปลงนั้น (เช่น /รูป ไอลิน6 13)',
+    '• /ช่างเข้า [โครงการ] — เช็กว่าวันนี้มีช่างเข้าแปลงไหนบ้าง / แปลงไหนเงียบ (หรือ /วันนี้)',
+    '• /โฟร์แมน [ชื่อ] — สรุปภาระงานรายโฟร์แมน หรือเจาะดูแปลงของช่างแต่ละคน (หรือ /fm)',
     '• /qc — ดูคิวรอตรวจ QC / รอ PE / งานค้างนาน',
     '• /ล่าช้า — ดูแปลงที่ก่อสร้างช้ากว่าแผน',
-    '• /เก็บงาน — แผนเก็บงาน & ติดตามแก้ Defect แปลงรอโอนเดือนนี้',
+    '• /เก็บงาน [โครงการ] [เลขแปลง] — แผนเก็บงาน & Defect พร้อมรูป (เช่น /เก็บงาน ไอลิน6 13)',
     '',
     '💼 ฝั่งขาย (รวมโครงการเปิดขาย)',
     '• /จอง — ยอดจองและยกเลิกในเดือนนี้',
     '• /โอน — ยอดโอนสำเร็จในเดือนนี้',
     '• /คาดโอน — ตารางติดตามบ้านรอโอนเดือนนี้ (รอโอน/โอนแล้ว/เช่า)',
+    '• /พร้อมโอน — เช็กความพร้อมโอนและงานค้างของแปลงรอโอนทั้งเดือนนี้',
+    '• /พร้อมโอน 7วัน — เช็กความพร้อมโอนของแปลงรอโอนช่วง 7 วันนี้ (วันนี้ถึงอีก 6 วัน)',
     '• /สต็อก (หรือ /ว่าง) — แปลงว่างพร้อมขาย vs ติดจอง',
     '• /ติดตาม — Lead ค้างติดต่อ >24 ชม. & นัดเข้าชม',
     '',
@@ -246,6 +253,81 @@ export function formatExpectedTransfersCommand(r: ExpectedTransfersReport): stri
     if (r.rental.length > 20) {
       lines.push(`  … และอีก ${r.rental.length - 20} แปลง`);
     }
+  }
+
+  return lines.join('\n');
+}
+
+function formatThaiDateRange(startDate: string, endDate: string): string {
+  const startMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startDate);
+  const endMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(endDate);
+  if (!startMatch || !endMatch) return `${startDate}–${endDate}`;
+
+  const [sYear, sMonth, sDay] = [Number(startMatch[1]), Number(startMatch[2]), Number(startMatch[3])];
+  const [eYear, eMonth, eDay] = [Number(endMatch[1]), Number(endMatch[2]), Number(endMatch[3])];
+
+  if (sYear === eYear && sMonth === eMonth) {
+    const endShort = formatThaiShortDate(endDate, false); // e.g. "14 ธ.ค."
+    const monthPart = endShort.replace(/^\d+\s+/, '');
+    return sDay === eDay ? endShort : `${sDay}–${eDay} ${monthPart}`;
+  }
+  if (sYear === eYear) {
+    return `${formatThaiShortDate(startDate, false)}–${formatThaiShortDate(endDate, false)}`;
+  }
+  return `${formatThaiShortDate(startDate, true)}–${formatThaiShortDate(endDate, true)}`;
+}
+
+export function formatTransferReadinessCommand(r: TransferReadinessReport): string {
+  if (r.range === 'invalid') {
+    return [
+      `ℹ️ ไม่รองรับตัวเลือก "${r.rawArgs}" สำหรับคำสั่ง /พร้อมโอน`,
+      '',
+      'วิธีใช้งาน:',
+      '• /พร้อมโอน — ดูความพร้อมโอนของแปลงรอโอนทั้งหมดในเดือนนี้ (รวมแปลงที่เลยกำหนดในเดือนนี้)',
+      '• /พร้อมโอน 7วัน — ดูความพร้อมโอนของแปลงรอโอนตั้งแต่วันนี้ถึงอีก 6 วันข้างหน้า (หรือ /พร้อมโอน 7 วัน)',
+    ].join('\n');
+  }
+
+  const rangeLabel = formatThaiDateRange(r.startDate, r.endDate);
+  const header = `🏠 ความพร้อมโอน | ${rangeLabel} | ${r.items.length} แปลง`;
+
+  if (r.items.length === 0) {
+    return [header, '', `ไม่พบรายการรอโอนในช่วง ${rangeLabel}`].join('\n');
+  }
+
+  const lines: string[] = [header];
+
+  for (const item of r.items.slice(0, 40)) {
+    const dateShort = formatThaiShortDate(item.expectedDate, false);
+    const dayTag =
+      item.daysDiffFromToday < 0
+        ? `เลยกำหนด ${Math.abs(item.daysDiffFromToday)} วัน`
+        : item.daysDiffFromToday === 0
+          ? 'วันนี้'
+          : `อีก ${item.daysDiffFromToday} วัน`;
+
+    lines.push(`• ${item.projectName} แปลง ${item.plotLabel} · ${dateShort} (${dayTag})`);
+
+    if (item.status === 'ready') {
+      lines.push('  พร้อมโอน');
+    } else if (item.status === 'verify') {
+      lines.push(`  ต้องตรวจสอบเพิ่ม — ${item.verifyItems.join(' · ')}`);
+    } else {
+      const verifySuffix =
+        item.verifyItems.length > 0 ? ` · ตรวจสอบเพิ่ม: ${item.verifyItems.join(', ')}` : '';
+      lines.push(`  ต้องติดตาม — ${item.followUpItems.join(' · ')}${verifySuffix}`);
+    }
+
+    const owners: string[] = [];
+    if (item.agentName) owners.push(`เซลล์ ${item.agentName}`);
+    if (item.foremanName) owners.push(`โฟร์แมน ${item.foremanName}`);
+    if (owners.length > 0) {
+      lines.push(`  ผู้รับผิดชอบ: ${owners.join(' · ')}`);
+    }
+  }
+
+  if (r.items.length > 40) {
+    lines.push(`… และอีก ${r.items.length - 40} แปลง`);
   }
 
   return lines.join('\n');

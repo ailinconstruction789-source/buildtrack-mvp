@@ -3,6 +3,8 @@ import {
   computeDailySummaryReport,
   createLineSummarySupabaseClient,
   fetchDailySummaryRawData,
+  fetchDefectUpdatesByDefectIds,
+  fetchPlotPhotoHistory,
 } from '@/lib/line/dailySummaryData';
 import { formatDailySummaryText } from '@/lib/line/dailySummaryFormatter';
 import {
@@ -17,6 +19,7 @@ import {
   buildPlotDetailReport,
   buildQcCommandReport,
   buildStockReport,
+  buildTransferReadinessReport,
   parseLineCommand,
   type ParsedLineCommand,
 } from '@/lib/line/lineCommands';
@@ -33,6 +36,7 @@ import {
   formatPlotDetailCommand,
   formatQcCommand,
   formatStockCommand,
+  formatTransferReadinessCommand,
   formatTransfersCommand,
 } from '@/lib/line/lineCommandFormatters';
 import {
@@ -41,6 +45,23 @@ import {
   type LineMessage,
 } from '@/lib/line/lineMessagingClient';
 import { buildDailyPhotosFlexMessage } from '@/lib/line/linePhotoFlex';
+import {
+  buildForemanReport,
+  buildPlotPhotosReport,
+  buildScopedHandoverDefectsReport,
+  buildTodayPhotosReport,
+  buildWorkersTodayReport,
+  formatForemanCommand,
+  formatPlotPhotosCommand,
+  formatPlotPhotosFlex,
+  formatScopedHandoverDefectsCommand,
+  formatScopedHandoverDefectsFlex,
+  formatTodayPhotosCommand,
+  formatTodayPhotosFlex,
+  formatWorkersTodayCommand,
+  resolveDefectIdsForScopedHandover,
+  resolveSinglePlotForPhotos,
+} from '@/lib/line/lineSiteCommands';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -80,6 +101,19 @@ async function executeOperationalCommand(
     };
   }
 
+  if (cmd.kind === 'transfer_readiness' && cmd.range === 'invalid') {
+    return {
+      text: formatTransferReadinessCommand({
+        reportDate: '',
+        range: 'invalid',
+        rawArgs: cmd.rawArgs,
+        startDate: '',
+        endDate: '',
+        items: [],
+      }),
+    };
+  }
+
   const supabase = createLineSummarySupabaseClient();
   const raw = await fetchDailySummaryRawData(supabase);
 
@@ -105,8 +139,33 @@ async function executeOperationalCommand(
       return { text: formatBookingsCommand(buildMonthlyBookingsReport(raw)) };
     case 'expected_transfers':
       return { text: formatExpectedTransfersCommand(buildExpectedTransfersReport(raw)) };
-    case 'handover_defects':
+    case 'transfer_readiness':
+      return {
+        text: formatTransferReadinessCommand(
+          buildTransferReadinessReport(raw, cmd.range, cmd.rawArgs),
+        ),
+      };
+    case 'handover_defects': {
+      if (cmd.rawArgs?.trim()) {
+        const appUrl =
+          process.env.NEXT_PUBLIC_APP_URL ??
+          (process.env.VERCEL_PROJECT_PRODUCTION_URL
+            ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+            : null);
+        const defectIds = resolveDefectIdsForScopedHandover(raw, cmd.rawArgs);
+        const defectUpdates = await fetchDefectUpdatesByDefectIds(supabase, defectIds);
+        const report = buildScopedHandoverDefectsReport(raw, cmd.rawArgs, {
+          appUrl,
+          defectUpdates,
+        });
+        const flex = formatScopedHandoverDefectsFlex(report);
+        return {
+          text: formatScopedHandoverDefectsCommand(report),
+          extraMessages: flex ? [flex] : [],
+        };
+      }
       return { text: formatHandoverDefectsCommand(buildHandoverDefectsReport(raw)) };
+    }
     case 'delayed':
       return { text: formatDelayedPlotsCommand(buildDelayedPlotsReport(raw)) };
     case 'stock':
@@ -125,6 +184,45 @@ async function executeOperationalCommand(
         extraMessages: flex ? [flex] : [],
       };
     }
+    case 'photos_today': {
+      const appUrl =
+        process.env.NEXT_PUBLIC_APP_URL ??
+        (process.env.VERCEL_PROJECT_PRODUCTION_URL
+          ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+          : null);
+      const report = buildTodayPhotosReport(raw, cmd.rawArgs, { appUrl });
+      const flex = formatTodayPhotosFlex(report);
+      return {
+        text: formatTodayPhotosCommand(report),
+        extraMessages: flex ? [flex] : [],
+      };
+    }
+    case 'plot_photos': {
+      const appUrl =
+        process.env.NEXT_PUBLIC_APP_URL ??
+        (process.env.VERCEL_PROJECT_PRODUCTION_URL
+          ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+          : null);
+      const resolved = resolveSinglePlotForPhotos(raw, cmd.rawArgs);
+      const history =
+        resolved.status === 'found' && resolved.plot
+          ? await fetchPlotPhotoHistory(supabase, resolved.plot.id, resolved.defectIds)
+          : { taskUpdates: [], defectUpdates: [] };
+      const report = buildPlotPhotosReport(raw, cmd.rawArgs, {
+        appUrl,
+        plotTaskUpdates: history.taskUpdates,
+        plotDefectUpdates: history.defectUpdates,
+      });
+      const flex = formatPlotPhotosFlex(report);
+      return {
+        text: formatPlotPhotosCommand(report),
+        extraMessages: flex ? [flex] : [],
+      };
+    }
+    case 'workers_today':
+      return { text: formatWorkersTodayCommand(buildWorkersTodayReport(raw, cmd.rawArgs)) };
+    case 'foreman':
+      return { text: formatForemanCommand(buildForemanReport(raw, cmd.query)) };
   }
 }
 

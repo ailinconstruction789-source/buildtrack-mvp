@@ -4,6 +4,8 @@ import {
   computeDailySummaryReport,
   createLineSummarySupabaseClient,
   fetchDailySummaryRawData,
+  fetchDefectUpdatesByDefectIds,
+  fetchPlotPhotoHistory,
 } from '@/lib/line/dailySummaryData';
 import { dispatchLineDailySummary } from '@/lib/line/dailySummaryDispatcher';
 import { formatDailySummaryText } from '@/lib/line/dailySummaryFormatter';
@@ -19,6 +21,7 @@ import {
   buildPlotDetailReport,
   buildQcCommandReport,
   buildStockReport,
+  buildTransferReadinessReport,
   parseLineCommand,
   type ParsedLineCommand,
 } from '@/lib/line/lineCommands';
@@ -35,9 +38,27 @@ import {
   formatPlotDetailCommand,
   formatQcCommand,
   formatStockCommand,
+  formatTransferReadinessCommand,
   formatTransfersCommand,
 } from '@/lib/line/lineCommandFormatters';
 import { buildDailyPhotosFlexMessage } from '@/lib/line/linePhotoFlex';
+import {
+  buildForemanReport,
+  buildPlotPhotosReport,
+  buildScopedHandoverDefectsReport,
+  buildTodayPhotosReport,
+  buildWorkersTodayReport,
+  formatForemanCommand,
+  formatPlotPhotosCommand,
+  formatPlotPhotosFlex,
+  formatScopedHandoverDefectsCommand,
+  formatScopedHandoverDefectsFlex,
+  formatTodayPhotosCommand,
+  formatTodayPhotosFlex,
+  formatWorkersTodayCommand,
+  resolveDefectIdsForScopedHandover,
+  resolveSinglePlotForPhotos,
+} from '@/lib/line/lineSiteCommands';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -96,6 +117,25 @@ function resolvePreviewCommand(rawCmd: string, plotQuery?: string): ParsedLineCo
     if (direct.kind === 'admin_doc' && !direct.rawArgs && plotQuery) {
       return { kind: 'admin_doc', docType: direct.docType, rawArgs: plotQuery.trim() };
     }
+    if (direct.kind === 'photos_today' && !direct.rawArgs && plotQuery) {
+      return { kind: 'photos_today', rawArgs: plotQuery.trim() };
+    }
+    if (direct.kind === 'plot_photos' && !direct.rawArgs && plotQuery) {
+      return { kind: 'plot_photos', rawArgs: plotQuery.trim() };
+    }
+    if (direct.kind === 'workers_today' && !direct.rawArgs && plotQuery) {
+      return { kind: 'workers_today', rawArgs: plotQuery.trim() };
+    }
+    if (direct.kind === 'foreman' && !direct.query && plotQuery) {
+      return { kind: 'foreman', query: plotQuery.trim() };
+    }
+    if (direct.kind === 'handover_defects' && !direct.rawArgs && plotQuery) {
+      return { kind: 'handover_defects', rawArgs: plotQuery.trim() };
+    }
+    if (direct.kind === 'transfer_readiness' && direct.range === 'month' && plotQuery) {
+      const reparsed = parseLineCommand(`/พร้อมโอน ${plotQuery.trim()}`);
+      if (reparsed) return reparsed;
+    }
     return direct;
   }
 
@@ -112,10 +152,21 @@ function resolvePreviewCommand(rawCmd: string, plotQuery?: string): ParsedLineCo
     case 'expected':
     case 'matrix':
       return { kind: 'expected_transfers' };
+    case 'transfer_readiness':
+    case 'ready': {
+      const q = (plotQuery || '').trim();
+      if (!q) return { kind: 'transfer_readiness', range: 'month', rawArgs: '' };
+      if (q.replace(/\s+/g, '') === '7วัน' || q.toLowerCase() === '7d') {
+        return { kind: 'transfer_readiness', range: 'next_7_days', rawArgs: q };
+      }
+      return { kind: 'transfer_readiness', range: 'invalid', rawArgs: q };
+    }
     case 'handover':
     case 'handover_defects':
-    case 'defects':
-      return { kind: 'handover_defects' };
+    case 'defects': {
+      const q = (plotQuery || '').trim();
+      return q ? { kind: 'handover_defects', rawArgs: q } : { kind: 'handover_defects' };
+    }
     case 'delayed':
       return { kind: 'delayed' };
     case 'stock':
@@ -139,6 +190,19 @@ function resolvePreviewCommand(rawCmd: string, plotQuery?: string): ParsedLineCo
     case 'electric_meter':
     case 'electric':
       return { kind: 'admin_doc', docType: 'electric_meter', rawArgs: (plotQuery || '').trim() };
+    case 'photos_today':
+    case 'today_photos':
+      return { kind: 'photos_today', rawArgs: (plotQuery || '').trim() };
+    case 'plot_photos':
+    case 'photos':
+    case 'photo':
+      return { kind: 'plot_photos', rawArgs: (plotQuery || '').trim() };
+    case 'workers_today':
+    case 'workers':
+      return { kind: 'workers_today', rawArgs: (plotQuery || '').trim() };
+    case 'foreman':
+    case 'fm':
+      return { kind: 'foreman', query: (plotQuery || '').trim() };
     case 'help':
       return { kind: 'help' };
     default:
@@ -202,7 +266,36 @@ async function runDryRunCommandPreview(
       const report = buildExpectedTransfersReport(raw, dateParam);
       return { command: cmd.kind, message: formatExpectedTransfersCommand(report), report };
     }
+    case 'transfer_readiness': {
+      const report = buildTransferReadinessReport(raw, cmd.range, cmd.rawArgs, dateParam);
+      return {
+        command: `${cmd.kind}:${cmd.range}`,
+        message: formatTransferReadinessCommand(report),
+        report,
+      };
+    }
     case 'handover_defects': {
+      if (cmd.rawArgs?.trim()) {
+        const appUrl =
+          process.env.NEXT_PUBLIC_APP_URL ??
+          (process.env.VERCEL_PROJECT_PRODUCTION_URL
+            ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+            : null);
+        const defectIds = resolveDefectIdsForScopedHandover(raw, cmd.rawArgs);
+        const defectUpdates = await fetchDefectUpdatesByDefectIds(supabase, defectIds);
+        const report = buildScopedHandoverDefectsReport(raw, cmd.rawArgs, {
+          reportDate: dateParam,
+          appUrl,
+          defectUpdates,
+        });
+        return {
+          command: `${cmd.kind}:scoped`,
+          message: formatScopedHandoverDefectsCommand(report),
+          photoCount: report.photoFeed.totalPhotosToday,
+          flexCarousel: formatScopedHandoverDefectsFlex(report),
+          report,
+        };
+      }
       const report = buildHandoverDefectsReport(raw, dateParam);
       return { command: cmd.kind, message: formatHandoverDefectsCommand(report), report };
     }
@@ -242,6 +335,57 @@ async function runDryRunCommandPreview(
         flexCarousel,
         report,
       };
+    }
+    case 'photos_today': {
+      const appUrl =
+        process.env.NEXT_PUBLIC_APP_URL ??
+        (process.env.VERCEL_PROJECT_PRODUCTION_URL
+          ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+          : null);
+      const report = buildTodayPhotosReport(raw, cmd.rawArgs, {
+        reportDate: dateParam,
+        appUrl,
+      });
+      return {
+        command: cmd.kind,
+        message: formatTodayPhotosCommand(report),
+        photoCount: report.photoFeed.totalPhotosToday,
+        flexCarousel: formatTodayPhotosFlex(report),
+        report,
+      };
+    }
+    case 'plot_photos': {
+      const appUrl =
+        process.env.NEXT_PUBLIC_APP_URL ??
+        (process.env.VERCEL_PROJECT_PRODUCTION_URL
+          ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+          : null);
+      const resolved = resolveSinglePlotForPhotos(raw, cmd.rawArgs);
+      const history =
+        resolved.status === 'found' && resolved.plot
+          ? await fetchPlotPhotoHistory(supabase, resolved.plot.id, resolved.defectIds)
+          : { taskUpdates: [], defectUpdates: [] };
+      const report = buildPlotPhotosReport(raw, cmd.rawArgs, {
+        reportDate: dateParam,
+        appUrl,
+        plotTaskUpdates: history.taskUpdates,
+        plotDefectUpdates: history.defectUpdates,
+      });
+      return {
+        command: cmd.kind,
+        message: formatPlotPhotosCommand(report),
+        photoCount: report.photoFeed.totalPhotosToday,
+        flexCarousel: formatPlotPhotosFlex(report),
+        report,
+      };
+    }
+    case 'workers_today': {
+      const report = buildWorkersTodayReport(raw, cmd.rawArgs, dateParam);
+      return { command: cmd.kind, message: formatWorkersTodayCommand(report), report };
+    }
+    case 'foreman': {
+      const report = buildForemanReport(raw, cmd.query, dateParam);
+      return { command: cmd.kind, message: formatForemanCommand(report), report };
     }
   }
 }

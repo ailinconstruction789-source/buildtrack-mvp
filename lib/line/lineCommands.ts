@@ -2,6 +2,7 @@ import { isExternalProject } from '@/lib/projectUtils';
 import { isRelevantExecutiveProject } from '@/lib/constructionReportsIndex';
 import { extractExpectedTransferDate } from '@/lib/sales/customerDealDetails';
 import {
+  addCalendarDays,
   diffCalendarDays,
   getBangkokDayWindow,
   toBangkokDateString,
@@ -26,6 +27,7 @@ import { buildUnifiedBookingRecords } from './lineBookings';
 import { extractValidLinePhotoUrls } from './linePhotoFlex';
 
 export type AdminDocType = 'permit' | 'registration' | 'water_meter' | 'electric_meter';
+export type TransferReadinessRange = 'month' | 'next_7_days' | 'invalid';
 
 export type ParsedLineCommand =
   | { kind: 'summary' }
@@ -33,13 +35,18 @@ export type ParsedLineCommand =
   | { kind: 'transfers' }
   | { kind: 'bookings' }
   | { kind: 'expected_transfers' }
-  | { kind: 'handover_defects' }
+  | { kind: 'transfer_readiness'; range: TransferReadinessRange; rawArgs: string }
+  | { kind: 'handover_defects'; rawArgs?: string }
   | { kind: 'delayed' }
   | { kind: 'stock' }
   | { kind: 'follow_up' }
   | { kind: 'plot_detail'; query: string }
   | { kind: 'completed_houses'; rawArgs: string }
   | { kind: 'admin_doc'; docType: AdminDocType; rawArgs: string }
+  | { kind: 'photos_today'; rawArgs: string }
+  | { kind: 'plot_photos'; rawArgs: string }
+  | { kind: 'workers_today'; rawArgs: string }
+  | { kind: 'foreman'; query: string }
   | { kind: 'help' }
   | { kind: 'group_id' };
 
@@ -69,8 +76,21 @@ export function parseLineCommand(rawText: string): ParsedLineCommand | null {
       return rest ? null : { kind: 'bookings' };
     case '/คาดโอน':
       return rest ? null : { kind: 'expected_transfers' };
+    case '/พร้อมโอน': {
+      if (!rest) {
+        return { kind: 'transfer_readiness', range: 'month', rawArgs: '' };
+      }
+      if (rest.replace(/\s+/g, '') === '7วัน') {
+        return { kind: 'transfer_readiness', range: 'next_7_days', rawArgs: rest };
+      }
+      return { kind: 'transfer_readiness', range: 'invalid', rawArgs: rest };
+    }
+    case '/พร้อมโอน7วัน':
+      return rest
+        ? { kind: 'transfer_readiness', range: 'invalid', rawArgs: rest }
+        : { kind: 'transfer_readiness', range: 'next_7_days', rawArgs: '7วัน' };
     case '/เก็บงาน':
-      return rest ? null : { kind: 'handover_defects' };
+      return rest ? { kind: 'handover_defects', rawArgs: rest } : { kind: 'handover_defects' };
     case '/ล่าช้า':
       return rest ? null : { kind: 'delayed' };
     case '/สต็อก':
@@ -95,6 +115,21 @@ export function parseLineCommand(rawText: string): ParsedLineCommand | null {
     case '/มิเตอร์ไฟฟ้า':
     case '/ไฟฟ้า':
       return { kind: 'admin_doc', docType: 'electric_meter', rawArgs: rest };
+    case '/รูปวันนี้':
+    case '/photos_today':
+      return { kind: 'photos_today', rawArgs: rest };
+    case '/รูป':
+    case '/photo':
+    case '/photos':
+      return { kind: 'plot_photos', rawArgs: rest };
+    case '/ช่างเข้า':
+    case '/วันนี้':
+    case '/workers':
+      return { kind: 'workers_today', rawArgs: rest };
+    case '/โฟร์แมน':
+    case '/fm':
+    case '/foreman':
+      return { kind: 'foreman', query: rest };
     case '/คำสั่ง':
     case '/เมนู':
     case '/help':
@@ -187,6 +222,30 @@ export interface ExpectedTransfersReport {
   waiting: ExpectedTransferDetailItem[];
   transferred: ExpectedTransferDetailItem[];
   rental: ExpectedTransferDetailItem[];
+}
+
+export type TransferReadinessStatus = 'ready' | 'follow_up' | 'verify';
+
+export interface TransferReadinessItem {
+  plotId: string;
+  projectName: string;
+  plotLabel: string;
+  expectedDate: string;
+  daysDiffFromToday: number;
+  status: TransferReadinessStatus;
+  followUpItems: string[];
+  verifyItems: string[];
+  agentName: string | null;
+  foremanName: string | null;
+}
+
+export interface TransferReadinessReport {
+  reportDate: string;
+  range: TransferReadinessRange;
+  rawArgs: string;
+  startDate: string;
+  endDate: string;
+  items: TransferReadinessItem[];
 }
 
 export interface HandoverPlotDefectPlan {
@@ -753,19 +812,39 @@ function isMatrixRentalPlot(plot: RawPlotRow): boolean {
   );
 }
 
+interface ResolvedTransferCandidate {
+  plot: RawPlotRow;
+  plotId: string;
+  projectName: string;
+  plotLabel: string;
+  effectiveSale?: RawSaleRow;
+  lead?: RawLeadRow;
+  isRental: boolean;
+  isRentalContracted: boolean;
+  isCancelled: boolean;
+  isTransferred: boolean;
+  expectedTransferDate: string | null;
+  rentalLeaseStartDate: string | null;
+  actualTransferDate: string | null;
+  actualPct: number;
+  countedTasks: number;
+  openDefectsCount: number;
+  defectForeman: string | null;
+}
+
 /**
- * Mirrors TransferTrackingMatrixView (ตารางติดตามบ้านรอโอน) for the current Bangkok month:
- * - Starts from qualified non-infrastructure plots in open, non-external projects
+ * Shared candidate collector matching TransferTrackingMatrixView (ตารางติดตามบ้านรอโอน):
+ * - Open, non-external projects and non-infrastructure plots
  * - Extracts expected transfer dates from sales, leads, lead notes, sale notes, and plot highlight_note
- * - Separates current month rows into waiting (รอโอน), transferred (โอนแล้ว), and rental (บ้านเช่า)
- * - Excludes prior-month overdue plots so totals match the Transfer Tracking Matrix default month view 1:1
+ * - Resolves rental, cancelled, and transferred flags consistently for both `/คาดโอน` and `/พร้อมโอน`
  */
-export function buildExpectedTransfersReport(
+function collectTransferCandidates(
   raw: DailySummaryRawData,
-  reportDate?: string | Date,
-): ExpectedTransfersReport {
-  const window = getBangkokDayWindow(reportDate);
-  const currentMonthPrefix = window.dateStr.slice(0, 7); // YYYY-MM
+  window: ReturnType<typeof getBangkokDayWindow>,
+): {
+  plotById: Map<string, RawPlotRow>;
+  candidates: ResolvedTransferCandidate[];
+} {
   const { salesKeys } = getScopedProjects(raw);
   const { plotById, leadById } = buildSalesPlotAndLeadMaps(raw, salesKeys);
   const calcProgress = createPlotProgressCalculator(raw, window.dateStr);
@@ -776,6 +855,7 @@ export function buildExpectedTransfersReport(
   }
 
   const openDefectsByPlot = new Map<string, number>();
+  const defectForemanByPlot = new Map<string, string>();
   for (const d of raw.defects || []) {
     if (!isDefectOpen(d)) continue;
     const pid = String(d.plot_id);
@@ -791,6 +871,10 @@ export function buildExpectedTransfersReport(
       continue;
     }
     openDefectsByPlot.set(pid, (openDefectsByPlot.get(pid) || 0) + 1);
+    const fm = (d.foreman_name || '').trim();
+    if (fm && !defectForemanByPlot.has(pid)) {
+      defectForemanByPlot.set(pid, fm);
+    }
   }
 
   const byNewestCreated = (
@@ -806,9 +890,7 @@ export function buildExpectedTransfersReport(
   const allLeads = [...(raw.leads || [])].sort(byNewestCreated);
   const allRentals = raw.rentalContracts || [];
 
-  const waiting: ExpectedTransferDetailItem[] = [];
-  const transferred: ExpectedTransferDetailItem[] = [];
-  const rental: ExpectedTransferDetailItem[] = [];
+  const candidates: ResolvedTransferCandidate[] = [];
 
   for (const plot of plotById.values()) {
     const ht = plot.house_type_id ? houseTypeById.get(String(plot.house_type_id)) : undefined;
@@ -832,9 +914,17 @@ export function buildExpectedTransfersReport(
       return false;
     });
 
-    const activeSales = matchedSales.filter(
-      (s) => !isCancelledStatus(s.contract_status, s.crm_stage) && !s.cancelled_at,
-    );
+    const activeSales = matchedSales.filter((s) => {
+      if (isCancelledStatus(s.contract_status, s.crm_stage) || Boolean(s.cancelled_at)) {
+        return false;
+      }
+      const linkedLead = s.lead_id ? leadById.get(String(s.lead_id)) : undefined;
+      if (linkedLead && (isCancelledStatus(linkedLead.status, linkedLead.crm_status) || Boolean(linkedLead.cancelled_at))) {
+        return false;
+      }
+      return true;
+    });
+
     // Prefer the newest active sale with an expected transfer date, falling back to the newest active sale
     const effectiveSale =
       activeSales.find((s) => Boolean(toBangkokDateString(s.expected_transfer_date))) ||
@@ -846,11 +936,12 @@ export function buildExpectedTransfersReport(
       ? leadById.get(String(effectiveSale.lead_id))
       : undefined;
 
-    const sameProjectActiveLeads = allLeads.filter((l) => {
-      if (l.project_name && normalizeProjectKey(l.project_name) !== pProjKey) return false;
-      if (isCancelledStatus(l.status, l.crm_status)) return false;
-      return true;
-    });
+    const sameProjectAllLeads = allLeads.filter(
+      (l) => !l.project_name || normalizeProjectKey(l.project_name) === pProjKey,
+    );
+    const sameProjectActiveLeads = sameProjectAllLeads.filter(
+      (l) => !isCancelledStatus(l.status, l.crm_status) && !l.cancelled_at,
+    );
 
     const highlightLead = custFromPlot
       ? sameProjectActiveLeads.find(
@@ -858,14 +949,17 @@ export function buildExpectedTransfersReport(
         )
       : undefined;
 
-    const plotMatchingLeads = sameProjectActiveLeads.filter((l) => {
+    const matchesPlotLead = (l: RawLeadRow): boolean => {
       if (l.interested_plot_id && String(l.interested_plot_id) === String(plot.id)) return true;
       if (l.interested_plot_name && String(l.interested_plot_name) === String(plot.plot_name)) return true;
       if (l.interested_plot_id && String(l.interested_plot_id) === `${plot.project_name}-${plot.plot_name}`) {
         return true;
       }
       return false;
-    });
+    };
+
+    const plotMatchingLeads = sameProjectActiveLeads.filter(matchesPlotLead);
+    const plotMatchingAllLeads = sameProjectAllLeads.filter(matchesPlotLead);
 
     const plotLead =
       plotMatchingLeads.find((l) =>
@@ -891,7 +985,19 @@ export function buildExpectedTransfersReport(
       })
       .sort((a, b) => Date.parse(b.created_at || '') - Date.parse(a.created_at || ''))[0];
 
-    const isRental = isMatrixRentalPlot(plot) || Boolean(rentalContract);
+    const isRental =
+      isMatrixRentalPlot(plot) ||
+      Boolean(rentalContract) ||
+      ['rent', 'rent_to_own'].includes((effectiveSale?.deal_type || lead?.deal_type || '').toLowerCase()) ||
+      ['active', 'renewed', 'pendingcontract'].includes((lead?.rental_status || '').toLowerCase());
+
+    const isCancelled =
+      !isRental &&
+      ((matchedSales.length > 0 && activeSales.length === 0 && !lead) ||
+        (matchedSales.length === 0 &&
+          plotMatchingAllLeads.length > 0 &&
+          plotMatchingLeads.length === 0 &&
+          !highlightLead));
 
     // Qualification check (mirrors TransferTrackingMatrixView lines 240-246)
     const isReservedOrTransferred = [
@@ -974,30 +1080,77 @@ export function buildExpectedTransfersReport(
       (isPlotTransferred ? toBangkokDateString(plot.registration_date) : null) ||
       (isPlotTransferred ? expectedTransferDate : null);
 
-    // Filter strictly to current Bangkok month (YYYY-MM), matching TransferTrackingMatrixView default view
-    const targetMonthDate = isRental ? rentalLeaseStartDate : expectedTransferDate;
-    if (!targetMonthDate || !targetMonthDate.startsWith(currentMonthPrefix)) continue;
+    const { actualPct, countedTasks } = calcProgress(plot);
 
-    const { actualPct } = calcProgress(plot);
-    const item: ExpectedTransferDetailItem = {
+    candidates.push({
+      plot,
       plotId: String(plot.id),
       projectName: String(plot.project_name || ''),
       plotLabel,
-      expectedDate: targetMonthDate,
-      actualTransferDate,
-      daysDiffFromToday: diffCalendarDays(window.dateStr, targetMonthDate),
-      isTransferred,
+      effectiveSale,
+      lead,
       isRental,
       isRentalContracted,
-      houseProgressPct: actualPct,
+      isCancelled,
+      isTransferred,
+      expectedTransferDate,
+      rentalLeaseStartDate,
+      actualTransferDate,
+      actualPct,
+      countedTasks,
       openDefectsCount: openDefectsByPlot.get(String(plot.id)) || 0,
-      bankStatus: effectiveSale?.bank_status || null,
-      agentName: resolveAgentName(lead),
+      defectForeman: defectForemanByPlot.get(String(plot.id)) || null,
+    });
+  }
+
+  return { plotById, candidates };
+}
+
+/**
+ * Mirrors TransferTrackingMatrixView (ตารางติดตามบ้านรอโอน) for the current Bangkok month:
+ * - Starts from qualified non-infrastructure plots in open, non-external projects
+ * - Extracts expected transfer dates from sales, leads, lead notes, sale notes, and plot highlight_note
+ * - Separates current month rows into waiting (รอโอน), transferred (โอนแล้ว), and rental (บ้านเช่า)
+ * - Excludes prior-month overdue plots so totals match the Transfer Tracking Matrix default month view 1:1
+ */
+export function buildExpectedTransfersReport(
+  raw: DailySummaryRawData,
+  reportDate?: string | Date,
+): ExpectedTransfersReport {
+  const window = getBangkokDayWindow(reportDate);
+  const currentMonthPrefix = window.dateStr.slice(0, 7); // YYYY-MM
+  const { candidates } = collectTransferCandidates(raw, window);
+
+  const waiting: ExpectedTransferDetailItem[] = [];
+  const transferred: ExpectedTransferDetailItem[] = [];
+  const rental: ExpectedTransferDetailItem[] = [];
+
+  for (const c of candidates) {
+    if (c.isCancelled) continue;
+
+    // Filter strictly to current Bangkok month (YYYY-MM), matching TransferTrackingMatrixView default view
+    const targetMonthDate = c.isRental ? c.rentalLeaseStartDate : c.expectedTransferDate;
+    if (!targetMonthDate || !targetMonthDate.startsWith(currentMonthPrefix)) continue;
+
+    const item: ExpectedTransferDetailItem = {
+      plotId: c.plotId,
+      projectName: c.projectName,
+      plotLabel: c.plotLabel,
+      expectedDate: targetMonthDate,
+      actualTransferDate: c.actualTransferDate,
+      daysDiffFromToday: diffCalendarDays(window.dateStr, targetMonthDate),
+      isTransferred: c.isTransferred,
+      isRental: c.isRental,
+      isRentalContracted: c.isRentalContracted,
+      houseProgressPct: c.actualPct,
+      openDefectsCount: c.openDefectsCount,
+      bankStatus: c.effectiveSale?.bank_status || null,
+      agentName: resolveAgentName(c.lead),
     };
 
-    if (isRental) {
+    if (c.isRental) {
       rental.push(item);
-    } else if (isTransferred) {
+    } else if (c.isTransferred) {
       transferred.push(item);
     } else {
       waiting.push(item);
@@ -1018,6 +1171,240 @@ export function buildExpectedTransfersReport(
     waiting,
     transferred,
     rental,
+  };
+}
+
+/**
+ * Evaluates transfer readiness for waiting purchase plots in either:
+ * - `month` (`/พร้อมโอน`): first to last day of current Bangkok month (including overdue in current month)
+ * - `next_7_days` (`/พร้อมโอน 7วัน`): Bangkok today through +6 days inclusive (supports cross-month/cross-year)
+ */
+export function buildTransferReadinessReport(
+  raw: DailySummaryRawData,
+  range: TransferReadinessRange,
+  rawArgs = '',
+  reportDate?: string | Date,
+): TransferReadinessReport {
+  const window = getBangkokDayWindow(reportDate);
+  const startDate = range === 'next_7_days' ? window.dateStr : window.monthStartStr;
+  const endDate =
+    range === 'next_7_days' ? addCalendarDays(window.dateStr, 6) : getMonthEndStr(window.dateStr);
+
+  if (range === 'invalid') {
+    return {
+      reportDate: window.dateStr,
+      range,
+      rawArgs: (rawArgs || '').trim(),
+      startDate,
+      endDate,
+      items: [],
+    };
+  }
+
+  const { plotById, candidates } = collectTransferCandidates(raw, window);
+
+  const queueRows =
+    raw.inspectionQueue && raw.inspectionQueue.length > 0
+      ? raw.inspectionQueue.filter((q) => plotById.has(String(q.plot_id)))
+      : buildInspectionQueueFallback(raw.assignments || [], plotById);
+
+  const qcCountByPlot = new Map<string, number>();
+  const reworkCountByPlot = new Map<string, number>();
+  for (const q of queueRows) {
+    const pid = String(q.plot_id);
+    if (q.statusFor === 'QC') qcCountByPlot.set(pid, (qcCountByPlot.get(pid) || 0) + 1);
+    else if (q.statusFor === 'Rework') {
+      reworkCountByPlot.set(pid, (reworkCountByPlot.get(pid) || 0) + 1);
+    }
+  }
+
+  const items: TransferReadinessItem[] = [];
+
+  for (const c of candidates) {
+    if (c.isRental || c.isCancelled || c.isTransferred) continue;
+    if (!c.expectedTransferDate) continue;
+    if (c.expectedTransferDate < startDate || c.expectedTransferDate > endDate) continue;
+
+    const plot = c.plot;
+    const sale = c.effectiveSale;
+    const lead = c.lead;
+
+    const followUpItems: string[] = [];
+    const verifyItems: string[] = [];
+
+    // 1. Construction progress & QC/Rework
+    const hasProgressData =
+      c.countedTasks > 0 ||
+      Boolean(plot.is_completed) ||
+      (plot.sale_status || '').toLowerCase() === 'ready_for_sale' ||
+      plot.handover_status === 'completed' ||
+      (plot.progress !== null && plot.progress !== undefined);
+    const isHouseCompleted = isHouseConstructionCompleted(plot, c.actualPct);
+
+    if (!isHouseCompleted) {
+      if (hasProgressData) {
+        followUpItems.push(`งานก่อสร้าง ${Math.round(c.actualPct)}%`);
+      } else {
+        verifyItems.push('ความคืบหน้าก่อสร้าง');
+      }
+    }
+
+    const reworkCount = reworkCountByPlot.get(c.plotId) || 0;
+    const qcPendingCount = qcCountByPlot.get(c.plotId) || 0;
+    if (reworkCount > 0) {
+      followUpItems.push(`งานแก้ Rework ${reworkCount} งาน`);
+    }
+    if (qcPendingCount > 0) {
+      followUpItems.push(`รอตรวจ QC ${qcPendingCount} งาน`);
+    }
+
+    // 2. Open Defects (current handover cycle)
+    if (c.openDefectsCount > 0) {
+      followUpItems.push(`Defect ค้าง ${c.openDefectsCount} รายการ`);
+    }
+
+    // 3. Documents (Permit & House Registration)
+    const permitDoc = evaluateAdminDocStatus(plot, 'permit');
+    if (permitDoc.bucket !== 'done') {
+      if (plot.permit_status && plot.permit_status.trim()) {
+        followUpItems.push(
+          permitDoc.bucket === 'in_progress'
+            ? 'ใบอนุญาตก่อสร้างอยู่ระหว่างดำเนินการ'
+            : 'ใบอนุญาตก่อสร้างยังไม่ดำเนินการ',
+        );
+      } else {
+        verifyItems.push('ใบอนุญาตก่อสร้าง');
+      }
+    }
+
+    const regDoc = evaluateAdminDocStatus(plot, 'registration');
+    if (regDoc.bucket !== 'done') {
+      if (plot.registration_status && plot.registration_status.trim()) {
+        followUpItems.push(
+          regDoc.bucket === 'in_progress'
+            ? 'ทะเบียนบ้านอยู่ระหว่างดำเนินการ'
+            : 'ทะเบียนบ้านยังไม่ดำเนินการ',
+        );
+      } else {
+        verifyItems.push('ทะเบียนบ้าน');
+      }
+    }
+
+    // 4. Water & Electric Meters
+    const waterDoc = evaluateAdminDocStatus(plot, 'water_meter');
+    if (waterDoc.bucket !== 'done') {
+      if (plot.water_meter_status && plot.water_meter_status.trim()) {
+        followUpItems.push(
+          waterDoc.bucket === 'paid'
+            ? 'มิเตอร์น้ำจ่ายแล้วรอติดตั้ง'
+            : waterDoc.bucket === 'in_progress'
+              ? 'มิเตอร์น้ำอยู่ระหว่างดำเนินการ'
+              : 'มิเตอร์น้ำยังไม่ดำเนินการ',
+        );
+      } else {
+        verifyItems.push('มิเตอร์น้ำ');
+      }
+    }
+
+    const elecDoc = evaluateAdminDocStatus(plot, 'electric_meter');
+    if (elecDoc.bucket !== 'done') {
+      if (plot.electric_meter_status && plot.electric_meter_status.trim()) {
+        followUpItems.push(
+          elecDoc.bucket === 'paid'
+            ? 'มิเตอร์ไฟจ่ายแล้วรอติดตั้ง'
+            : elecDoc.bucket === 'in_progress'
+              ? 'มิเตอร์ไฟอยู่ระหว่างดำเนินการ'
+              : 'มิเตอร์ไฟยังไม่ดำเนินการ',
+        );
+      } else {
+        verifyItems.push('มิเตอร์ไฟ');
+      }
+    }
+
+    // 5. Loan / Bank status (cash buyers skip loan requirement)
+    const dealText = [
+      sale?.bank_status,
+      sale?.crm_stage,
+      sale?.notes,
+      lead?.crm_status,
+      lead?.notes,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const isCashBuyer = /เงินสด|ซื้อสด|\bcash\b/i.test(dealText);
+
+    if (!isCashBuyer) {
+      const bankRaw = String(sale?.bank_status || '').trim();
+      const stageLower = String(sale?.crm_stage || '').trim().toLowerCase();
+      const leadCrm = String(lead?.crm_status || '').trim();
+
+      const isPreApproved = /pre[- ]?approv/i.test(bankRaw);
+      const isRejected =
+        /reject|fail|ไม่ผ่าน/i.test(bankRaw) ||
+        stageLower === 'loan_rejected' ||
+        /ไม่ผ่าน|loan rejected/i.test(leadCrm);
+      const isLoanApproved =
+        !isRejected &&
+        !isPreApproved &&
+        (/approved|pass|ผ่าน|อนุมัติ/i.test(bankRaw) ||
+          stageLower === 'loan_approved' ||
+          stageLower === 'transfer_pending' ||
+          Boolean(lead?.loan_approved_date) ||
+          /สินเชื่อผ่าน|loan approved|รอโอน|transfer.?pending/i.test(leadCrm));
+      const isLoanPending =
+        !isRejected &&
+        !isLoanApproved &&
+        (isPreApproved ||
+          /pending|submit|process|wait|ยื่น|รอ|พิจารณา/i.test(bankRaw) ||
+          ['loan_submitted', 'loan_processing', 'document_prep'].includes(stageLower) ||
+          /ยื่นกู้|pre-approval|เตรียมเอกสาร|รอผลสินเชื่อ/i.test(leadCrm));
+
+      if (isRejected) {
+        followUpItems.push('สินเชื่อไม่ผ่าน');
+      } else if (isLoanPending) {
+        followUpItems.push(
+          isPreApproved ? 'สินเชื่ออยู่ระหว่างดำเนินการ (Pre-approved)' : 'สินเชื่ออยู่ระหว่างดำเนินการ',
+        );
+      } else if (!isLoanApproved) {
+        verifyItems.push('สถานะสินเชื่อ');
+      }
+    }
+
+    const status: TransferReadinessStatus =
+      followUpItems.length > 0 ? 'follow_up' : verifyItems.length > 0 ? 'verify' : 'ready';
+
+    const agentName =
+      resolveAgentName(lead) ||
+      String(sale?.agent_name || sale?.owner_name || '').trim() ||
+      null;
+    const foremanName =
+      String(plot.handover_foreman_name || c.defectForeman || plot.foreman_name || '').trim() ||
+      null;
+
+    items.push({
+      plotId: c.plotId,
+      projectName: c.projectName,
+      plotLabel: c.plotLabel,
+      expectedDate: c.expectedTransferDate,
+      daysDiffFromToday: diffCalendarDays(window.dateStr, c.expectedTransferDate),
+      status,
+      followUpItems,
+      verifyItems,
+      agentName,
+      foremanName,
+    });
+  }
+
+  // Sort oldest expected transfer date -> newest, tie-breaking by project -> plot naturally
+  items.sort((a, b) => a.expectedDate.localeCompare(b.expectedDate) || compareProjectPlot(a, b));
+
+  return {
+    reportDate: window.dateStr,
+    range,
+    rawArgs: (rawArgs || '').trim(),
+    startDate,
+    endDate,
+    items,
   };
 }
 

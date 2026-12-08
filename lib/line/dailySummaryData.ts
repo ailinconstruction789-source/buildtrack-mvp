@@ -1761,3 +1761,57 @@ export async function collectDailySummaryReport(
     appUrl: resolvedAppUrl,
   });
 }
+
+/**
+ * Fetches recent historical task_updates and defect_updates for a single plot (used by `/รูป <โครงการ> <แปลง>`).
+ */
+export async function fetchPlotPhotoHistory(
+  supabase: SupabaseClient,
+  plotId: string | number,
+  defectIds: string[] = [],
+): Promise<{ taskUpdates: RawTaskUpdateRow[]; defectUpdates: RawDefectUpdateRow[] }> {
+  const pid = String(plotId);
+
+  const [taskRes, defectRes] = await Promise.all([
+    supabase
+      .from('task_updates')
+      .select('*')
+      .eq('plot_id', pid)
+      .order('created_at', { ascending: false })
+      .limit(80),
+    defectIds.length > 0
+      ? supabase
+          .from('defect_updates')
+          .select('*')
+          .in('defect_id', defectIds)
+          .order('created_at', { ascending: false })
+          .limit(60)
+      : Promise.resolve({ data: [] as RawDefectUpdateRow[], error: null }),
+  ]);
+
+  return {
+    taskUpdates: !taskRes.error && Array.isArray(taskRes.data) ? (taskRes.data as RawTaskUpdateRow[]) : [],
+    defectUpdates:
+      !defectRes.error && Array.isArray(defectRes.data) ? (defectRes.data as RawDefectUpdateRow[]) : [],
+  };
+}
+
+/**
+ * Fetches recent historical defect_updates for a set of defect IDs (used by `/เก็บงาน <โครงการ> [แปลง]`).
+ */
+export async function fetchDefectUpdatesByDefectIds(
+  supabase: SupabaseClient,
+  defectIds: string[],
+): Promise<RawDefectUpdateRow[]> {
+  const uniqueIds = Array.from(new Set(defectIds.filter(Boolean))).slice(0, 150);
+  if (uniqueIds.length === 0) return [];
+
+  const { data, error } = await supabase
+    .from('defect_updates')
+    .select('*')
+    .in('defect_id', uniqueIds)
+    .order('created_at', { ascending: false })
+    .limit(120);
+
+  return !error && Array.isArray(data) ? (data as RawDefectUpdateRow[]) : [];
+}
