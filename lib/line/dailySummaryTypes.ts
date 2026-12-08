@@ -74,6 +74,25 @@ export interface SalesSummaryMetrics {
   lowScoreVoicesToday: number;
 }
 
+export interface DailySummaryPhotoItem {
+  url: string;
+  category: 'construction' | 'qc_pass' | 'qc_reject' | 'qc' | 'defect';
+  badgeLabel: string;
+  badgeColor: string;
+  projectName: string;
+  plotLabel: string;
+  title: string;
+  progressPct: number | null;
+  actorName: string | null;
+  timeLabel: string | null;
+}
+
+export interface DailySummaryPhotoFeed {
+  totalPhotosToday: number;
+  uniquePlotsCount: number;
+  items: DailySummaryPhotoItem[];
+}
+
 export interface DailySummaryReport {
   reportDate: string; // YYYY-MM-DD in Asia/Bangkok
   generatedAt: string; // ISO timestamp
@@ -82,5 +101,6 @@ export interface DailySummaryReport {
   projectsConstruction: ProjectConstructionMetrics[];
   sales: SalesSummaryMetrics;
   urgentAlerts: UrgentAlertItem[];
+  todayPhotos?: DailySummaryPhotoFeed;
   appUrl: string | null;
 }

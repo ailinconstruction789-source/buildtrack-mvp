@@ -4,7 +4,8 @@ import {
   createLineSummarySupabaseClient,
 } from './dailySummaryData';
 import { formatDailySummaryText } from './dailySummaryFormatter';
-import { pushLineTextMessage } from './lineMessagingClient';
+import { pushLineTextMessage, type LineFlexMessage } from './lineMessagingClient';
+import { buildDailyPhotosFlexMessage } from './linePhotoFlex';
 import type { DailySummaryReport } from './dailySummaryTypes';
 
 export interface DispatchDailySummaryParams {
@@ -24,6 +25,8 @@ export interface DispatchDailySummaryResult {
   status: 'sent' | 'dry_run' | 'skipped_duplicate' | 'failed';
   reportDate: string;
   message: string;
+  photoCount: number;
+  flexCarousel: LineFlexMessage | null;
   report: DailySummaryReport;
   lineStatus?: number;
   error?: string;
@@ -84,6 +87,12 @@ export async function dispatchLineDailySummary(
     projectFilter: params.projectFilter ?? null,
   });
   const message = formatDailySummaryText(report);
+  const flexCarousel = buildDailyPhotosFlexMessage(
+    report.todayPhotos,
+    report.reportDate,
+    report.appUrl,
+  );
+  const photoCount = report.todayPhotos?.totalPhotosToday ?? 0;
 
   const targetId = (params.targetId ?? process.env.LINE_GROUP_ID ?? '').trim();
   const channelAccessToken = (
@@ -98,6 +107,8 @@ export async function dispatchLineDailySummary(
       status: 'dry_run',
       reportDate: report.reportDate,
       message,
+      photoCount,
+      flexCarousel,
       report,
     };
   }
@@ -108,6 +119,8 @@ export async function dispatchLineDailySummary(
       status: 'failed',
       reportDate: report.reportDate,
       message,
+      photoCount,
+      flexCarousel,
       report,
       error: 'Missing LINE_CHANNEL_ACCESS_TOKEN environment variable',
     };
@@ -119,6 +132,8 @@ export async function dispatchLineDailySummary(
       status: 'failed',
       reportDate: report.reportDate,
       message,
+      photoCount,
+      flexCarousel,
       report,
       error: 'Missing LINE_GROUP_ID environment variable',
     };
@@ -132,6 +147,8 @@ export async function dispatchLineDailySummary(
         status: 'skipped_duplicate',
         reportDate: report.reportDate,
         message,
+        photoCount,
+        flexCarousel,
         report,
       };
     }
@@ -141,6 +158,7 @@ export async function dispatchLineDailySummary(
     channelAccessToken,
     to: targetId,
     text: message,
+    extraMessages: flexCarousel ? [flexCarousel] : [],
     fetchImpl: params.fetchImpl,
   });
 
@@ -160,6 +178,8 @@ export async function dispatchLineDailySummary(
       status: 'failed',
       reportDate: report.reportDate,
       message,
+      photoCount,
+      flexCarousel,
       report,
       lineStatus: sendResult.status,
       error: sendResult.error,
@@ -171,6 +191,8 @@ export async function dispatchLineDailySummary(
     status: 'sent',
     reportDate: report.reportDate,
     message,
+    photoCount,
+    flexCarousel,
     report,
     lineStatus: sendResult.status,
   };

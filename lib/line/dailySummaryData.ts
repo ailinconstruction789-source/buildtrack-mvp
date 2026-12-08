@@ -8,6 +8,8 @@ import {
   type BangkokDayWindow,
 } from './bangkokDate';
 import type {
+  DailySummaryPhotoFeed,
+  DailySummaryPhotoItem,
   DailySummaryReport,
   ProjectConstructionMetrics,
   SalesProjectStockSummary,
@@ -16,6 +18,7 @@ import type {
   UrgentAlertItem,
 } from './dailySummaryTypes';
 import { buildUnifiedBookingRecords } from './lineBookings';
+import { extractValidLinePhotoUrls, formatBangkokTimeLabel } from './linePhotoFlex';
 
 export interface RawProjectRow {
   id?: string | number;
@@ -121,6 +124,10 @@ export interface RawTaskUpdateRow {
   role?: string | null;
   created_at: string;
   is_worker_present?: boolean | null;
+  image_url?: string | string[] | null;
+  updated_by?: string | null;
+  created_by?: string | null;
+  username?: string | null;
 }
 
 export interface RawInspectionQueueRow {
@@ -145,6 +152,9 @@ export interface RawQcInspectionRow {
   approved_at?: string | null;
   inspected_at?: string | null;
   created_at?: string | null;
+  photo_urls?: string[] | string | null;
+  inspector_name?: string | null;
+  submitted_by?: string | null;
 }
 
 export interface RawQcLeaveRow {
@@ -168,6 +178,22 @@ export interface RawDefectRow {
   defect_stage?: string | null;
   handover_cycle?: number | null;
   inspection_round?: number | null;
+  image_url?: string | string[] | null;
+  reporter_name?: string | null;
+  reported_by?: string | null;
+}
+
+export interface RawDefectUpdateRow {
+  id?: string | number;
+  defect_id?: string | number | null;
+  plot_id?: string | number | null;
+  progress?: number | null;
+  note?: string | null;
+  action?: string | null;
+  created_by?: string | null;
+  image_urls?: string | string[] | null;
+  image_url?: string | string[] | null;
+  created_at?: string | null;
 }
 
 export interface RawMaterialRequestRow {
@@ -272,6 +298,7 @@ export interface DailySummaryRawData {
   qcInspections: RawQcInspectionRow[];
   qcLeaves: RawQcLeaveRow[];
   defects: RawDefectRow[];
+  defectUpdates?: RawDefectUpdateRow[];
   materialRequests: RawMaterialRequestRow[];
   leads: RawLeadRow[];
   sales: RawSaleRow[];
@@ -1252,6 +1279,246 @@ export function computeDailySummaryReport(
     });
   }
 
+  // 5B. Collect today's site / QC (ไอลิน 6+) and handover-defect (all open sales projects) photos
+  const taskNameById = new Map<string, string>();
+  for (const t of raw.taskTemplates || []) {
+    if (t.task_name) taskNameById.set(String(t.id), String(t.task_name));
+  }
+  const defectById = new Map<string, RawDefectRow>();
+  for (const d of raw.defects || []) {
+    if (d.id) defectById.set(String(d.id), d);
+  }
+
+  interface CandidatePhoto extends DailySummaryPhotoItem {
+    sortMs: number;
+    priority: number; // higher = shown earlier within same plot
+  }
+
+  const seenPhotoUrls = new Set<string>();
+  const photoCandidates: CandidatePhoto[] = [];
+
+  const pushPhotoCandidate = (entry: Omit<CandidatePhoto, 'url'>, rawUrls: unknown) => {
+    const urls = extractValidLinePhotoUrls(rawUrls);
+    for (const url of urls) {
+      if (seenPhotoUrls.has(url)) continue;
+      seenPhotoUrls.add(url);
+      photoCandidates.push({ ...entry, url });
+    }
+  };
+
+  // (a) Today's QC inspection photos (active construction projects)
+  for (const qi of scopedQcInspections) {
+    const plot = plotById.get(String(qi.plot_id));
+    if (!plot) continue;
+    const inspTs = qi.approved_at || qi.submitted_at || qi.inspected_at || qi.created_at;
+    if (toBangkokDateString(inspTs) !== window.dateStr) continue;
+
+    const rawRes = String(qi.inspection_result || qi.overall_result || '').toLowerCase();
+    const isRejected = rawRes === 'fail' || rawRes === 'failed' || rawRes === 'reject' || rawRes === 'rejected';
+    const isPassed =
+      rawRes === 'pass' ||
+      rawRes === 'passed' ||
+      rawRes === 'approved' ||
+      rawRes === 'conditional' ||
+      qi.document_status === 'approved';
+
+    const category: DailySummaryPhotoItem['category'] = isRejected
+      ? 'qc_reject'
+      : isPassed
+        ? 'qc_pass'
+        : 'qc';
+    const badgeLabel = isRejected ? '🔴 QC แก้ไข' : isPassed ? '🔍 QC ผ่าน' : '🔍 QC';
+    const badgeColor = isRejected ? '#DC2626' : isPassed ? '#16A34A' : '#0284C7';
+    const taskName = taskNameById.get(String(qi.task_template_id)) || 'ตรวจ QC';
+    const actorName = String(qi.inspector_name || qi.submitted_by || 'QC').trim() || 'QC';
+
+    pushPhotoCandidate(
+      {
+        category,
+        badgeLabel,
+        badgeColor,
+        projectName: String(plot.project_name || ''),
+        plotLabel: String(plot.plot_name || plot.id),
+        title: taskName,
+        progressPct: null,
+        actorName,
+        timeLabel: formatBangkokTimeLabel(inspTs),
+        sortMs: Date.parse(inspTs || '') || 0,
+        priority: isRejected ? 3 : 2,
+      },
+      qi.photo_urls,
+    );
+  }
+
+  // (b) Today's handover / defect photos across all open sales projects (Option 1)
+  for (const du of raw.defectUpdates || []) {
+    if (toBangkokDateString(du.created_at) !== window.dateStr) continue;
+    const defect = du.defect_id ? defectById.get(String(du.defect_id)) : undefined;
+    const pid = du.plot_id ?? defect?.plot_id;
+    const plot = pid !== null && pid !== undefined ? salesPlotById.get(String(pid)) : undefined;
+    if (!plot) continue;
+
+    const title = String(defect?.description || du.note || du.action || 'เก็บงาน / แก้ Defect').trim();
+    const actorName =
+      String(du.created_by || defect?.foreman_name || plot.handover_foreman_name || plot.foreman_name || '').trim() ||
+      null;
+    const pct =
+      du.progress !== null && du.progress !== undefined && Number.isFinite(Number(du.progress))
+        ? Number(du.progress)
+        : null;
+
+    pushPhotoCandidate(
+      {
+        category: 'defect',
+        badgeLabel: '🔧 เก็บงาน',
+        badgeColor: '#EA580C',
+        projectName: String(plot.project_name || ''),
+        plotLabel: String(plot.plot_name || plot.id),
+        title,
+        progressPct: pct,
+        actorName,
+        timeLabel: formatBangkokTimeLabel(du.created_at),
+        sortMs: Date.parse(du.created_at || '') || 0,
+        priority: 2,
+      },
+      du.image_urls ?? du.image_url,
+    );
+  }
+
+  for (const d of raw.defects || []) {
+    if (toBangkokDateString(d.created_at) !== window.dateStr) continue;
+    const plot = salesPlotById.get(String(d.plot_id));
+    if (!plot) continue;
+    const title = String(d.description || 'แจ้งจุดเก็บงาน / Defect').trim();
+    const actorName =
+      String(d.foreman_name || d.reporter_name || d.reported_by || plot.handover_foreman_name || '').trim() || null;
+    const pct =
+      d.progress !== null && d.progress !== undefined && Number.isFinite(Number(d.progress))
+        ? Number(d.progress)
+        : null;
+
+    pushPhotoCandidate(
+      {
+        category: 'defect',
+        badgeLabel: '🔧 เก็บงาน',
+        badgeColor: '#EA580C',
+        projectName: String(plot.project_name || ''),
+        plotLabel: String(plot.plot_name || plot.id),
+        title,
+        progressPct: pct,
+        actorName,
+        timeLabel: formatBangkokTimeLabel(d.created_at),
+        sortMs: Date.parse(d.created_at || '') || 0,
+        priority: 2,
+      },
+      d.image_url,
+    );
+  }
+
+  // (c) Today's construction progress photos (active construction projects)
+  for (const u of scopedTodayUpdates) {
+    const plot = plotById.get(String(u.plot_id));
+    if (!plot) continue;
+    const actionStr = String(u.action || '');
+    const roleStr = String(u.role || '');
+    const isQcRej = isQcRejectionAction(actionStr);
+    const isQcApp = isQcApprovalAction(actionStr);
+
+    const category: DailySummaryPhotoItem['category'] = isQcRej
+      ? 'qc_reject'
+      : isQcApp
+        ? 'qc_pass'
+        : roleStr === 'QC'
+          ? 'qc'
+          : 'construction';
+    const badgeLabel = isQcRej
+      ? '🔴 QC แก้ไข'
+      : isQcApp
+        ? '🔍 QC ผ่าน'
+        : roleStr === 'QC'
+          ? '🔍 QC'
+          : '🏗️ หน้างาน';
+    const badgeColor = isQcRej
+      ? '#DC2626'
+      : isQcApp
+        ? '#16A34A'
+        : roleStr === 'QC'
+          ? '#0284C7'
+          : '#2563EB';
+    const taskName = taskNameById.get(String(u.task_template_id)) || actionStr || 'อัปเดตงานก่อสร้าง';
+    const actorName =
+      String(u.updated_by || u.created_by || u.username || plot.foreman_name || roleStr || '').trim() || null;
+    const pct =
+      u.progress !== null && u.progress !== undefined && Number.isFinite(Number(u.progress))
+        ? Number(u.progress)
+        : null;
+
+    pushPhotoCandidate(
+      {
+        category,
+        badgeLabel,
+        badgeColor,
+        projectName: String(plot.project_name || ''),
+        plotLabel: String(plot.plot_name || plot.id),
+        title: taskName,
+        progressPct: pct,
+        actorName,
+        timeLabel: formatBangkokTimeLabel(u.created_at),
+        sortMs: Date.parse(u.created_at || '') || 0,
+        priority: isQcRej ? 3 : isQcApp ? 2 : 1,
+      },
+      u.image_url,
+    );
+  }
+
+  // Group by plot (natural project → plot order) and round-robin select up to 10 diverse highlight cards
+  const photosByPlotKey = new Map<string, CandidatePhoto[]>();
+  for (const cand of photoCandidates) {
+    const pKey = `${cand.projectName}::${cand.plotLabel}`;
+    const list = photosByPlotKey.get(pKey);
+    if (list) list.push(cand);
+    else photosByPlotKey.set(pKey, [cand]);
+  }
+
+  const orderedPlotQueues = Array.from(photosByPlotKey.values())
+    .map((list) =>
+      list.sort((a, b) => b.priority - a.priority || b.sortMs - a.sortMs),
+    )
+    .sort((a, b) => compareProjectPlot(a[0], b[0]));
+
+  const selectedPhotoItems: DailySummaryPhotoItem[] = [];
+  const maxHighlightCards = 10;
+  let round = 0;
+  while (selectedPhotoItems.length < maxHighlightCards) {
+    let addedInRound = false;
+    for (const queue of orderedPlotQueues) {
+      if (selectedPhotoItems.length >= maxHighlightCards) break;
+      const item = queue[round];
+      if (!item) continue;
+      selectedPhotoItems.push({
+        url: item.url,
+        category: item.category,
+        badgeLabel: item.badgeLabel,
+        badgeColor: item.badgeColor,
+        projectName: item.projectName,
+        plotLabel: item.plotLabel,
+        title: item.title,
+        progressPct: item.progressPct,
+        actorName: item.actorName,
+        timeLabel: item.timeLabel,
+      });
+      addedInRound = true;
+    }
+    if (!addedInRound) break;
+    round++;
+  }
+
+  const todayPhotos: DailySummaryPhotoFeed = {
+    totalPhotosToday: photoCandidates.length,
+    uniquePlotsCount: photosByPlotKey.size,
+    items: selectedPhotoItems,
+  };
+
   const sales: SalesSummaryMetrics = {
     includedProjects: salesStockByProject,
     totalRemainingPlots,
@@ -1283,6 +1550,7 @@ export function computeDailySummaryReport(
     projectsConstruction,
     sales,
     urgentAlerts,
+    todayPhotos,
     appUrl: options.appUrl ?? null,
   };
 }
@@ -1309,6 +1577,7 @@ export async function fetchDailySummaryRawData(
     qcInspections,
     qcLeaves,
     defects,
+    defectUpdates,
     materialRequests,
     leads,
     sales,
@@ -1349,7 +1618,7 @@ export async function fetchDailySummaryRawData(
     fetchAllRows<RawTaskUpdateRow>(
       supabase,
       'task_updates',
-      'plot_id, task_template_id, progress, action, role, created_at, is_worker_present',
+      '*',
       {
         applyFilter: (q) => q.gte('created_at', window.startIso).lte('created_at', window.endIso),
       },
@@ -1363,7 +1632,7 @@ export async function fetchDailySummaryRawData(
     fetchAllRows<RawQcInspectionRow>(
       supabase,
       'qc_inspections',
-      'id, plot_id, task_template_id, document_status, inspection_result, submitted_at, approved_at, created_at',
+      'id, plot_id, task_template_id, document_status, inspection_result, submitted_at, approved_at, created_at, photo_urls, inspector_name',
       { optional: true },
     ),
     fetchAllRows<RawQcLeaveRow>(
@@ -1378,8 +1647,17 @@ export async function fetchDailySummaryRawData(
     fetchAllRows<RawDefectRow>(
       supabase,
       'defects',
-      'id, plot_id, description, status, created_at, planned_start, planned_end, progress, foreman_name, defect_stage, handover_cycle, inspection_round',
+      'id, plot_id, description, status, created_at, planned_start, planned_end, progress, foreman_name, defect_stage, handover_cycle, inspection_round, image_url, reporter_name',
       { optional: true },
+    ),
+    fetchAllRows<RawDefectUpdateRow>(
+      supabase,
+      'defect_updates',
+      '*',
+      {
+        optional: true,
+        applyFilter: (q) => q.gte('created_at', window.startIso).lte('created_at', window.endIso),
+      },
     ),
     fetchAllRows<RawMaterialRequestRow>(
       supabase,
@@ -1451,6 +1729,7 @@ export async function fetchDailySummaryRawData(
     qcInspections,
     qcLeaves,
     defects,
+    defectUpdates,
     materialRequests,
     leads,
     sales,

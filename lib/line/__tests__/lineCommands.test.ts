@@ -17,6 +17,7 @@ import {
 } from '../lineCommands';
 import {
   formatAdminDocCommand,
+  formatAdminDocPhotoFlex,
   formatBookingsCommand,
   formatCompletedHousesCommand,
   formatDelayedPlotsCommand,
@@ -754,5 +755,65 @@ describe('LINE slash command reports & privacy guarantee', () => {
     expect(text).not.toContain('คุณความลับซื้อ');
     expect(text).not.toContain('คุณความลับยกเลิก');
     expect(text).not.toContain('คุณความลับเช่า');
+  });
+
+  it('attaches Flex photo carousel on /มิเตอร์น้ำ and /มิเตอร์ไฟ when meter photos exist', () => {
+    const raw = buildFixtureData();
+    raw.plots.push(
+      {
+        id: 'A6-40',
+        plot_name: '40',
+        project_name: 'ไอลิน6',
+        house_type_id: 'ht1',
+        is_completed: true,
+        water_meter_status: 'Installed',
+        water_meter_meter_no: 'W-401',
+        water_meter_installed_date: '2026-12-05',
+        water_meter_image_url: 'https://cdn.example.com/meters/water-40.jpg',
+        electric_meter_status: 'Installed',
+        electric_meter_meter_no: 'E-401',
+        electric_meter_installed_date: '2026-12-06',
+        electric_meter_image_url: 'https://cdn.example.com/meters/elec-40.png',
+      },
+      {
+        id: 'A6-41',
+        plot_name: '41',
+        project_name: 'ไอลิน6',
+        house_type_id: 'ht1',
+        is_completed: false,
+        water_meter_status: 'Paid',
+        water_meter_image_url: null,
+        electric_meter_status: 'NotStarted',
+        electric_meter_image_url: null,
+      },
+    );
+
+    // Selected plots /มิเตอร์น้ำ ไอลิน6 40,41
+    const waterReport = buildAdminDocReport(raw, 'water_meter', 'ไอลิน6 40,41', '2026-12-08');
+    const waterText = formatAdminDocCommand(waterReport);
+    expect(waterText).toContain('แปลง 40: ติดตั้งแล้ว [เลข: W-401] 📸');
+    expect(waterText).toContain('มีรูปถ่ายมิเตอร์น้ำประปา: 1 แปลง (ดูการ์ดรูปด้านล่าง)');
+
+    const waterFlex = formatAdminDocPhotoFlex(waterReport);
+    expect(waterFlex).not.toBeNull();
+    expect(waterFlex?.type).toBe('flex');
+    expect(waterFlex?.altText).toContain('มิเตอร์น้ำ');
+    const waterBubbles = (waterFlex?.contents as { contents: Array<{ hero: { url: string } }> }).contents;
+    expect(waterBubbles).toHaveLength(1);
+    expect(waterBubbles[0].hero.url).toBe('https://cdn.example.com/meters/water-40.jpg');
+
+    // Whole project /มิเตอร์ไฟ ไอลิน6
+    const elecReport = buildAdminDocReport(raw, 'electric_meter', 'ไอลิน6', '2026-12-08');
+    const elecText = formatAdminDocCommand(elecReport);
+    expect(elecText).toContain('มีรูปถ่ายมิเตอร์ไฟฟ้า: 1 แปลง (ดูการ์ดรูปด้านล่าง)');
+    const elecFlex = formatAdminDocPhotoFlex(elecReport);
+    expect(elecFlex).not.toBeNull();
+    const elecBubbles = (elecFlex?.contents as { contents: Array<{ hero: { url: string } }> }).contents;
+    expect(elecBubbles).toHaveLength(1);
+    expect(elecBubbles[0].hero.url).toBe('https://cdn.example.com/meters/elec-40.png');
+
+    // Non-meter doc (/ทะเบียนบ้าน) returns null flex
+    const regReport = buildAdminDocReport(raw, 'registration', 'ไอลิน6 40', '2026-12-08');
+    expect(formatAdminDocPhotoFlex(regReport)).toBeNull();
   });
 });

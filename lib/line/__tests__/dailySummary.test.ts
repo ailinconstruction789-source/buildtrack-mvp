@@ -13,6 +13,10 @@ import {
   splitLineTextMessages,
   verifyLineSignature,
 } from '../lineMessagingClient';
+import {
+  buildDailyPhotosFlexMessage,
+  extractValidLinePhotoUrls,
+} from '../linePhotoFlex';
 import { GET as cronGet } from '@/app/api/cron/line-daily-summary/route';
 
 function createEmptyRawData(): DailySummaryRawData {
@@ -474,6 +478,135 @@ describe('computeDailySummaryReport & formatDailySummaryText', () => {
     // Privacy: no customer names exposed
     expect(text).not.toContain('ลูกค้าซื้อวันนี้');
     expect(text).not.toContain('ลูกค้าเช่าวันนี้');
+  });
+
+  it('collects today site, QC, and open-sales handover defect photos with round-robin diversity and valid Flex Carousel', async () => {
+    const plot1Urls = Array.from({ length: 11 }, (_, idx) => `https://cdn.example.com/a6-10/p${idx + 1}.jpg`);
+    const raw: DailySummaryRawData = {
+      ...createEmptyRawData(),
+      projects: [
+        { name: 'ไอลิน6', is_closed: false, is_external: false },
+        { name: 'ไอลิน 4', is_closed: false, is_external: false },
+        { name: 'บ้านคุณโอ', is_closed: false, is_external: true },
+      ],
+      plots: [
+        { id: 'A6-10', plot_name: '10', project_name: 'ไอลิน6', house_type_id: 'ht1', is_completed: false, foreman_name: 'ช่างต้น' },
+        { id: 'A6-11', plot_name: '11', project_name: 'ไอลิน6', house_type_id: 'ht1', is_completed: false, foreman_name: 'ช่างเอก' },
+        { id: 'A4-52', plot_name: '52', project_name: 'ไอลิน 4', house_type_id: 'ht1', is_completed: false, handover_foreman_name: 'ช่างบอย' },
+        { id: 'EXT-1', plot_name: 'O-1', project_name: 'บ้านคุณโอ', house_type_id: 'ht1', is_completed: false },
+      ],
+      taskTemplates: [
+        { id: 't1', house_type_id: 'ht1', task_name: 'งานทาสีภายนอก', cost: 100, is_progress_counted: true },
+      ],
+      todayUpdates: [
+        {
+          plot_id: 'A6-10',
+          task_template_id: 't1',
+          progress: 80,
+          action: 'อัปเดตงาน',
+          role: 'Foreman',
+          created_at: '2026-12-08T14:25:00+07:00',
+          is_worker_present: true,
+          // 11 valid jpgs + 1 invalid pdf + 1 http link (non-https)
+          image_url: [...plot1Urls, 'https://cdn.example.com/doc.pdf', 'http://insecure.example.com/x.jpg'].join(','),
+        },
+        {
+          plot_id: 'A6-11',
+          task_template_id: 't1',
+          progress: 100,
+          action: 'QC อนุมัติผ่าน',
+          role: 'QC',
+          created_at: '2026-12-08T15:00:00+07:00',
+          image_url: 'https://cdn.example.com/ไอลิน6/qc-11.png',
+        },
+      ],
+      qcInspections: [
+        {
+          id: 'qi-11',
+          plot_id: 'A6-11',
+          task_template_id: 't1',
+          document_status: 'approved',
+          inspection_result: 'pass',
+          approved_at: '2026-12-08T15:00:00+07:00',
+          // Same URL as task_update -> must be deduplicated!
+          photo_urls: ['https://cdn.example.com/ไอลิน6/qc-11.png'],
+        },
+      ],
+      defects: [
+        {
+          id: 'def-a4',
+          plot_id: 'A4-52',
+          description: 'เก็บสีบัวพื้นห้องรับแขก',
+          status: 'in_progress',
+          progress: 70,
+          created_at: '2026-12-07T10:00:00+07:00',
+        },
+        {
+          id: 'def-ext',
+          plot_id: 'EXT-1',
+          description: 'งานนอกโครงการ',
+          status: 'open',
+          created_at: '2026-12-08T10:00:00+07:00',
+          image_url: 'https://cdn.example.com/ext.jpg',
+        },
+      ],
+      defectUpdates: [
+        {
+          id: 'du-1',
+          defect_id: 'def-a4',
+          progress: 90,
+          created_by: 'ช่างบอย',
+          created_at: '2026-12-08T16:10:00+07:00',
+          image_urls: 'https://cdn.example.com/a4-52/defect-fix.jpg',
+        },
+      ],
+    };
+
+    // URL validator sanity check
+    expect(extractValidLinePhotoUrls('https://a.com/x.jpg, https://a.com/y.pdf, http://a.com/z.jpg, https://a.com/k.heic')).toEqual([
+      'https://a.com/x.jpg',
+    ]);
+
+    const report = computeDailySummaryReport(raw, {
+      reportDate: '2026-12-08',
+      appUrl: 'https://buildtrack-mvp-79c5.vercel.app',
+    });
+
+    // Total unique valid photos today = 11 (A6-10) + 1 (A6-11 deduplicated) + 1 (A4-52 defect) = 13 (EXT-1 excluded!)
+    expect(report.todayPhotos?.totalPhotosToday).toBe(13);
+    expect(report.todayPhotos?.uniquePlotsCount).toBe(3);
+    expect(report.todayPhotos?.items).toHaveLength(10);
+
+    // Round-robin guarantees ALL 3 plots (A4-52, A6-10, A6-11) are represented in the first 3 cards!
+    const first3Plots = report.todayPhotos?.items.slice(0, 3).map((i) => `${i.projectName}:${i.plotLabel}`);
+    expect(first3Plots).toEqual(['ไอลิน 4:52', 'ไอลิน6:10', 'ไอลิน6:11']);
+
+    const summaryText = formatDailySummaryText(report);
+    expect(summaryText).toContain('รูปอัปเดตวันนี้: 13 รูป (จาก 3 แปลง — ดูการ์ดรูปด้านล่าง)');
+
+    const flex = buildDailyPhotosFlexMessage(report.todayPhotos, report.reportDate, report.appUrl);
+    expect(flex).not.toBeNull();
+    expect(flex?.type).toBe('flex');
+    const carouselContents = (flex?.contents as { type: string; contents: unknown[] }).contents;
+    // 10 photo bubbles + 1 "+3 รูป" CTA bubble = 11 bubbles (<= 12 LINE limit)
+    expect(carouselContents).toHaveLength(11);
+
+    // Sending text + flex uses a SINGLE push API call with 2 message bubbles (no extra push quota!)
+    const mockFetch = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+    const sendRes = await pushLineTextMessage({
+      channelAccessToken: 'tok_abc',
+      to: 'Cgroup123',
+      text: summaryText,
+      extraMessages: flex ? [flex] : [],
+      fetchImpl: mockFetch as unknown as typeof fetch,
+    });
+    expect(sendRes.ok).toBe(true);
+    expect(sendRes.messageCount).toBe(2);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String(mockFetch.mock.calls[0][1]?.body));
+    expect(body.messages).toHaveLength(2);
+    expect(body.messages[0].type).toBe('text');
+    expect(body.messages[1].type).toBe('flex');
   });
 });
 

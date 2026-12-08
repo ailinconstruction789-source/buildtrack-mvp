@@ -100,6 +100,12 @@ export function formatDailySummaryText(report: DailySummaryReport): string {
 
   lines.push(...formatConstructionBlock(report.overallConstruction, constructionHeader));
 
+  if (report.todayPhotos && report.todayPhotos.totalPhotosToday > 0) {
+    lines.push(
+      `• 📸 รูปอัปเดตวันนี้: ${report.todayPhotos.totalPhotosToday} รูป (จาก ${report.todayPhotos.uniquePlotsCount} แปลง — ดูการ์ดรูปด้านล่าง)`,
+    );
+  }
+
   // Per-project compact breakdown when tracking multiple active construction projects (e.g., ไอลิน6 + ไอลิน7)
   if (!report.projectFilter && report.projectsConstruction.length > 1) {
     lines.push('📌 แยกรายโครงการ:');

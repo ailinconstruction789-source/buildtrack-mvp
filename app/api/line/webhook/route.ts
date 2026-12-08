@@ -22,6 +22,7 @@ import {
 } from '@/lib/line/lineCommands';
 import {
   formatAdminDocCommand,
+  formatAdminDocPhotoFlex,
   formatBookingsCommand,
   formatCompletedHousesCommand,
   formatDelayedPlotsCommand,
@@ -37,7 +38,9 @@ import {
 import {
   replyLineTextMessage,
   verifyLineSignature,
+  type LineMessage,
 } from '@/lib/line/lineMessagingClient';
+import { buildDailyPhotosFlexMessage } from '@/lib/line/linePhotoFlex';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -58,14 +61,23 @@ interface LineWebhookEvent {
   };
 }
 
-async function executeOperationalCommand(cmd: Exclude<ParsedLineCommand, { kind: 'help' } | { kind: 'group_id' }>): Promise<string> {
+interface OperationalCommandReply {
+  text: string;
+  extraMessages?: LineMessage[];
+}
+
+async function executeOperationalCommand(
+  cmd: Exclude<ParsedLineCommand, { kind: 'help' } | { kind: 'group_id' }>,
+): Promise<OperationalCommandReply> {
   if (cmd.kind === 'plot_detail' && !cmd.query.trim()) {
-    return formatPlotDetailCommand({
-      reportDate: '',
-      query: '',
-      matches: [],
-      totalMatched: 0,
-    });
+    return {
+      text: formatPlotDetailCommand({
+        reportDate: '',
+        query: '',
+        matches: [],
+        totalMatched: 0,
+      }),
+    };
   }
 
   const supabase = createLineSummarySupabaseClient();
@@ -78,30 +90,41 @@ async function executeOperationalCommand(cmd: Exclude<ParsedLineCommand, { kind:
         (process.env.VERCEL_PROJECT_PRODUCTION_URL
           ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
           : null);
-      return formatDailySummaryText(computeDailySummaryReport(raw, { appUrl }));
+      const report = computeDailySummaryReport(raw, { appUrl });
+      const flex = buildDailyPhotosFlexMessage(report.todayPhotos, report.reportDate, report.appUrl);
+      return {
+        text: formatDailySummaryText(report),
+        extraMessages: flex ? [flex] : [],
+      };
     }
     case 'qc':
-      return formatQcCommand(buildQcCommandReport(raw));
+      return { text: formatQcCommand(buildQcCommandReport(raw)) };
     case 'transfers':
-      return formatTransfersCommand(buildMonthlyTransfersReport(raw));
+      return { text: formatTransfersCommand(buildMonthlyTransfersReport(raw)) };
     case 'bookings':
-      return formatBookingsCommand(buildMonthlyBookingsReport(raw));
+      return { text: formatBookingsCommand(buildMonthlyBookingsReport(raw)) };
     case 'expected_transfers':
-      return formatExpectedTransfersCommand(buildExpectedTransfersReport(raw));
+      return { text: formatExpectedTransfersCommand(buildExpectedTransfersReport(raw)) };
     case 'handover_defects':
-      return formatHandoverDefectsCommand(buildHandoverDefectsReport(raw));
+      return { text: formatHandoverDefectsCommand(buildHandoverDefectsReport(raw)) };
     case 'delayed':
-      return formatDelayedPlotsCommand(buildDelayedPlotsReport(raw));
+      return { text: formatDelayedPlotsCommand(buildDelayedPlotsReport(raw)) };
     case 'stock':
-      return formatStockCommand(buildStockReport(raw));
+      return { text: formatStockCommand(buildStockReport(raw)) };
     case 'follow_up':
-      return formatFollowUpCommand(buildFollowUpReport(raw));
+      return { text: formatFollowUpCommand(buildFollowUpReport(raw)) };
     case 'plot_detail':
-      return formatPlotDetailCommand(buildPlotDetailReport(raw, cmd.query));
+      return { text: formatPlotDetailCommand(buildPlotDetailReport(raw, cmd.query)) };
     case 'completed_houses':
-      return formatCompletedHousesCommand(buildCompletedHousesReport(raw, cmd.rawArgs));
-    case 'admin_doc':
-      return formatAdminDocCommand(buildAdminDocReport(raw, cmd.docType, cmd.rawArgs));
+      return { text: formatCompletedHousesCommand(buildCompletedHousesReport(raw, cmd.rawArgs)) };
+    case 'admin_doc': {
+      const report = buildAdminDocReport(raw, cmd.docType, cmd.rawArgs);
+      const flex = formatAdminDocPhotoFlex(report);
+      return {
+        text: formatAdminDocCommand(report),
+        extraMessages: flex ? [flex] : [],
+      };
+    }
   }
 }
 
@@ -197,11 +220,12 @@ export async function POST(request: Request) {
     }
 
     try {
-      const replyText = await executeOperationalCommand(command);
+      const reply = await executeOperationalCommand(command);
       await replyLineTextMessage({
         channelAccessToken,
         replyToken: event.replyToken,
-        text: replyText,
+        text: reply.text,
+        extraMessages: reply.extraMessages,
       });
       handled++;
     } catch (err: unknown) {

@@ -24,6 +24,7 @@ import {
 } from '@/lib/line/lineCommands';
 import {
   formatAdminDocCommand,
+  formatAdminDocPhotoFlex,
   formatBookingsCommand,
   formatCompletedHousesCommand,
   formatDelayedPlotsCommand,
@@ -36,6 +37,7 @@ import {
   formatStockCommand,
   formatTransfersCommand,
 } from '@/lib/line/lineCommandFormatters';
+import { buildDailyPhotosFlexMessage } from '@/lib/line/linePhotoFlex';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -171,7 +173,18 @@ async function runDryRunCommandPreview(
         projectFilter,
         appUrl,
       });
-      return { command: cmd.kind, message: formatDailySummaryText(report), report };
+      const flexCarousel = buildDailyPhotosFlexMessage(
+        report.todayPhotos,
+        report.reportDate,
+        report.appUrl,
+      );
+      return {
+        command: cmd.kind,
+        message: formatDailySummaryText(report),
+        photoCount: report.todayPhotos?.totalPhotosToday ?? 0,
+        flexCarousel,
+        report,
+      };
     }
     case 'qc': {
       const report = buildQcCommandReport(raw, dateParam);
@@ -215,7 +228,20 @@ async function runDryRunCommandPreview(
     }
     case 'admin_doc': {
       const report = buildAdminDocReport(raw, cmd.docType, cmd.rawArgs, dateParam);
-      return { command: `${cmd.kind}:${cmd.docType}`, message: formatAdminDocCommand(report), report };
+      const flexCarousel = formatAdminDocPhotoFlex(report);
+      const photoItems =
+        report.mode === 'selected_plots'
+          ? report.selectedItems.filter((i) => i.found && Boolean(i.imageUrl))
+          : [...report.doneItems, ...report.paidItems, ...report.inProgressItems].filter((i) =>
+              Boolean(i.imageUrl),
+            );
+      return {
+        command: `${cmd.kind}:${cmd.docType}`,
+        message: formatAdminDocCommand(report),
+        photoCount: photoItems.length,
+        flexCarousel,
+        report,
+      };
     }
   }
 }

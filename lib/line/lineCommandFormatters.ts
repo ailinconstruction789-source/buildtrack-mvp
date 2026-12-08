@@ -1,4 +1,6 @@
 import { formatThaiShortDate } from './bangkokDate';
+import type { LineFlexMessage } from './lineMessagingClient';
+import { buildMeterPhotosFlexMessage, type MeterPhotoCardInput } from './linePhotoFlex';
 import type {
   AdminDocReport,
   AdminDocType,
@@ -570,9 +572,17 @@ export function formatAdminDocCommand(r: AdminDocReport): string {
         continue;
       }
       const meterPart = item.meterNo ? ` [เลข: ${item.meterNo}]` : '';
+      const photoPart = meta.isMeter && item.imageUrl ? ' 📸' : '';
       lines.push(
-        `  ${item.docIcon} แปลง ${item.plotLabel}: ${item.docStatusLabel}${meterPart} | ${formatConstructionTag(item.isHouseCompleted, item.actualPct)}`,
+        `  ${item.docIcon} แปลง ${item.plotLabel}: ${item.docStatusLabel}${meterPart}${photoPart} | ${formatConstructionTag(item.isHouseCompleted, item.actualPct)}`,
       );
+    }
+
+    const photoCount = meta.isMeter
+      ? r.selectedItems.filter((i) => i.found && Boolean(i.imageUrl)).length
+      : 0;
+    if (photoCount > 0) {
+      lines.push('', `📸 มีรูปถ่าย${meta.title}: ${photoCount} แปลง (ดูการ์ดรูปด้านล่าง)`);
     }
 
     return lines.join('\n');
@@ -591,6 +601,14 @@ export function formatAdminDocCommand(r: AdminDocReport): string {
     `${meta.icon} สถานะ${meta.title} | โครงการ ${r.projectName} (${dateLabel})`,
     `• ${summaryParts.join(' | ')} (รวม ${r.totalPlotsInProject} แปลง)`,
   ];
+
+  const allPhotoCount = meta.isMeter
+    ? [...r.doneItems, ...r.paidItems, ...r.inProgressItems].filter((i) => Boolean(i.imageUrl))
+        .length
+    : 0;
+  if (allPhotoCount > 0) {
+    lines.push(`• 📸 มีรูปถ่าย${meta.title}: ${allPhotoCount} แปลง (ดูการ์ดรูปด้านล่าง)`);
+  }
 
   if (r.doneItems.length > 0) {
     const doneCompleted = r.doneItems.filter((i) => i.isHouseCompleted);
@@ -639,4 +657,34 @@ export function formatAdminDocCommand(r: AdminDocReport): string {
   }
 
   return lines.join('\n');
+}
+
+/**
+ * Builds an optional Flex Message Carousel of meter installation photos for `/มิเตอร์น้ำ` and `/มิเตอร์ไฟ`.
+ * Returns `null` for non-meter commands or when no plots have meter photos.
+ */
+export function formatAdminDocPhotoFlex(r: AdminDocReport): LineFlexMessage | null {
+  if (!r.projectName) return null;
+  if (r.docType !== 'water_meter' && r.docType !== 'electric_meter') return null;
+
+  const sourceItems =
+    r.mode === 'selected_plots'
+      ? r.selectedItems.filter((i) => i.found && Boolean(i.imageUrl))
+      : [...r.doneItems, ...r.paidItems, ...r.inProgressItems].filter((i) => Boolean(i.imageUrl));
+
+  if (sourceItems.length === 0) return null;
+
+  const cards: MeterPhotoCardInput[] = sourceItems.map((item) => ({
+    projectName: r.projectName as string,
+    plotLabel: item.plotLabel,
+    meterType: r.docType as 'water_meter' | 'electric_meter',
+    statusLabel: item.docStatusLabel,
+    meterNo: item.meterNo,
+    docDate: item.docDate,
+    isHouseCompleted: item.isHouseCompleted,
+    actualPct: item.actualPct,
+    imageUrl: item.imageUrl as string,
+  }));
+
+  return buildMeterPhotosFlexMessage(cards, r.projectName, r.docType);
 }

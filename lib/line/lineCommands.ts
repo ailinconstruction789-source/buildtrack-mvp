@@ -23,6 +23,7 @@ import {
   type RawSaleRow,
 } from './dailySummaryData';
 import { buildUnifiedBookingRecords } from './lineBookings';
+import { extractValidLinePhotoUrls } from './linePhotoFlex';
 
 export type AdminDocType = 'permit' | 'registration' | 'water_meter' | 'electric_meter';
 
@@ -327,6 +328,7 @@ export interface AdminDocPlotItem {
   docIcon: string;
   docDate: string | null;
   meterNo: string | null;
+  imageUrl?: string | null;
   isHouseCompleted: boolean;
   actualPct: number;
 }
@@ -1779,6 +1781,13 @@ export function buildAdminDocReport(
     const { actualPct } = calcProgress(plot);
     const isHouseCompleted = isHouseConstructionCompleted(plot, actualPct);
     const doc = evaluateAdminDocStatus(plot, docType);
+    const rawImg =
+      docType === 'water_meter'
+        ? plot.water_meter_image_url
+        : docType === 'electric_meter'
+          ? plot.electric_meter_image_url
+          : null;
+    const imageUrl = extractValidLinePhotoUrls(rawImg)[0] || null;
     return {
       plotLabel: String(plot.plot_name || plot.id),
       found: true,
@@ -1787,6 +1796,7 @@ export function buildAdminDocReport(
       docIcon: doc.icon,
       docDate: doc.date,
       meterNo: doc.meterNo,
+      imageUrl,
       isHouseCompleted,
       actualPct: isHouseCompleted ? 100 : Math.round(actualPct),
     };
@@ -1805,6 +1815,7 @@ export function buildAdminDocReport(
             docIcon: '❓',
             docDate: null,
             meterNo: null,
+            imageUrl: null,
             isHouseCompleted: false,
             actualPct: 0,
           };
