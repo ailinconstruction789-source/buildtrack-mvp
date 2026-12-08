@@ -6,6 +6,7 @@ import SalesOverlay from './SalesOverlay';
 import SalesDefectTrackerModal from './SalesDefectTrackerModal';
 import { useSalesWorkspaceMode } from './SalesWorkspaceModeProvider';
 import { transferForecastRecord } from '@/lib/sales/transferForecastRecord';
+import { partitionPlotPromotions } from '@/lib/promotions/transferPromotions';
 
 interface WaitingForTransferDetailsProps {
   plots: any[];
@@ -143,10 +144,10 @@ export default function WaitingForTransferDetails({ plots, carriedOverPlots = EM
           setDefectUpdatesMap(duMap);
         }
 
-        // fetch plot_promotions for freebies status
+        // fetch plot_promotions for freebies & transfer-conditioned promotions status
         const { data: promotionsData } = await supabase
           .from('plot_promotions')
-          .select('id, plot_id, category, item_name, quantity, status, delivery_date, remarks')
+          .select('*')
           .in('plot_id', plotIds);
 
         const promoMap: Record<string, any[]> = {};
@@ -362,11 +363,38 @@ export default function WaitingForTransferDetails({ plots, carriedOverPlots = EM
           const totalDefectsCount = plotDefects.length;
           const defectFixPercent = totalDefectsCount > 0 ? Math.round((completedDefectsCount / totalDefectsCount) * 100) : 0;
 
-          // Freebie / Promotion Stats for this plot
+          // Freebie / Promotion Stats for this plot (partitioned cleanly: regular freebies vs booking discounts vs transfer-conditioned promos)
           const plotPromotions = promotionsMap[plot.id] || promotionsMap[plot.plot_name] || [];
-          const totalPromos = plotPromotions.length;
-          const installedPromos = plotPromotions.filter(p => p.status === 'installed').length;
-          const deliveredPromos = plotPromotions.filter(p => p.status === 'delivered').length;
+          const promoDateAnchors = {
+            bookingDate:
+              (currentRecord as any)?.bookingDate ||
+              (currentRecord as any)?.bookedAt ||
+              (currentRecord as any)?.createdDate ||
+              (plot as any).activeSale?.bookedAt ||
+              (plot as any).activeSale?.bookingDate ||
+              (plot as any).activeSale?.createdAt ||
+              (plot as any).booking_date ||
+              null,
+            contractDate:
+              (currentRecord as any)?.contractDate ||
+              (currentRecord as any)?.contractedAt ||
+              (plot as any).activeSale?.contractedAt ||
+              null,
+            loanApprovedDate:
+              (currentRecord as any)?.loanApprovedDate ||
+              (currentRecord as any)?.loanApprovedAt ||
+              (plot as any).activeSale?.loanApprovedAt ||
+              null,
+            referenceDate:
+              rawActual && rawActual !== 'ยังไม่โอน' && rawActual !== 'โอนแล้ว'
+                ? rawActual
+                : null,
+          };
+          const partitionedPromos = partitionPlotPromotions(plotPromotions, promoDateAnchors);
+          const regularFreebies = partitionedPromos.regularFreebies;
+          const totalPromos = regularFreebies.length;
+          const installedPromos = regularFreebies.filter(p => p.status === 'installed').length;
+          const deliveredPromos = regularFreebies.filter(p => p.status === 'delivered').length;
           const promoPercent = totalPromos > 0 ? Math.round(((installedPromos + (deliveredPromos * 0.5)) / totalPromos) * 100) : 0;
           
           return (
@@ -630,7 +658,7 @@ export default function WaitingForTransferDetails({ plots, carriedOverPlots = EM
                   </div>
                 </div>
 
-                {/* 🎁 🌟 SECTION: สถานะของแถมโครงการ (Promotions Status) 🌟 */}
+                {/* 🎁 🌟 SECTION: สถานะของแถมโครงการ & โปรเงื่อนไขวันโอน (Promotions Status) 🌟 */}
                 <div className="bg-[#fcfbfa] p-4 rounded-xl border border-amber-200/80 shadow-2xs space-y-3">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-amber-100 pb-2.5">
                     <h4 className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
@@ -638,9 +666,15 @@ export default function WaitingForTransferDetails({ plots, carriedOverPlots = EM
                       สถานะของแถมโครงการ (Promotions)
                     </h4>
 
-                    {totalPromos === 0 ? (
+                    {partitionedPromos.legacyFullCashRow ? (
+                      <span className="text-[11px] font-black text-emerald-900 bg-emerald-100 px-3 py-1 rounded-xl border border-emerald-300 flex items-center gap-1.5 shadow-2xs w-fit">
+                        💵 บ้านเปล่า (เปลี่ยนของแถมเป็นส่วนลดเงินสด)
+                      </span>
+                    ) : totalPromos === 0 ? (
                       <span className="text-[10px] font-bold text-slate-400 bg-slate-100 px-2.5 py-0.5 rounded-lg border border-slate-200 w-fit">
-                        ⚪ แปลงนี้ไม่ได้เลือกรายการของแถม
+                        {partitionedPromos.transferConditioned.length > 0 || partitionedPromos.bookingDayDiscounts.length > 0
+                          ? '⚪ ไม่มีของแถมมาตรฐาน (มีเฉพาะส่วนลด/โปรเงื่อนไขโอน)'
+                          : '⚪ แปลงนี้ไม่ได้เลือกรายการของแถม'}
                       </span>
                     ) : promoPercent === 100 ? (
                       <span className="text-[11px] font-black text-emerald-900 bg-emerald-100 px-3 py-1 rounded-xl border border-emerald-300 flex items-center gap-1.5 shadow-2xs w-fit">
@@ -669,11 +703,11 @@ export default function WaitingForTransferDetails({ plots, carriedOverPlots = EM
                         ></div>
                       </div>
 
-                      {/* Item badges listing with statuses */}
+                      {/* Regular Physical Freebies listing with statuses */}
                       <div className="flex flex-wrap gap-1.5 pt-1">
-                        {plotPromotions.map((p, idx) => (
+                        {regularFreebies.map((p, idx) => (
                           <span 
-                            key={idx}
+                            key={p.id || idx}
                             className={`text-[11px] font-extrabold px-2.5 py-1 rounded-xl border flex items-center gap-1.5 shadow-2xs transition-transform hover:scale-105 ${
                               p.status === 'installed' 
                                 ? 'bg-emerald-50 text-emerald-950 border-emerald-300' 
@@ -685,15 +719,107 @@ export default function WaitingForTransferDetails({ plots, carriedOverPlots = EM
                           >
                             <span>{p.status === 'installed' ? '🟢' : p.status === 'delivered' ? '🟡' : '🔴'}</span>
                             <span>{p.item_name}</span>
-                            {p.quantity > 1 && <span className="text-[10px] font-black opacity-75">({p.quantity} ชิ้น)</span>}
+                            {(p.quantity || 1) > 1 && <span className="text-[10px] font-black opacity-75">({p.quantity} ชิ้น)</span>}
                           </span>
                         ))}
                       </div>
                     </div>
-                  ) : (
+                  ) : !partitionedPromos.legacyFullCashRow &&
+                    partitionedPromos.bookingDayDiscounts.length === 0 &&
+                    partitionedPromos.transferConditioned.length === 0 ? (
                     <p className="text-xs text-slate-400 font-bold italic py-0.5">
                       ยังไม่ได้ระบุรายการของแถมสำหรับแปลงนี้ในระบบ
                     </p>
+                  ) : null}
+
+                  {/* 🔥 Booking-Day Discounts (Already deducted on booking day — kept out of physical freebie %) */}
+                  {partitionedPromos.bookingDayDiscounts.length > 0 && (
+                    <div className="pt-2 border-t border-amber-100/80 flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] font-black text-rose-700 uppercase">ส่วนลดวันจอง:</span>
+                      {partitionedPromos.bookingDayDiscounts.map((d, idx) => (
+                        <span
+                          key={d.id || idx}
+                          className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-rose-50 text-rose-900 border border-rose-200"
+                          title={d.remarks || d.item_name || ''}
+                        >
+                          🔥 {d.item_name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* ⏳ Transfer-Conditioned Promotions (Countdown & Deadline Tracker) */}
+                  {partitionedPromos.transferConditioned.length > 0 && (
+                    <div className="pt-2.5 border-t border-amber-200/80 space-y-2">
+                      <div className="flex items-center justify-between flex-wrap gap-1">
+                        <span className="text-[11px] font-black text-indigo-950 flex items-center gap-1.5">
+                          <Clock size={13} className="text-indigo-600" />
+                          โปรเงื่อนไขวันโอน (ตรวจสิทธิ์ ณ วันโอน • {partitionedPromos.transferConditioned.length} รายการ)
+                        </span>
+                        <span className="text-[10px] font-bold text-indigo-700">
+                          ยังไม่หักราคา / รอตรวจวันโอนจริง
+                        </span>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        {partitionedPromos.transferConditioned.map((tp, idx) => {
+                          const badgeStyle =
+                            tp.eligibility === 'approved'
+                              ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                              : tp.eligibility === 'forfeited'
+                              ? 'bg-slate-200 text-slate-600 border-slate-300 line-through'
+                              : tp.eligibility === 'expired'
+                              ? 'bg-rose-100 text-rose-900 border-rose-300'
+                              : tp.eligibility === 'urgent'
+                              ? 'bg-amber-100 text-amber-950 border-amber-300'
+                              : tp.eligibility === 'on_track'
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-indigo-50 text-indigo-800 border-indigo-200';
+
+                          return (
+                            <div
+                              key={tp.row.id || idx}
+                              className={`p-2.5 rounded-xl border bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                                tp.eligibility === 'forfeited'
+                                  ? 'border-slate-200 opacity-70'
+                                  : tp.eligibility === 'expired'
+                                  ? 'border-rose-200 bg-rose-50/30'
+                                  : tp.eligibility === 'urgent'
+                                  ? 'border-amber-300 bg-amber-50/30'
+                                  : 'border-indigo-200/80'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-xs font-black text-slate-900">
+                                    {tp.isCashOrDiscount ? '💵' : '🎁'} {tp.row.item_name}
+                                  </span>
+                                  {tp.cashValue > 0 && (
+                                    <span className="text-[10px] font-black text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                                      ฿{tp.cashValue.toLocaleString('th-TH')}
+                                    </span>
+                                  )}
+                                  {!tp.isCashOrDiscount && tp.row.category && (
+                                    <span className="text-[10px] font-bold text-slate-500">
+                                      [{tp.row.category}]
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[10px] font-bold text-slate-600 mt-0.5">
+                                  เงื่อนไข: {tp.conditionText}
+                                </p>
+                              </div>
+
+                              <span
+                                className={`text-[10px] font-black px-2.5 py-1 rounded-lg border shrink-0 w-fit ${badgeStyle}`}
+                              >
+                                {tp.statusBadgeText}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
                   )}
                 </div>
 

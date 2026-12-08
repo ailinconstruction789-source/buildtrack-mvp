@@ -197,6 +197,10 @@ const MapVisualizer = function MapVisualizer(props: MapVisualizerProps) {
             if (
               p.category === 'เปลี่ยนเป็นเงินสด' ||
               p.category === 'cash_discount' ||
+              p.category === 'ส่วนลดโปรโมชั่น' ||
+              p.section === 'discount' ||
+              p.claim_mode === 'discount' ||
+              p.status === 'forfeited' ||
               (p.item_name && p.item_name.includes('เปลี่ยนเป็นส่วนลดเงินสด'))
             ) {
               return;

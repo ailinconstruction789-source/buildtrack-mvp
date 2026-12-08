@@ -1,16 +1,52 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
-import { Gift, PlusCircle, CheckCircle2, Circle, Clock, Search, Trash2, Edit3, X, Loader2, Calendar, Package, Sparkles, Filter, Home, ChevronRight, Building2, CheckSquare, Square, Save, Layers, ListChecks, Check, Table, Grid, DollarSign } from 'lucide-react';
+import { Gift, PlusCircle, CheckCircle2, Circle, Clock, Search, Trash2, Edit3, X, Loader2, Calendar, Package, Sparkles, Filter, Home, ChevronRight, Building2, CheckSquare, Square, Save, Layers, ListChecks, Check, Table, Grid, DollarSign, Flame, RefreshCw, Lock, Unlock, Eye, EyeOff } from 'lucide-react';
 import AppCustomModal, { AppModalConfig } from './AppCustomModal';
 import SalesOverlay from './sales/SalesOverlay';
+import PromotionSetManager from './PromotionSetManager';
+import type { ProjectPromotion, PromotionBookingChoice } from '@/types/promotions';
+import {
+  detectFloorCountFromPlot,
+  isPartialPromoDiscountRow,
+} from '@/lib/promotions/promotionCatalog';
+import {
+  DEFAULT_PROJECT_PROMOTIONS,
+  getActivePromotionsForBooking,
+} from '@/lib/promotions/projectPromotions';
+import { loadProjectPromotions } from '@/lib/promotions/projectPromotionsService';
+import { formatConditionLabel } from '@/lib/promotions/conditionBuilder';
+import {
+  isApprovedTransferPromoRow,
+  isForfeitedPromoRow,
+  isTransferConditionedPromoRow,
+} from '@/lib/promotions/transferPromotions';
+import {
+  buildDynamicMatrixRoomGroups,
+  filterNonEmptyMatrixColumns,
+  hasSecondaryFurnitureDiscount,
+  inferPlotPromoChoicesFromRows,
+  inferPromoRowTierBadge,
+  isFurnitureOrCurtainMatrixItem,
+  isPlotBookedOrAssigned,
+  summarizePlotPromosForMatrix,
+} from '@/lib/promotions/matrixAndPlotPromos';
 
-// 🏠 Standard Room Categories & Master Catalog
+// 🏠 Standard Room Categories & Master Catalog (Updated Fridge Sizes: 1F 8.3 คิว / 2F 13.1 คิว)
 const ROOM_GROUPS: { room: string; icon: string; items: { category: string; item_name: string; quantity: number }[] }[] = [
   {
     room: 'ทั้งหลัง',
     icon: '🪟',
     items: [
-      { category: 'ทั้งหลัง', item_name: 'ผ้าม่านกัน UV ทั้งหลัง', quantity: 1 }
+      { category: 'ทั้งหลัง', item_name: 'ผ้าม่านกัน UV ทั้งหลัง', quantity: 1 },
+      { category: 'ทั้งหลัง', item_name: 'เฟอร์นิเจอร์ + ผ้าม่านทั้งหลัง (ไม่มีแอร์)', quantity: 1 }
+    ]
+  },
+  {
+    room: 'ครัว & เฟอร์นิเจอร์',
+    icon: '🍳',
+    items: [
+      { category: 'ครัว & เฟอร์นิเจอร์', item_name: 'เตาแก๊ส + เครื่องดูดควัน Hafele', quantity: 1 },
+      { category: 'ครัว & เฟอร์นิเจอร์', item_name: 'เคาน์เตอร์ครัว', quantity: 1 }
     ]
   },
   {
@@ -47,7 +83,8 @@ const ROOM_GROUPS: { room: string; icon: string; items: { category: string; item
       { category: 'เครื่องใช้ไฟฟ้า', item_name: 'แอร์ 18,000 BTU', quantity: 1 },
       { category: 'เครื่องใช้ไฟฟ้า', item_name: 'แอร์ 12,000 BTU', quantity: 2 },
       { category: 'เครื่องใช้ไฟฟ้า', item_name: 'Smart TV ขนาด 55 นิ้ว', quantity: 1 },
-      { category: 'เครื่องใช้ไฟฟ้า', item_name: 'ตู้เย็น ขนาด 14.1 คิว / 6.9 คิว', quantity: 1 }
+      { category: 'เครื่องใช้ไฟฟ้า', item_name: 'ตู้เย็น ขนาด 8.3 คิว (บ้านชั้นเดียว)', quantity: 1 },
+      { category: 'เครื่องใช้ไฟฟ้า', item_name: 'ตู้เย็น ขนาด 13.1 คิว (บ้านสองชั้น)', quantity: 1 }
     ]
   },
   {
@@ -56,7 +93,15 @@ const ROOM_GROUPS: { room: string; icon: string; items: { category: string; item
     items: [
       { category: 'ภายนอกบ้าน & ของแถมพิเศษ', item_name: 'จัดสวน + ปูหญ้าสนาม', quantity: 1 },
       { category: 'ภายนอกบ้าน & ของแถมพิเศษ', item_name: 'ปั๊มน้ำ + ถังเก็บน้ำ', quantity: 1 },
-      { category: 'ภายนอกบ้าน & ของแถมพิเศษ', item_name: 'iPhone 15 Pro Max', quantity: 1 }
+      { category: 'ภายนอกบ้าน & ของแถมพิเศษ', item_name: 'เคลือบทรายล้าง', quantity: 1 },
+      { category: 'ภายนอกบ้าน & ของแถมพิเศษ', item_name: 'ตู้ไปรษณีย์พร้อมเลขที่บ้าน', quantity: 1 }
+    ]
+  },
+  {
+    room: 'ค่าใช้จ่ายวันโอน & ส่วนกลาง',
+    icon: '🎁',
+    items: [
+      { category: 'ค่าใช้จ่ายวันโอน & ส่วนกลาง', item_name: 'ฟรีค่าส่วนกลาง', quantity: 1 }
     ]
   }
 ];
@@ -81,6 +126,9 @@ export const normalizePromoToCanonical = (
 
   if (name === 'ผ้าม่านกัน UV ทั้งหลัง' || name.includes('ผ้าม่านกัน UV')) {
     return { category: 'ทั้งหลัง', item_name: 'ผ้าม่านกัน UV ทั้งหลัง' };
+  }
+  if (name.includes('เฟอร์นิเจอร์ + ผ้าม่านทั้งหลัง')) {
+    return { category: 'ทั้งหลัง', item_name: 'เฟอร์นิเจอร์ + ผ้าม่านทั้งหลัง (ไม่มีแอร์)' };
   }
   if (name === 'ชุดโซฟาห้องโถง + โต๊ะกลาง') {
     return { category: 'ห้องโถง / Living Room', item_name: 'ชุดโซฟาห้องโถง + โต๊ะกลาง' };
@@ -109,27 +157,70 @@ export const normalizePromoToCanonical = (
   if (name === 'โต๊ะเครื่องแป้ง (ห้องนอน 2)' || (name === 'โต๊ะเครื่องแป้ง' && cat === 'ห้องนอน 2')) {
     return { category: 'ห้องนอน 2', item_name: 'โต๊ะเครื่องแป้ง' };
   }
-  if (name === 'แอร์ 18,000 BTU (ห้องโถง)' || name === 'แอร์ 18,000 BTU') {
+  if (
+    name === 'แอร์ 18,000 BTU (ห้องโถง)' ||
+    name === 'แอร์ 18,000 BTU' ||
+    name === 'แอร์ ขนาด 18,000 BTU' ||
+    name.startsWith('แอร์ ขนาด 18,000 BTU')
+  ) {
     return { category: 'เครื่องใช้ไฟฟ้า', item_name: 'แอร์ 18,000 BTU' };
   }
-  if (name === 'แอร์ 12,000 BTU (ห้องนอน)' || name === 'แอร์ 12,000 BTU') {
+  if (
+    name === 'แอร์ 12,000 BTU (ห้องนอน)' ||
+    name === 'แอร์ 12,000 BTU' ||
+    name === 'แอร์ ขนาด 12,000 BTU' ||
+    name.startsWith('แอร์ ขนาด 12,000 BTU')
+  ) {
     return { category: 'เครื่องใช้ไฟฟ้า', item_name: 'แอร์ 12,000 BTU' };
   }
-  if (name === 'Smart TV ขนาด 55 นิ้ว') {
+  if (name === 'Smart TV ขนาด 55 นิ้ว' || name === 'Smart TV 55 นิ้ว') {
     return { category: 'เครื่องใช้ไฟฟ้า', item_name: 'Smart TV ขนาด 55 นิ้ว' };
   }
-  if (name === 'ตู้เย็น 2 ประตู (14.1 คิว)' || name === 'ตู้เย็น ขนาด 14.1 คิว / 6.9 คิว') {
-    return { category: 'เครื่องใช้ไฟฟ้า', item_name: 'ตู้เย็น ขนาด 14.1 คิว / 6.9 คิว' };
+  if (name.includes('8.3 คิว') || name.includes('6.6 q') || name.includes('6.9 คิว')) {
+    return { category: 'เครื่องใช้ไฟฟ้า', item_name: 'ตู้เย็น ขนาด 8.3 คิว (บ้านชั้นเดียว)' };
   }
-  if (name === 'จัดสวนปูหญ้าสนามรอบบ้าน' || name === 'จัดสวน + ปูหญ้าสนาม') {
+  if (
+    name.includes('13.1 คิว') ||
+    name === 'ตู้เย็น 2 ประตู (14.1 คิว)' ||
+    name === 'ตู้เย็น ขนาด 14.1 คิว / 6.9 คิว'
+  ) {
+    return { category: 'เครื่องใช้ไฟฟ้า', item_name: 'ตู้เย็น ขนาด 13.1 คิว (บ้านสองชั้น)' };
+  }
+  if (
+    name === 'จัดสวนปูหญ้าสนามรอบบ้าน' ||
+    name === 'จัดสวน + ปูหญ้าสนาม' ||
+    name.startsWith('สนามหญ้า')
+  ) {
     return { category: 'ภายนอกบ้าน & ของแถมพิเศษ', item_name: 'จัดสวน + ปูหญ้าสนาม' };
   }
-  if (name === 'ปั๊มน้ำอัตโนมัติ + ถังเก็บน้ำ' || name === 'ปั๊มน้ำ + ถังเก็บน้ำ') {
+  if (
+    name === 'ปั๊มน้ำอัตโนมัติ + ถังเก็บน้ำ' ||
+    name === 'ปั๊มน้ำ + ถังเก็บน้ำ' ||
+    name.includes('ปั๊มน้ำ')
+  ) {
     return { category: 'ภายนอกบ้าน & ของแถมพิเศษ', item_name: 'ปั๊มน้ำ + ถังเก็บน้ำ' };
+  }
+  if (name.includes('เตาแก๊ส') || name.includes('เครื่องดูดควัน')) {
+    return { category: 'ครัว & เฟอร์นิเจอร์', item_name: 'เตาแก๊ส + เครื่องดูดควัน Hafele' };
+  }
+  if (name.includes('เคาน์เตอร์ครัว')) {
+    return { category: 'ครัว & เฟอร์นิเจอร์', item_name: 'เคาน์เตอร์ครัว' };
+  }
+  if (name.includes('เคลือบทรายล้าง')) {
+    return { category: 'ภายนอกบ้าน & ของแถมพิเศษ', item_name: 'เคลือบทรายล้าง' };
+  }
+  if (name.includes('ตู้ไปรษณีย์')) {
+    return { category: 'ภายนอกบ้าน & ของแถมพิเศษ', item_name: 'ตู้ไปรษณีย์พร้อมเลขที่บ้าน' };
+  }
+  if (name.includes('ฟรีค่าส่วนกลาง')) {
+    return { category: 'ค่าใช้จ่ายวันโอน & ส่วนกลาง', item_name: 'ฟรีค่าส่วนกลาง' };
   }
 
   if (ROOM_GROUPS.some(g => g.room === cat)) {
     return { category: cat, item_name: name };
+  }
+  if (cat === 'ห้องครัว') {
+    return { category: 'ครัว & เฟอร์นิเจอร์', item_name: name };
   }
   if (cat === 'เฟอร์นิเจอร์ & ห้องโถง' || cat === 'ทั่วไป') {
     return { category: 'ห้องโถง / Living Room', item_name: name };
@@ -137,7 +228,10 @@ export const normalizePromoToCanonical = (
   if (cat === 'ชุดห้องนอน') {
     return { category: 'ห้องนอนมาสเตอร์', item_name: name };
   }
-  if (cat === 'งานระบบ & ภายนอกบ้าน' || cat === 'โปรโมชั่นค่าใช้จ่ายวันโอน') {
+  if (cat === 'โปรโมชั่นค่าใช้จ่ายวันโอน' || cat === 'ค่าใช้จ่ายวันโอน & ส่วนกลาง') {
+    return { category: 'ค่าใช้จ่ายวันโอน & ส่วนกลาง', item_name: name };
+  }
+  if (cat === 'งานระบบ & ภายนอกบ้าน') {
     return { category: 'ภายนอกบ้าน & ของแถมพิเศษ', item_name: name };
   }
 
@@ -189,8 +283,25 @@ export default function HousePromotionsView({
     return p.project_name === selectedProjectName || p.project === selectedProjectName;
   });
 
-  // Main View Mode: 'matrix' or 'single'
-  const [viewMode, setViewMode] = useState<'matrix' | 'single'>('matrix');
+  // Main View Mode: 'matrix', 'single', or 'sets' (จัดการเซ็ตโปรโมชั่น 3 คอลัมน์)
+  const [viewMode, setViewMode] = useState<'matrix' | 'single' | 'sets'>('matrix');
+
+  // 3-Column Project Promotions catalog state
+  const [projectPromotions, setProjectPromotions] = useState<ProjectPromotion[]>(DEFAULT_PROJECT_PROMOTIONS);
+  const [promosNeedsMigration, setPromosNeedsMigration] = useState(false);
+  const [applyFloorCount, setApplyFloorCount] = useState<1 | 2>(1);
+  const [singlePromoChoices, setSinglePromoChoices] = useState<Record<string, PromotionBookingChoice>>({});
+  const singlePromoChoicesTouchedRef = useRef<boolean>(false);
+
+  const refreshProjectPromotions = useCallback(async () => {
+    const res = await loadProjectPromotions();
+    setProjectPromotions(res.promotions);
+    setPromosNeedsMigration(res.needsMigration);
+  }, []);
+
+  useEffect(() => {
+    refreshProjectPromotions();
+  }, [refreshProjectPromotions]);
 
   // Selected Plot State for Single Plot view
   const [selectedPlotId, setSelectedPlotId] = useState<string>(() => {
@@ -206,11 +317,33 @@ export default function HousePromotionsView({
   // Matrix All Promotions map: plot_id -> list of promotion items
   const [allProjectPromotions, setAllProjectPromotions] = useState<Record<string, any[]>>({});
 
+  // Dynamic Matrix & Checklist Room Groups (merges base catalog + project's 3-column promos + plot custom items)
+  const { roomGroups: activeRoomGroups, flatItems: activeMasterItems } = useMemo(
+    () =>
+      buildDynamicMatrixRoomGroups({
+        baseRoomGroups: ROOM_GROUPS,
+        projectPromotions,
+        selectedProjectName,
+        allProjectPlotPromotions: allProjectPromotions,
+        normalizeFn: normalizePromoToCanonical,
+      }),
+    [projectPromotions, selectedProjectName, allProjectPromotions]
+  );
+
+  // Active 3-Column Promotions for current project + selected floor (used in Single Plot Configurator)
+  const activePlotProjectPromos = useMemo(
+    () => getActivePromotionsForBooking(projectPromotions, selectedProjectName, applyFloorCount),
+    [projectPromotions, selectedProjectName, applyFloorCount]
+  );
+
   const [promotions, setPromotions] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [plotFilterQuery, setPlotFilterQuery] = useState('');
+  const [matrixPlotFilter, setMatrixPlotFilter] = useState<'with_promos' | 'booked_missing' | 'all'>('with_promos');
+  const [hideEmptyMatrixColumns, setHideEmptyMatrixColumns] = useState<boolean>(true);
+  const [matrixEditMode, setMatrixEditMode] = useState<boolean>(false);
   const [selectedRoomFilter, setSelectedRoomFilter] = useState('ทั้งหมด');
 
   // 💵 Cash Discount state for Single Plot View
@@ -365,7 +498,7 @@ export default function HousePromotionsView({
 
     // Populate Checklist State keyed by `${category}___${item_name}`
     const initialChecklist: Record<string, { included: boolean; quantity: number; category: string; remarks?: string }> = {};
-    ROOM_GROUPS.forEach(group => {
+    activeRoomGroups.forEach(group => {
       group.items.forEach(item => {
         const key = `${group.room}___${item.item_name}`;
         initialChecklist[key] = {
@@ -376,19 +509,22 @@ export default function HousePromotionsView({
       });
     });
 
-    currentItems.filter(item => !isCashDiscountPromo(item)).forEach(item => {
-      const norm = normalizePromoToCanonical(item.category, item.item_name);
-      const key = `${norm.category}___${norm.item_name}`;
-      initialChecklist[key] = {
-        included: true,
-        quantity: item.quantity || 1,
-        category: norm.category,
-        remarks: item.remarks || ''
-      };
-    });
+    currentItems
+      .filter(item => !isCashDiscountPromo(item) && !isPartialPromoDiscountRow(item) && !isForfeitedPromoRow(item))
+      .forEach(item => {
+        const norm = normalizePromoToCanonical(item.category, item.item_name);
+        const key = `${norm.category}___${norm.item_name}`;
+        initialChecklist[key] = {
+          included: true,
+          quantity: item.quantity || 1,
+          category: norm.category,
+          remarks: item.remarks || ''
+        };
+      });
 
     setChecklistState(initialChecklist);
-  }, [currentPlot?.id, allProjectPromotions]);
+    singlePromoChoicesTouchedRef.current = false;
+  }, [currentPlot?.id, allProjectPromotions, activeRoomGroups]);
 
   // Open Matrix Cell Confirmation Modal
   const openMatrixCellModal = (plotId: string, masterItem: any) => {
@@ -603,6 +739,7 @@ export default function HousePromotionsView({
       const unselectedItemIds = promotions
         .filter(p => {
           if (!p.id || String(p.id).startsWith('temp-')) return false;
+          if (isPartialPromoDiscountRow(p)) return false;
           if (isCashDiscountPromo(p)) return true;
           const norm = normalizePromoToCanonical(p.category, p.item_name);
           const normKey = `${norm.category}___${norm.item_name}`;
@@ -610,6 +747,53 @@ export default function HousePromotionsView({
           return !checklistState[normKey]?.included && !checklistState[rawKey]?.included;
         })
         .map(p => p.id);
+
+      // Reconcile Secondary & Special discount rows ONLY when user interacted with 3-column promo choices
+      if (singlePromoChoicesTouchedRef.current) {
+        const secondaryAndSpecial = [
+          ...activePlotProjectPromos.secondary,
+          ...activePlotProjectPromos.special,
+        ];
+        secondaryAndSpecial.forEach((promo) => {
+          const choice = singlePromoChoices[promo.id] || 'none';
+          const expectedDiscountName =
+            promo.reward_mode === 'discount_only'
+              ? promo.name
+              : `ส่วนลดไม่รับ ${promo.name}`;
+          const existingDiscountRow = promotions.find((p) => {
+            if (!isPartialPromoDiscountRow(p)) return false;
+            const pName = String(p.item_name || '').trim();
+            const pSet = String(p.promotion_set_name || '').trim();
+            return (
+              pSet === promo.name ||
+              pName === promo.name ||
+              pName === expectedDiscountName ||
+              (promo.tier === 'secondary' && (pName.includes('ไม่เอาเฟอร์') || pName.includes('ชุดเฟอร์นิเจอร์')))
+            );
+          });
+
+          if (choice === 'discount' && promo.discount_amount > 0) {
+            if (!existingDiscountRow) {
+              const condText = promo.condition_label || formatConditionLabel(promo.condition_config);
+              const timingText = promo.discount_timing === 'booking' ? 'ลดทันทีวันจอง' : 'เงื่อนไขวันโอน';
+              itemsToInsert.push({
+                plot_id: currentPlot.id,
+                category: 'ส่วนลดโปรโมชั่น',
+                item_name: expectedDiscountName,
+                quantity: 1,
+                status: promo.discount_timing === 'booking' ? 'installed' : 'pending',
+                delivery_date: promo.discount_timing === 'booking' ? nowIso : null,
+                remarks: `${condText ? `${condText} | ` : ''}${timingText} ฿${promo.discount_amount.toLocaleString('th-TH')} บาท`,
+                updated_at: nowIso,
+              });
+            }
+          } else if (existingDiscountRow?.id && !String(existingDiscountRow.id).startsWith('temp-')) {
+            if (!unselectedItemIds.includes(existingDiscountRow.id)) {
+              unselectedItemIds.push(existingDiscountRow.id);
+            }
+          }
+        });
+      }
 
       if (unselectedItemIds.length > 0) {
         const { error: delErr } = await supabase.from('plot_promotions').delete().in('id', unselectedItemIds);
@@ -626,9 +810,10 @@ export default function HousePromotionsView({
         if (insErr) throw insErr;
       }
 
+      singlePromoChoicesTouchedRef.current = false;
       await fetchAllProjectPromotions();
       setSingleActiveStep('tracker');
-      showAlert('บันทึกสำเร็จ', `บันทึกรายการของแถมที่แปลง ${currentPlot.id} ได้รับเรียบร้อยแล้วครับ!`, 'success');
+      showAlert('บันทึกสำเร็จ', `บันทึกรายการของแถมและโปรโมชั่นของแปลง ${currentPlot.id} เรียบร้อยแล้วครับ!`, 'success');
     } catch (e: any) {
       console.error('Save checklist error:', e);
       showAlert('เกิดข้อผิดพลาด', e?.message || `ไม่สามารถบันทึกรายการของแถมแปลง ${currentPlot.id} ได้`, 'danger');
@@ -845,39 +1030,243 @@ export default function HousePromotionsView({
     );
   };
 
-  // Filtered Matrix Plots
-  const filteredMatrixPlots = availablePlots.filter((p: any) => {
-    if (!plotFilterQuery) return true;
-    return p.id.toLowerCase().includes(plotFilterQuery.toLowerCase());
-  });
+  // Smart Plot Counts & Filtered Matrix Plots
+  const plotsWithPromosCount = useMemo(
+    () => availablePlots.filter((p: any) => (allProjectPromotions[p.id] || []).length > 0).length,
+    [availablePlots, allProjectPromotions]
+  );
 
-  // Exclude cash discount from standard freebies counts
-  const freebiePromotions = promotions.filter(p => !isCashDiscountPromo(p));
+  const bookedMissingPromosCount = useMemo(
+    () =>
+      availablePlots.filter(
+        (p: any) => isPlotBookedOrAssigned(p) && (allProjectPromotions[p.id] || []).length === 0
+      ).length,
+    [availablePlots, allProjectPromotions]
+  );
+
+  const filteredMatrixPlots = useMemo(() => {
+    return availablePlots.filter((p: any) => {
+      const hasPromos = (allProjectPromotions[p.id] || []).length > 0;
+      if (matrixPlotFilter === 'with_promos' && !hasPromos) return false;
+      if (matrixPlotFilter === 'booked_missing' && !(isPlotBookedOrAssigned(p) && !hasPromos)) {
+        return false;
+      }
+      if (plotFilterQuery.trim()) {
+        const q = plotFilterQuery.toLowerCase();
+        return (
+          String(p.id || '').toLowerCase().includes(q) ||
+          String(p.plot_name || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [availablePlots, allProjectPromotions, matrixPlotFilter, plotFilterQuery]);
+
+  // Visible Matrix Columns (hide unused columns by default for a compact, readable table)
+  const { roomGroups: visibleMatrixRoomGroups, flatItems: visibleMatrixItems } = useMemo(() => {
+    if (!hideEmptyMatrixColumns) {
+      return { roomGroups: activeRoomGroups, flatItems: activeMasterItems };
+    }
+    return filterNonEmptyMatrixColumns({
+      roomGroups: activeRoomGroups,
+      plotIds: availablePlots.map((p: any) => p.id),
+      allProjectPlotPromotions: allProjectPromotions,
+      normalizeFn: normalizePromoToCanonical,
+    });
+  }, [hideEmptyMatrixColumns, activeRoomGroups, activeMasterItems, availablePlots, allProjectPromotions]);
+
+  useEffect(() => {
+    const detected = detectFloorCountFromPlot(currentPlot);
+    setApplyFloorCount(detected.floorCount);
+  }, [currentPlot?.id]);
+
+  // Sync 3-column Secondary & Special choices from the plot's saved rows
+  useEffect(() => {
+    if (!currentPlot?.id) return;
+    if (singlePromoChoicesTouchedRef.current) return;
+    const inferred = inferPlotPromoChoicesFromRows({
+      secondaryPromos: activePlotProjectPromos.secondary,
+      specialPromos: activePlotProjectPromos.special,
+      existingRows: promotions,
+      normalizeFn: normalizePromoToCanonical,
+    });
+    setSinglePromoChoices(inferred);
+  }, [currentPlot?.id, promotions, activePlotProjectPromos]);
+
+  // 1-Click: Fill all Main Promotion freebies into Checklist (without erasing Secondary/Special choices!)
+  const handleApplyMainPromosToChecklist = () => {
+    if (activePlotProjectPromos.main.length === 0) {
+      showAlert(
+        'ยังไม่มีโปรโมชั่นหลัก',
+        `โครงการ ${selectedProjectName} ยังไม่ได้ตั้งค่าโปรโมชั่นหลัก กรุณาไปตั้งค่าในแท็บ "เซ็ตโปรโมชั่น" ก่อนครับ`,
+        'warning'
+      );
+      return;
+    }
+
+    setChecklistState((prev) => {
+      const next = { ...prev };
+      activePlotProjectPromos.main.forEach((promo) => {
+        (promo.items || []).forEach((it) => {
+          const norm = normalizePromoToCanonical(it.room_name, it.item_name);
+          const key = `${norm.category}___${norm.item_name}`;
+          next[key] = {
+            included: true,
+            quantity: it.quantity || 1,
+            category: norm.category,
+            remarks: `โปร: ${promo.name}`,
+          };
+        });
+      });
+      return next;
+    });
+
+    showAlert(
+      'เติมโปรโมชั่นหลักแล้ว',
+      `เติมรายการของแถมมาตรฐานของ ${selectedProjectName} ลงเช็คลิสต์เรียบร้อย (สามารถปรับโปรรอง/โปรพิเศษเพิ่มแล้วกดบันทึกได้เลยครับ)`,
+      'success'
+    );
+  };
+
+  // Interactive per-promotion toggle for Secondary & Special columns in Single Plot View
+  const handleChangeSinglePromoChoice = (
+    promo: ProjectPromotion,
+    nextChoice: PromotionBookingChoice
+  ) => {
+    singlePromoChoicesTouchedRef.current = true;
+    setSinglePromoChoices((prev) => ({ ...prev, [promo.id]: nextChoice }));
+
+    if (promo.items && promo.items.length > 0) {
+      const condText = promo.condition_label || formatConditionLabel(promo.condition_config);
+      setChecklistState((prev) => {
+        const next = { ...prev };
+        promo.items.forEach((it) => {
+          const norm = normalizePromoToCanonical(it.room_name, it.item_name);
+          const key = `${norm.category}___${norm.item_name}`;
+          if (nextChoice === 'items') {
+            next[key] = {
+              included: true,
+              quantity: it.quantity || 1,
+              category: norm.category,
+              remarks: condText
+                ? `โปร: ${promo.name} | เงื่อนไข: ${condText}`
+                : `โปร: ${promo.name}`,
+            };
+          } else {
+            next[key] = {
+              ...(next[key] || { quantity: it.quantity || 1, category: norm.category }),
+              included: false,
+            };
+          }
+        });
+        return next;
+      });
+    }
+  };
+
+  // 1-Click Legacy Migration: Convert old "เปลี่ยนเป็นเงินสดทั้งหลัง" plot -> Main Freebies + Secondary No-Furniture Discount
+  const handleConvertLegacyCashTo3Column = (targetPlotId?: string) => {
+    if (targetPlotId && targetPlotId !== selectedPlotId) {
+      setSelectedPlotId(targetPlotId);
+    }
+    const targetPlot = targetPlotId ? plots.find((p: any) => p.id === targetPlotId) || currentPlot : currentPlot;
+    const detected = detectFloorCountFromPlot(targetPlot);
+    setApplyFloorCount(detected.floorCount);
+    const activeForPlot = getActivePromotionsForBooking(
+      projectPromotions,
+      selectedProjectName,
+      detected.floorCount
+    );
+
+    const nextChecklist: Record<string, { included: boolean; quantity: number; category: string; remarks?: string }> = {};
+    activeRoomGroups.forEach((group) => {
+      group.items.forEach((item) => {
+        nextChecklist[`${group.room}___${item.item_name}`] = {
+          included: false,
+          quantity: item.quantity,
+          category: group.room,
+        };
+      });
+    });
+
+    activeForPlot.main.forEach((promo) => {
+      (promo.items || []).forEach((it) => {
+        const norm = normalizePromoToCanonical(it.room_name, it.item_name);
+        const key = `${norm.category}___${norm.item_name}`;
+        nextChecklist[key] = {
+          included: true,
+          quantity: it.quantity || 1,
+          category: norm.category,
+          remarks: `โปร: ${promo.name}`,
+        };
+      });
+    });
+
+    const nextChoices: Record<string, PromotionBookingChoice> = {};
+    activeForPlot.secondary.forEach((promo) => {
+      nextChoices[promo.id] = promo.reward_mode === 'items_only' ? 'none' : 'discount';
+    });
+    activeForPlot.special.forEach((promo) => {
+      nextChoices[promo.id] = 'none';
+    });
+
+    singlePromoChoicesTouchedRef.current = true;
+    setChecklistState(nextChecklist);
+    setSinglePromoChoices(nextChoices);
+    setIsEditingCash(false);
+    setViewMode('single');
+    setSingleActiveStep('checklist');
+    showAlert(
+      'เตรียมแปลงข้อมูลเป็นระบบ 3 คอลัมน์แล้ว',
+      'เติมของแถมโปรโมชั่นหลัก และตั้งค่าโปรโมชั่นรองเป็น "ไม่รับ — แลกส่วนลด" ให้เรียบร้อยแล้ว สามารถเลือกโปรพิเศษเพิ่มแล้วกด "บันทึกรายการของแถมแปลงนี้" ได้เลยครับ',
+      'info'
+    );
+  };
+
+  // Single plot partitioned summary (regular freebies vs booking/secondary discounts vs transfer-conditioned promos)
+  const currentPlotSummary = useMemo(
+    () => summarizePlotPromosForMatrix(promotions, { bookingDate: currentPlot?.created_at || null }),
+    [promotions, currentPlot?.created_at]
+  );
+
+  const freebiePromotions = promotions.filter(
+    (p) => !isCashDiscountPromo(p) && !isPartialPromoDiscountRow(p) && !isForfeitedPromoRow(p)
+  );
+  const regularPhysicalPromotions = currentPlotSummary.regularFreebies;
+  const bookingDiscountPromotions = currentPlotSummary.bookingDayDiscounts;
+  const transferConditionedPromotions = currentPlotSummary.transferConditioned;
   const currentPlotCashPromo = promotions.find(isCashDiscountPromo);
   const isCurrentPlotCash = !!currentPlotCashPromo;
   const currentPlotCashAmount = currentPlotCashPromo ? getCashDiscountAmount(currentPlotCashPromo) : 0;
 
-  // Single plot progress stats
-  const totalCount = freebiePromotions.length;
-  const installedCount = freebiePromotions.filter(p => p.status === 'installed').length;
-  const deliveredCount = freebiePromotions.filter(p => p.status === 'delivered').length;
-  const pendingCount = freebiePromotions.filter(p => p.status === 'pending').length;
-  const progressPercent = totalCount > 0 ? Math.round(((installedCount + (deliveredCount * 0.5)) / totalCount) * 100) : 0;
+  // Single plot progress stats (based on physical deliverables, excluding discounts & forfeited rows)
+  const totalCount = currentPlotSummary.totalPhysicalCount;
+  const installedCount = currentPlotSummary.installedCount;
+  const deliveredCount = currentPlotSummary.deliveredCount;
+  const pendingCount = currentPlotSummary.pendingCount;
+  const progressPercent = currentPlotSummary.progressPercent;
 
-  // Single plot grouped items by Room Category for Tracker view
-  const filteredFreebiePromotions = freebiePromotions.filter(p => {
+  // Single plot grouped regular physical items by Room Category for Tracker view
+  const filteredRegularFreebies = regularPhysicalPromotions.filter((p) => {
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
     return (p.item_name || '').toLowerCase().includes(q) || (p.category || '').toLowerCase().includes(q);
   });
 
-  const promotionsByRoom = ROOM_GROUPS.map(group => ({
-    ...group,
-    items: filteredFreebiePromotions.filter(p => {
-      const norm = normalizePromoToCanonical(p.category, p.item_name);
-      return norm.category === group.room && (selectedRoomFilter === 'ทั้งหมด' || norm.category === selectedRoomFilter || p.category === selectedRoomFilter);
-    })
-  })).filter(g => g.items.length > 0);
+  const promotionsByRoom = activeRoomGroups
+    .map((group) => ({
+      ...group,
+      items: filteredRegularFreebies.filter((p) => {
+        const norm = normalizePromoToCanonical(p.category, p.item_name);
+        return (
+          norm.category === group.room &&
+          (selectedRoomFilter === 'ทั้งหมด' ||
+            norm.category === selectedRoomFilter ||
+            p.category === selectedRoomFilter)
+        );
+      }),
+    }))
+    .filter((g) => g.items.length > 0);
 
   return (
     <div className="bg-[#f5f5f7] w-full border-t border-black/5 flex flex-col min-h-[600px] p-3 sm:p-6 space-y-4">
@@ -927,9 +1316,22 @@ export default function HousePromotionsView({
               <Home size={16} />
               <span>🏡 รายหลัง</span>
             </button>
+
+            <button
+              onClick={() => setViewMode('sets')}
+              className={`px-3.5 py-2 rounded-xl font-black text-xs flex items-center gap-2 transition-all cursor-pointer ${
+                viewMode === 'sets'
+                  ? 'bg-[#d4af37] text-white shadow-md'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-700'
+              }`}
+            >
+              <Layers size={16} />
+              <span>🏷️ เซ็ตโปรโมชั่น</span>
+            </button>
           </div>
 
           {/* Project Selector Dropdown */}
+          {viewMode !== 'sets' && (
           <div className="flex items-center gap-2 bg-slate-800 border border-slate-700/80 p-2 rounded-2xl">
             <Building2 size={16} className="text-[#d4af37] shrink-0" />
             <select
@@ -942,6 +1344,7 @@ export default function HousePromotionsView({
               ))}
             </select>
           </div>
+          )}
 
           {/* Single Plot Selector Dropdown (Only when in Single Plot View) */}
           {viewMode === 'single' && (
@@ -963,113 +1366,241 @@ export default function HousePromotionsView({
       </div>
 
       {/* ========================================================================= */}
+      {/* 🏷️ MODE 3: PROMOTION SETS MANAGER (การ์ดโครงการบ้านว่าง -> บอร์ด 3 คอลัมน์) */}
+      {/* ========================================================================= */}
+      {viewMode === 'sets' && (
+        <PromotionSetManager
+          promotions={projectPromotions}
+          plots={plots}
+          projects={projects}
+          needsMigration={promosNeedsMigration}
+          canEdit={!currentUserRole || ['admin', 'sales', 'owner'].includes(String(currentUserRole).toLowerCase())}
+          currentUserLabel={currentUserRole || 'Admin'}
+          onPromotionsChanged={refreshProjectPromotions}
+          onNotify={showAlert}
+        />
+      )}
+
+      {/* ========================================================================= */}
       {/* 📊 MODE 1: MASTER MATRIX VIEW (ตารางสรุปภาพรวมทุกแปลงในโครงการ พร้อมปุ่มยืนยันตกลง & กากบาทเอาออก) */}
       {/* ========================================================================= */}
       {viewMode === 'matrix' && (
         <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-slate-200 space-y-4 animate-fade-in">
           
-          {/* Top Bar: Search Plot & Legend */}
-          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-slate-200 pb-4">
+          {/* Top Bar: Title, Search & Quick Controls */}
+          <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3 border-b border-slate-200 pb-4">
             <div>
               <h3 className="text-lg font-black text-slate-800 flex items-center gap-2">
                 <Table className="text-[#d4af37]" size={22} />
-                ตารางภาพรวมของแถมทุกแปลง: {selectedProjectName || 'ทุกโครงการ'} ({availablePlots.length} แปลง)
+                ตารางภาพรวมของแถมทุกแปลง: {selectedProjectName || 'ทุกโครงการ'} ({filteredMatrixPlots.length}/{availablePlots.length} แปลง)
               </h3>
               <p className="text-xs text-slate-500 font-bold mt-0.5">
-                คลิกที่ช่องเพื่อ **เลือกสถานะใหม่พร้อมกดปุ่มตกลง** หรือกด **ปุ่ม ✖ เพื่อเอาของแถมออก** ได้ทันที
+                {matrixEditMode ? (
+                  <>
+                    <span className="text-amber-700 font-black">🔓 โหมดแก้ไขตารางเปิดอยู่:</span>{' '}
+                    กด <strong className="text-slate-700">[ + ] เพิ่ม</strong> หรือ{' '}
+                    <strong className="text-rose-600">✖ เอาออก</strong> ได้โดยตรงจากตาราง
+                  </>
+                ) : (
+                  <>
+                    คลิกที่ช่องที่มีของแถมเพื่อ <strong className="text-slate-700">อัปเดตสถานะส่งมอบ</strong>{' '}
+                    • คลิกที่รหัสแปลงเพื่อ <strong className="text-slate-700">จัดการของแถมประจำแปลง</strong>{' '}
+                    (ช่องที่ไม่ได้เลือกถูกล็อกไว้กันกดพลาด)
+                  </>
+                )}
               </p>
             </div>
 
-            {/* Filter Plot */}
-            <div className="relative w-full sm:w-64">
-              <Search size={15} className="absolute left-3 top-2.5 text-slate-400" />
-              <input
-                type="text"
-                placeholder="ค้นหารหัสแปลง (เช่น AL6-05)..."
-                value={plotFilterQuery}
-                onChange={(e) => setPlotFilterQuery(e.target.value)}
-                className="w-full pl-9 pr-3 py-1.5 border border-slate-200 rounded-xl bg-slate-50 text-xs font-bold outline-none focus:ring-2 focus:ring-[#d4af37]"
-              />
+            {/* Filter Plot + Column Toggle + Edit Unlock */}
+            <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+              <div className="relative flex-1 sm:w-52">
+                <Search size={15} className="absolute left-3 top-2.5 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="ค้นหารหัสแปลง (เช่น AL6-05)..."
+                  value={plotFilterQuery}
+                  onChange={(e) => setPlotFilterQuery(e.target.value)}
+                  className="w-full pl-9 pr-3 py-1.5 border border-slate-200 rounded-xl bg-slate-50 text-xs font-bold outline-none focus:ring-2 focus:ring-[#d4af37]"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setHideEmptyMatrixColumns((prev) => !prev)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-black border flex items-center gap-1.5 cursor-pointer transition-all ${
+                  hideEmptyMatrixColumns
+                    ? 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+                title="ซ่อนคอลัมน์ของแถมที่ยังไม่มีแปลงไหนเลือกในโครงการนี้"
+              >
+                {hideEmptyMatrixColumns ? <EyeOff size={14} /> : <Eye size={14} />}
+                <span>
+                  {hideEmptyMatrixColumns
+                    ? `ซ่อนคอลัมน์ว่าง (${visibleMatrixItems.length}/${activeMasterItems.length})`
+                    : `แสดงทุกคอลัมน์ (${activeMasterItems.length})`}
+                </span>
+              </button>
+
+              {(!currentUserRole || ['admin', 'sales', 'owner'].includes(String(currentUserRole).toLowerCase())) && (
+                <button
+                  type="button"
+                  onClick={() => setMatrixEditMode((prev) => !prev)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-black border flex items-center gap-1.5 cursor-pointer transition-all ${
+                    matrixEditMode
+                      ? 'bg-amber-500 text-white border-amber-600 shadow-xs'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                  title="เปิด/ปิดการเพิ่มหรือลบของแถมโดยตรงในตารางรวม"
+                >
+                  {matrixEditMode ? <Unlock size={14} /> : <Lock size={14} />}
+                  <span>{matrixEditMode ? 'กำลังแก้ไขตาราง' : 'ปลดล็อกแก้ไขตาราง'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Filter Pills: เฉพาะแปลงที่มีรายการ (ค่าเริ่มต้น) / จองแล้วแต่ยังไม่ใส่ของแถม / แสดงทั้งหมด */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-2xl border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setMatrixPlotFilter('with_promos')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                  matrixPlotFilter === 'with_promos'
+                    ? 'bg-slate-900 text-[#d4af37] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                🎁 เฉพาะแปลงที่มีรายการ ({plotsWithPromosCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setMatrixPlotFilter('booked_missing')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                  matrixPlotFilter === 'booked_missing'
+                    ? 'bg-amber-500 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                ⚠️ จองแล้วแต่ยังไม่ใส่ของแถม ({bookedMissingPromosCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setMatrixPlotFilter('all')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                  matrixPlotFilter === 'all'
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                🏘️ แสดงทั้งหมด ({availablePlots.length} แปลง)
+              </button>
             </div>
           </div>
 
           {/* Legend Badges */}
-          <div className="flex flex-wrap items-center gap-4 text-xs font-bold bg-slate-50 p-3 rounded-2xl border border-slate-200 text-slate-600">
-            <span className="text-slate-400 font-black">คำอธิบายป้ายสัญลักษณ์:</span>
-            <span className="flex items-center gap-1 text-slate-400 bg-white px-2 py-0.5 rounded border"><Square size={12} /> `[ + ]` คลิกเลือก</span>
+          <div className="flex flex-wrap items-center gap-2.5 text-[11px] font-bold bg-slate-50 p-3 rounded-2xl border border-slate-200 text-slate-600">
+            <span className="text-slate-400 font-black">คำอธิบาย:</span>
+            <span className="flex items-center gap-1 text-slate-400 bg-white px-2 py-0.5 rounded border border-slate-200">— ไม่ได้รับชิ้นนี้</span>
+            <span className="flex items-center gap-1 text-slate-500 bg-slate-100 px-2 py-0.5 rounded border border-slate-300">แลกส่วนลด (ไม่รับโปรรอง)</span>
             <span className="flex items-center gap-1 text-rose-700 bg-rose-100 px-2 py-0.5 rounded border border-rose-300">🔴 ยังไม่มา (Pending)</span>
             <span className="flex items-center gap-1 text-amber-800 bg-amber-100 px-2 py-0.5 rounded border border-amber-300">🟡 ของมาส่งแล้ว (Delivered)</span>
             <span className="flex items-center gap-1 text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded border border-emerald-300">🟢 ติดตั้งเรียบร้อย (Installed)</span>
-            <span className="flex items-center gap-1 text-rose-500 bg-white px-2 py-0.5 rounded border border-rose-200">✖ กดเพื่อเอาออก</span>
+            <span className="flex items-center gap-1 text-indigo-800 bg-indigo-100 px-2 py-0.5 rounded border border-indigo-300">⏳ รอเงื่อนไขวันโอน</span>
+            <span className="flex items-center gap-1 text-slate-500 bg-slate-200 px-2 py-0.5 rounded border border-slate-300 line-through">❌ ตัดสิทธิ์</span>
           </div>
 
-          {/* Master Sticky Matrix Table with Strong Room & Row Borders */}
+          {/* Master Sticky Matrix Table with Dynamic Project Columns & Strong Room Dividers */}
           {isLoading ? (
             <div className="p-12 text-center text-slate-400">
               <Loader2 size={32} className="animate-spin mx-auto mb-2 text-[#d4af37]" />
               <p className="font-bold text-xs">กำลังโหลดตารางของแถมทั้งโครงการ...</p>
             </div>
           ) : (
-            <div className="overflow-x-auto custom-scrollbar border-2 border-slate-300 rounded-2xl shadow-sm max-h-[70vh]">
-              <table className="w-full text-left border-collapse min-w-[1300px]">
+            <div className="overflow-auto custom-scrollbar border-2 border-slate-300 rounded-2xl shadow-sm max-h-[70vh] relative bg-white">
+              <table className="w-full text-left border-separate border-spacing-0 min-w-[900px]">
                 
-                {/* 🌟 Grouped Room Column Headers with Bold Room Dividers */}
-                <thead>
+                {/* 🌟 Grouped Room Column Headers (Sticky as one unified block so Row 2 never slips under Row 1) */}
+                <thead className="sticky top-0 z-30 shadow-xs">
                   {/* Row 1: Room Headers */}
                   <tr className="bg-slate-900 text-white text-xs font-black">
-                    <th className="sticky top-0 left-0 bg-slate-900 p-3 z-40 min-w-[150px] border-r-4 border-slate-700 shadow-md">
-                      แปลงบ้าน
+                    <th className="sticky left-0 z-50 bg-slate-900 p-3 min-w-[195px] border-r-4 border-b border-slate-700 whitespace-nowrap">
+                      แปลงบ้าน / สรุปสถานะ
                     </th>
-                    {ROOM_GROUPS.map((group, gIdx) => (
+                    {visibleMatrixRoomGroups.map((group, gIdx) => (
                       <th 
-                        key={gIdx} 
+                        key={`${group.room}-${gIdx}`} 
                         colSpan={group.items.length} 
-                        className="sticky top-0 p-3 text-center border-r-4 border-slate-700 bg-slate-800 text-white uppercase tracking-wider z-30"
+                        className="p-3 text-center border-r-4 border-b border-slate-700 bg-slate-800 text-white uppercase tracking-wider whitespace-nowrap"
                       >
-                        <span className="mr-1.5 text-lg">{group.icon}</span> {group.room}
+                        <span className="mr-1.5 text-base">{group.icon}</span> {group.room}
                       </th>
                     ))}
-                    <th className="sticky top-0 p-3 text-center min-w-[150px] bg-slate-900 border-l-2 border-slate-700 z-30">
+                    <th className="p-3 text-center min-w-[200px] bg-indigo-950 border-l-2 border-b border-slate-700 whitespace-nowrap">
+                      ส่วนลด &amp; โปรวันโอน
+                    </th>
+                    <th className="p-3 text-center min-w-[140px] bg-slate-900 border-l-2 border-b border-slate-700 whitespace-nowrap">
                       ความคืบหน้ารวม
                     </th>
                   </tr>
 
-                  {/* Row 2: Master Item Names */}
-                  <tr className="bg-slate-100 text-slate-800 text-[11px] font-black border-b-2 border-slate-300">
-                    <th className="sticky top-[45px] left-0 bg-slate-100 p-2.5 z-40 border-r-4 border-slate-300 shadow-xs">
-                      รหัสแปลง / แบบบ้าน
+                  {/* Row 2: Dynamic Item Names */}
+                  <tr className="bg-slate-100 text-slate-800 text-[11px] font-black">
+                    <th className="sticky left-0 z-50 bg-slate-100 p-2.5 border-r-4 border-b-2 border-slate-300 whitespace-nowrap">
+                      รหัสแปลง / แบบบ้าน / สรุปย่อ
                     </th>
-                    {ALL_MASTER_ITEMS.map((item, iIdx) => (
+                    {visibleMatrixItems.map((item, iIdx) => (
                       <th 
-                        key={iIdx} 
-                        className={`sticky top-[45px] p-2.5 text-center font-extrabold min-w-[130px] max-w-[160px] truncate bg-slate-100 z-20 ${
-                          item.isLastInRoom ? 'border-r-4 border-slate-300 bg-slate-200/90' : 'border-r border-slate-200'
+                        key={`${item.room}-${item.item_name}-${iIdx}`} 
+                        className={`p-2.5 text-center font-extrabold min-w-[130px] max-w-[165px] truncate border-b-2 border-b-slate-300 ${
+                          item.isLastInRoom ? 'border-r-4 border-r-slate-300 bg-slate-200' : 'border-r border-r-slate-200 bg-slate-100'
                         }`} 
                         title={`${item.room}: ${item.item_name}`}
                       >
                         {item.item_name}
                       </th>
                     ))}
-                    <th className="sticky top-[45px] p-2.5 text-center border-l-2 border-slate-300 bg-slate-100 z-20">
+                    <th className="p-2.5 text-center border-l-2 border-l-slate-300 border-b-2 border-b-slate-300 bg-indigo-50 text-indigo-900 whitespace-nowrap">
+                      โปรรอง / 72 ชม. / เงื่อนไขโอน
+                    </th>
+                    <th className="p-2.5 text-center border-l-2 border-l-slate-300 border-b-2 border-b-slate-300 bg-slate-100 whitespace-nowrap">
                       สรุป % ติดตั้ง
                     </th>
                   </tr>
                 </thead>
 
-                {/* 🌟 Table Body: All Plots Rows with Bold Horizontal Dividers */}
-                <tbody className="divide-y-2 divide-slate-200 text-xs">
+                {/* 🌟 Table Body: All Plots Rows with Crisp Horizontal Dividers */}
+                <tbody className="text-xs [&_td]:border-b-2 [&_td]:border-b-slate-200">
                   {filteredMatrixPlots.length === 0 ? (
                     <tr>
-                      <td colSpan={ALL_MASTER_ITEMS.length + 2} className="p-8 text-center text-slate-400 font-bold">
-                        ไม่พบแปลงบ้านในโครงการนี้
+                      <td colSpan={visibleMatrixItems.length + 3} className="p-10 text-center space-y-2.5">
+                        <p className="text-slate-500 font-black text-sm">
+                          {matrixPlotFilter === 'with_promos'
+                            ? `ยังไม่มีแปลงที่มีรายการของแถมในโครงการ ${selectedProjectName || ''}`
+                            : matrixPlotFilter === 'booked_missing'
+                            ? 'ยอดเยี่ยม! ไม่มีแปลงที่จองแล้วตกหล่นการใส่ของแถม'
+                            : 'ไม่พบแปลงบ้านตามคำค้นหา'}
+                        </p>
+                        {matrixPlotFilter !== 'all' && availablePlots.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setMatrixPlotFilter('all')}
+                            className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-[#d4af37] font-black text-xs cursor-pointer transition-all"
+                          >
+                            🏘️ แสดงทั้งหมด ({availablePlots.length} แปลง)
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ) : (
                     filteredMatrixPlots.map((plot: any) => {
                       const plotPromos = allProjectPromotions[plot.id] || [];
-                      const cashPromo = plotPromos.find(isCashDiscountPromo);
-                      const isCashDiscount = !!cashPromo;
-                      const cashAmount = cashPromo ? getCashDiscountAmount(cashPromo) : 0;
+                      const plotSummary = summarizePlotPromosForMatrix(plotPromos, {
+                        bookingDate: plot.created_at || null,
+                      });
+                      const isCashDiscount = plotSummary.isLegacyFullCash;
+                      const cashAmount = plotSummary.legacyFullCashAmount;
 
                       if (isCashDiscount) {
                         return (
@@ -1084,15 +1615,15 @@ export default function HousePromotionsView({
                             >
                               <div className="flex items-center justify-between gap-1.5">
                                 <span className="text-sm font-black text-amber-400">{plot.id}</span>
-                                <span className="text-[10px] font-bold text-slate-300 bg-slate-800 px-1.5 py-0.5 rounded border border-slate-700 truncate max-w-[70px]">
+                                <span className="text-[10px] font-bold text-slate-300 bg-slate-800 px-1.5 py-0.5 rounded border border-slate-700 truncate max-w-[80px]">
                                   {plot.house_types?.type_name || plot.type || '-'}
                                 </span>
                               </div>
                             </td>
 
-                            {/* Merged Banner across all master item columns */}
+                            {/* Merged Banner across all master item + discount columns */}
                             <td 
-                              colSpan={ALL_MASTER_ITEMS.length}
+                              colSpan={visibleMatrixItems.length + 1}
                               onClick={() => { setSelectedPlotId(plot.id); setViewMode('single'); }}
                               className="p-3 text-center align-middle bg-slate-800 text-slate-100 cursor-pointer hover:bg-slate-750 transition-colors border-r-2 border-slate-700 select-none"
                             >
@@ -1111,18 +1642,31 @@ export default function HousePromotionsView({
                                   </div>
                                 </div>
 
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setSelectedPlotId(plot.id);
-                                    setViewMode('single');
-                                  }}
-                                  className="text-xs font-black text-white bg-slate-700 hover:bg-slate-600 border border-slate-600 hover:border-amber-400/50 px-3.5 py-1.5 rounded-xl flex items-center gap-1.5 transition-all shadow-sm cursor-pointer"
-                                >
-                                  <Edit3 size={13} className="text-amber-400" />
-                                  <span>แก้ไขยอดเงิน / สลับกลับมารับของแถม</span>
-                                </button>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleConvertLegacyCashTo3Column(plot.id);
+                                    }}
+                                    className="text-xs font-black text-slate-950 bg-amber-400 hover:bg-amber-300 px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition-all shadow-sm cursor-pointer"
+                                  >
+                                    <RefreshCw size={13} />
+                                    <span>แปลงเป็น 3 คอลัมน์ (มีโปรหลัก)</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSelectedPlotId(plot.id);
+                                      setViewMode('single');
+                                    }}
+                                    className="text-xs font-black text-white bg-slate-700 hover:bg-slate-600 border border-slate-600 hover:border-amber-400/50 px-3.5 py-1.5 rounded-xl flex items-center gap-1.5 transition-all shadow-sm cursor-pointer"
+                                  >
+                                    <Edit3 size={13} className="text-amber-400" />
+                                    <span>แก้ไขยอดเงิน / สลับกลับมารับของแถม</span>
+                                  </button>
+                                </div>
                               </div>
                             </td>
 
@@ -1133,7 +1677,7 @@ export default function HousePromotionsView({
                                   {cashAmount > 0 ? `฿${cashAmount.toLocaleString('th-TH')}` : 'เงินสด'}
                                 </span>
                                 <span className="text-[10px] font-bold text-slate-300 bg-slate-800 px-2 py-0.5 rounded-full border border-slate-700">
-                                  ส่วนลดเงินสด
+                                  บ้านเปล่า
                                 </span>
                               </div>
                             </td>
@@ -1141,32 +1685,68 @@ export default function HousePromotionsView({
                         );
                       }
 
-                      const plotInstalledCount = plotPromos.filter(p => !isCashDiscountPromo(p) && p.status === 'installed').length;
-                      const plotDeliveredCount = plotPromos.filter(p => !isCashDiscountPromo(p) && p.status === 'delivered').length;
-                      const plotTotalCount = plotPromos.filter(p => !isCashDiscountPromo(p)).length;
-                      const plotPercent = plotTotalCount > 0 ? Math.round(((plotInstalledCount + (plotDeliveredCount * 0.5)) / plotTotalCount) * 100) : 0;
+                      const plotInstalledCount = plotSummary.installedCount;
+                      const plotTotalCount = plotSummary.totalPhysicalCount;
+                      const plotPercent = plotSummary.progressPercent;
+                      const plotHasSwappedFurniture = hasSecondaryFurnitureDiscount(plotSummary);
+                      const waitingTransferCount = plotSummary.transferConditioned.filter(
+                        (tp) => tp.eligibility !== 'approved' && tp.eligibility !== 'forfeited'
+                      ).length;
+                      const approvedTransferCount = plotSummary.transferConditioned.filter(
+                        (tp) => tp.eligibility === 'approved'
+                      ).length;
 
                       return (
                         <tr key={plot.id} className="hover:bg-amber-50/40 transition-colors group border-b-2 border-slate-200">
                           
-                          {/* Sticky Plot ID Cell */}
+                          {/* Sticky Plot ID Cell with Instant Compact Summary Badges */}
                           <td 
                             onClick={() => { setSelectedPlotId(plot.id); setViewMode('single'); }}
-                            className="sticky left-0 bg-white group-hover:bg-amber-50/60 p-3 font-black text-slate-900 border-r-4 border-slate-300 z-20 cursor-pointer hover:text-[#d4af37] shadow-2xs"
+                            className="sticky left-0 bg-white group-hover:bg-amber-50/60 p-2.5 font-black text-slate-900 border-r-4 border-slate-300 z-20 cursor-pointer hover:text-[#d4af37] shadow-2xs"
                           >
                             <div className="flex items-center justify-between gap-1.5">
                               <span className="text-sm font-black text-slate-900">{plot.id}</span>
-                              <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200 truncate max-w-[70px]">
+                              <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200 truncate max-w-[85px]">
                                 {plot.house_types?.type_name || plot.type || '-'}
                               </span>
                             </div>
+                            {/* Quick at-a-glance badges so user sees progress & discounts without scrolling right */}
+                            <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                              {plotTotalCount > 0 ? (
+                                <span
+                                  className={`text-[9px] font-black px-1.5 py-0.5 rounded border ${
+                                    plotPercent === 100
+                                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                      : plotPercent > 0
+                                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                      : 'bg-rose-50 text-rose-700 border-rose-200'
+                                  }`}
+                                >
+                                  {plotPercent}% ({plotInstalledCount}/{plotTotalCount})
+                                </span>
+                              ) : (
+                                <span className="text-[9px] font-bold text-slate-400">ยังไม่มีรายการ</span>
+                              )}
+                              {plotSummary.totalDiscountAmount > 0 && (
+                                <span
+                                  className="text-[9px] font-black px-1.5 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200"
+                                  title={`ส่วนลดรวม ฿${plotSummary.totalDiscountAmount.toLocaleString('th-TH')}`}
+                                >
+                                  💵 -฿{plotSummary.totalDiscountAmount.toLocaleString('th-TH')}
+                                </span>
+                              )}
+                              {waitingTransferCount > 0 && (
+                                <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                  ⏳ {waitingTransferCount} โปรโอน
+                                </span>
+                              )}
+                            </div>
                           </td>
 
-                          {/* Matrix Item Cells */}
-                          {ALL_MASTER_ITEMS.map((masterItem, iIdx) => {
-                            // Match by canonical category & item_name or raw item_name
+                          {/* Matrix Item Cells (Read-safe by default; click only on included items unless Edit Mode unlocked) */}
+                          {visibleMatrixItems.map((masterItem, iIdx) => {
                             const foundItem = plotPromos.find(p => {
-                              if (isCashDiscountPromo(p)) return false;
+                              if (isCashDiscountPromo(p) || isPartialPromoDiscountRow(p)) return false;
                               const norm = normalizePromoToCanonical(p.category, p.item_name);
                               return (
                                 (norm.item_name === masterItem.item_name && norm.category === (masterItem.category || masterItem.room)) ||
@@ -1176,19 +1756,74 @@ export default function HousePromotionsView({
                             });
                             const isIncluded = !!foundItem;
                             const status = foundItem?.status || 'pending';
+                            const isForfeitedCell = foundItem ? isForfeitedPromoRow(foundItem) : false;
+                            const isAwaitingTransferCell =
+                              foundItem &&
+                              !isForfeitedCell &&
+                              status === 'pending' &&
+                              isTransferConditionedPromoRow(foundItem) &&
+                              !isApprovedTransferPromoRow(foundItem);
+                            const isSwappedForDiscount =
+                              !isIncluded &&
+                              plotHasSwappedFurniture &&
+                              isFurnitureOrCurtainMatrixItem(masterItem);
+                            const isCellClickable = isIncluded ? !isForfeitedCell : matrixEditMode;
 
                             return (
                               <td 
-                                key={iIdx}
-                                onClick={() => openMatrixCellModal(plot.id, masterItem)}
-                                className={`p-2 text-center align-middle cursor-pointer hover:bg-amber-100/70 transition-all select-none relative group/cell ${
-                                  masterItem.isLastInRoom ? 'border-r-4 border-slate-300 bg-slate-50/30' : 'border-r border-slate-200'
+                                key={`${plot.id}-${masterItem.room}-${masterItem.item_name}-${iIdx}`}
+                                onClick={isCellClickable ? () => openMatrixCellModal(plot.id, masterItem) : undefined}
+                                className={`p-2 text-center align-middle transition-all select-none relative group/cell ${
+                                  isCellClickable ? 'cursor-pointer hover:bg-amber-100/70' : 'cursor-default'
+                                } ${
+                                  isSwappedForDiscount
+                                    ? 'bg-slate-100/70'
+                                    : masterItem.isLastInRoom
+                                    ? 'bg-slate-50/30'
+                                    : ''
+                                } ${
+                                  masterItem.isLastInRoom ? 'border-r-4 border-slate-300' : 'border-r border-slate-200'
                                 }`}
                               >
                                 {!isIncluded ? (
-                                  <span className="text-slate-300 hover:text-slate-700 font-bold text-[10px] py-1 px-2 rounded hover:bg-slate-200/60 inline-block transition-colors">
-                                    [ + ] เลือก
+                                  isSwappedForDiscount ? (
+                                    <span
+                                      className="text-[10px] font-bold text-slate-500 bg-slate-200/70 border border-slate-300/80 px-2 py-0.5 rounded-md inline-block"
+                                      title="แปลงนี้ไม่รับเฟอร์นิเจอร์/ผ้าม่าน (แลกเป็นส่วนลดแล้ว)"
+                                    >
+                                      แลกส่วนลด
+                                    </span>
+                                  ) : matrixEditMode ? (
+                                    <span className="text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 font-bold text-[10px] py-1 px-2 rounded-lg inline-block transition-colors">
+                                      [ + ] เพิ่ม
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-300 font-bold text-xs" aria-label="ไม่ได้รับรายการนี้">
+                                      —
+                                    </span>
+                                  )
+                                ) : isForfeitedCell ? (
+                                  <span className="text-[10px] font-black px-2 py-1 rounded-lg border bg-slate-200 text-slate-500 border-slate-300 line-through inline-flex items-center gap-1">
+                                    ❌ ตัดสิทธิ์
                                   </span>
+                                ) : isAwaitingTransferCell ? (
+                                  <div className="inline-flex items-center gap-1 group/btn">
+                                    <span
+                                      className="text-[10px] font-black px-2 py-1 rounded-lg border bg-indigo-50 text-indigo-800 border-indigo-300 inline-flex items-center gap-1"
+                                      title={foundItem.remarks || 'รอตรวจสอบเงื่อนไขวันโอน'}
+                                    >
+                                      ⏳ รอเงื่อนไขโอน
+                                    </span>
+                                    {matrixEditMode && (
+                                      <button
+                                        onClick={(e) => handleRemoveMatrixCellItem(plot.id, masterItem, foundItem, e)}
+                                        className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-100 rounded-md transition-colors"
+                                        title="เอาของแถมชิ้นนี้ออกจากแปลงนี้"
+                                      >
+                                        <X size={13} strokeWidth={2.5} />
+                                      </button>
+                                    )}
+                                  </div>
                                 ) : (
                                   <div className="inline-flex items-center gap-1 group/btn">
                                     <span className={`text-[10px] font-black px-2 py-1 rounded-lg border shadow-2xs inline-flex items-center gap-1 transition-all ${
@@ -1201,24 +1836,69 @@ export default function HousePromotionsView({
                                       {status === 'installed' ? '🟢 ติดตั้งแล้ว' : status === 'delivered' ? '🟡 ของมาส่ง' : '🔴 ยังไม่มา'}
                                     </span>
 
-                                    {/* ✖ Direct Remove Cross Button */}
-                                    <button
-                                      onClick={(e) => handleRemoveMatrixCellItem(plot.id, masterItem, foundItem, e)}
-                                      className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-100 rounded-md transition-colors opacity-70 group-hover/cell:opacity-100"
-                                      title="เอาของแถมชิ้นนี้ออกจากแปลงนี้"
-                                    >
-                                      <X size={13} strokeWidth={2.5} />
-                                    </button>
+                                    {/* ✖ Direct Remove Cross Button (Only shown when Edit Mode unlocked to prevent accidental deletes) */}
+                                    {matrixEditMode && (
+                                      <button
+                                        onClick={(e) => handleRemoveMatrixCellItem(plot.id, masterItem, foundItem, e)}
+                                        className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-100 rounded-md transition-colors"
+                                        title="เอาของแถมชิ้นนี้ออกจากแปลงนี้"
+                                      >
+                                        <X size={13} strokeWidth={2.5} />
+                                      </button>
+                                    )}
                                   </div>
                                 )}
                               </td>
                             );
                           })}
 
+                          {/* 💵 Discounts & Transfer-Conditioned Summary Column */}
+                          <td
+                            onClick={() => { setSelectedPlotId(plot.id); setViewMode('single'); }}
+                            className="p-2.5 align-middle bg-indigo-50/30 border-l-2 border-slate-300 cursor-pointer hover:bg-indigo-50/70"
+                          >
+                            {plotSummary.bookingDayDiscounts.length === 0 &&
+                            plotSummary.transferConditioned.length === 0 ? (
+                              <span className="text-[10px] font-bold text-slate-400 block text-center">-</span>
+                            ) : (
+                              <div className="flex flex-col gap-1 items-start">
+                                {plotSummary.bookingDayDiscounts.map((disc, dIdx) => (
+                                  <span
+                                    key={disc.row.id || dIdx}
+                                    className="text-[10px] font-black px-2 py-0.5 rounded-md bg-rose-50 text-rose-900 border border-rose-200 max-w-[190px] truncate"
+                                    title={disc.row.remarks || disc.row.item_name || ''}
+                                  >
+                                    💵 {disc.shortLabel}
+                                    {disc.amount > 0 ? ` -฿${disc.amount.toLocaleString('th-TH')}` : ''}
+                                  </span>
+                                ))}
+                                {waitingTransferCount > 0 && (
+                                  <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-900 border border-indigo-300">
+                                    ⏳ โปรเงื่อนไขโอน {waitingTransferCount} รายการ
+                                  </span>
+                                )}
+                                {approvedTransferCount > 0 && (
+                                  <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300">
+                                    ✅ อนุมัติโปรวันโอน {approvedTransferCount}
+                                  </span>
+                                )}
+                                {plotSummary.forfeitedCount > 0 && (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-200 text-slate-600 border border-slate-300">
+                                    ❌ ตัดสิทธิ์ {plotSummary.forfeitedCount}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </td>
+
                           {/* Row Total Progress Cell */}
                           <td className="p-3 text-center align-middle bg-slate-50/80 border-l-2 border-slate-300">
                             {plotTotalCount === 0 ? (
-                              <span className="text-[10px] font-bold text-slate-400 italic">ยังไม่มีรายการ</span>
+                              <span className="text-[10px] font-bold text-slate-400 italic">
+                                {plotSummary.bookingDayDiscounts.length > 0 || plotSummary.transferConditioned.length > 0
+                                  ? 'เฉพาะส่วนลด/โปรโอน'
+                                  : 'ยังไม่มีรายการ'}
+                              </span>
                             ) : (
                               <div className="flex flex-col items-center gap-1">
                                 <span className="text-xs font-black text-slate-800">
@@ -1275,9 +1955,21 @@ export default function HousePromotionsView({
                     💵 เปลี่ยนเป็นเงินสด ฿{currentPlotCashAmount.toLocaleString('th-TH')} บาท
                   </span>
                 ) : (
-                  <span className="text-xs bg-amber-100 text-amber-900 font-black px-2.5 py-0.5 rounded-full border border-amber-300">
-                    🎁 รับของแถม ({totalCount} รายการ)
-                  </span>
+                  <>
+                    <span className="text-xs bg-amber-100 text-amber-900 font-black px-2.5 py-0.5 rounded-full border border-amber-300">
+                      🎁 รับของแถม ({totalCount} รายการ)
+                    </span>
+                    {currentPlotSummary.totalDiscountAmount > 0 && (
+                      <span className="text-xs bg-rose-100 text-rose-900 font-black px-2.5 py-0.5 rounded-full border border-rose-300">
+                        💵 ส่วนลดรวม -฿{currentPlotSummary.totalDiscountAmount.toLocaleString('th-TH')}
+                      </span>
+                    )}
+                    {transferConditionedPromotions.length > 0 && (
+                      <span className="text-xs bg-indigo-100 text-indigo-900 font-black px-2.5 py-0.5 rounded-full border border-indigo-300">
+                        ⏳ โปรเงื่อนไขวันโอน ({transferConditionedPromotions.length} รายการ)
+                      </span>
+                    )}
+                  </>
                 )}
               </div>
               <p className="text-xs font-bold text-slate-500 mt-1">
@@ -1371,6 +2063,27 @@ export default function HousePromotionsView({
               <p className="text-[11px] font-bold text-slate-400">
                 ✨ หมายเหตุ: เมื่อบันทึกแล้ว ตารางภาพรวมของแถมทุกแปลงจะแสดงแถวของแปลงนี้เป็นสีเทาเข้ม พร้อมระบุยอดเงินสด และคุณสามารถสลับกลับมารับของแถมได้ตลอดเวลา
               </p>
+
+              {isCurrentPlotCash && (
+                <div className="pt-3 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-slate-800/70 p-3.5 rounded-2xl border border-amber-400/30">
+                  <div className="text-xs">
+                    <span className="font-black text-amber-300 block">
+                      💡 หากแปลงนี้จริงๆ แค่ &quot;ไม่เอาโปรรอง (เฟอร์+ผ้าม่าน)&quot; แต่ยังได้โปรหลัก &amp; โปรพิเศษอยู่:
+                    </span>
+                    <span className="text-slate-300 font-medium">
+                      กดปุ่มนี้เพื่อแปลงข้อมูลเก่าให้เป็นระบบ 3 คอลัมน์ (เติมโปรหลักอัตโนมัติ + เก็บส่วนลดไม่เอาโปรรอง)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleConvertLegacyCashTo3Column(currentPlot?.id)}
+                    className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs flex items-center gap-1.5 shrink-0 cursor-pointer transition-all"
+                  >
+                    <RefreshCw size={14} />
+                    <span>แปลงเป็น 3 คอลัมน์ (เติมโปรหลัก + ไม่เอาโปรรอง)</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1447,6 +2160,52 @@ export default function HousePromotionsView({
                   })}
                 </div>
               )}
+              {bookingDiscountPromotions.length > 0 && (
+                <div className="pt-3 mt-3 border-t border-slate-100 space-y-2">
+                  <span className="text-xs font-black text-rose-800 flex items-center gap-1.5">
+                    <Flame size={14} className="text-rose-600" /> ส่วนลดที่ได้รับ (วันจอง / แลกจากโปรรอง — {bookingDiscountPromotions.length} รายการ)
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {bookingDiscountPromotions.map((disc, idx) => (
+                      <div
+                        key={disc.row.id || idx}
+                        className="px-3 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-black text-rose-900 flex items-center gap-1.5"
+                      >
+                        <span>💵 {disc.row.item_name}</span>
+                        {disc.amount > 0 && (
+                          <span className="bg-rose-600 text-white text-[10px] px-1.5 py-0.5 rounded-md">
+                            -฿{disc.amount.toLocaleString('th-TH')}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {transferConditionedPromotions.length > 0 && (
+                <div className="pt-3 mt-3 border-t border-slate-100 space-y-2">
+                  <span className="text-xs font-black text-indigo-900 flex items-center gap-1.5">
+                    <Clock size={14} className="text-indigo-600" /> โปรเงื่อนไขวันโอน ({transferConditionedPromotions.length} รายการ)
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {transferConditionedPromotions.map((tp, idx) => (
+                      <div
+                        key={tp.row.id || idx}
+                        className={`px-3 py-1.5 rounded-xl border text-xs font-black flex items-center gap-1.5 ${
+                          tp.eligibility === 'forfeited'
+                            ? 'bg-slate-100 border-slate-300 text-slate-500 line-through'
+                            : tp.eligibility === 'approved'
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                            : 'bg-indigo-50 border-indigo-200 text-indigo-950'
+                        }`}
+                      >
+                        <span>{tp.isCashOrDiscount ? '💵' : '🎁'} {tp.row.item_name}</span>
+                        <span className="text-[10px] font-bold opacity-80">({tp.statusBadgeText})</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1503,9 +2262,241 @@ export default function HousePromotionsView({
                 </button>
               </div>
 
-              {/* Room Categories Checklist */}
+              {/* 🏷️ 3-Column Interactive Promotion Configurator for This Plot */}
+              <div className="bg-gradient-to-br from-amber-50/90 via-white to-indigo-50/50 border-2 border-amber-200 rounded-2xl p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200/70 pb-3">
+                  <div className="flex items-center gap-2">
+                    <Sparkles size={16} className="text-amber-600" />
+                    <div>
+                      <span className="text-xs sm:text-sm font-black text-slate-900 block">
+                        จัดการโปรโมชั่น 3 คอลัมน์ของแปลง {currentPlot?.id} (หลัก / รอง / พิเศษ)
+                      </span>
+                      <span className="text-[11px] font-bold text-slate-500">
+                        เลือกไม่รับโปรรอง (แลกส่วนลด) ได้อย่างอิสระโดยไม่ไปลบของแถมโปรหลักหรือโปรพิเศษ
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="inline-flex bg-slate-100 p-0.5 rounded-xl border border-slate-200">
+                      <button
+                        type="button"
+                        onClick={() => setApplyFloorCount(1)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer transition-all ${
+                          applyFloorCount === 1
+                            ? 'bg-slate-900 text-[#d4af37] shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        🏠 1 ชั้น (8.3 คิว)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setApplyFloorCount(2)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer transition-all ${
+                          applyFloorCount === 2
+                            ? 'bg-slate-900 text-[#d4af37] shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        🏡 2 ชั้น (13.1 คิว)
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('sets')}
+                      className="text-[11px] font-black text-amber-800 hover:text-amber-950 underline cursor-pointer"
+                    >
+                      ⚙️ ตั้งค่าโปรโครงการ
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+                  {/* Column 1: โปรโมชั่นหลัก */}
+                  <div className="bg-white rounded-2xl border border-emerald-200 p-3.5 space-y-2.5 flex flex-col justify-between">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-black text-emerald-950">
+                          🏠 1. โปรโมชั่นหลัก ({activePlotProjectPromos.main.length})
+                        </span>
+                      </div>
+                      {activePlotProjectPromos.main.length === 0 ? (
+                        <p className="text-[11px] font-bold text-slate-400">
+                          ยังไม่ได้ตั้งโปรหลักสำหรับโครงการนี้
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {activePlotProjectPromos.main.map((promo) => (
+                            <div
+                              key={promo.id}
+                              className="p-2 rounded-xl bg-emerald-50/70 border border-emerald-200/80 text-[11px]"
+                            >
+                              <p className="font-black text-emerald-950">{promo.name}</p>
+                              <p className="text-[10px] font-bold text-emerald-700">
+                                ของแถมมาตรฐาน {promo.items.length} รายการ
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleApplyMainPromosToChecklist}
+                      className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-2xs cursor-pointer transition-all"
+                    >
+                      + เติมของแถมโปรหลักทั้งหมด
+                    </button>
+                  </div>
+
+                  {/* Column 2: โปรโมชั่นรอง (แลกส่วนลดได้ โดยไม่ลบโปรหลัก!) */}
+                  <div className="bg-white rounded-2xl border border-amber-200 p-3.5 space-y-2.5">
+                    <span className="text-xs font-black text-amber-950 block">
+                      🛋️ 2. โปรโมชั่นรอง — แลกส่วนลดได้ ({activePlotProjectPromos.secondary.length})
+                    </span>
+                    {activePlotProjectPromos.secondary.length === 0 ? (
+                      <p className="text-[11px] font-bold text-slate-400">
+                        ยังไม่มีโปรโมชั่นรองสำหรับแบบบ้าน {applyFloorCount} ชั้น
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {activePlotProjectPromos.secondary.map((promo) => {
+                          const choice = singlePromoChoices[promo.id] || 'none';
+                          return (
+                            <div
+                              key={promo.id}
+                              className="p-2.5 rounded-xl bg-amber-50/50 border border-amber-200 space-y-2"
+                            >
+                              <div>
+                                <p className="text-xs font-black text-slate-900">{promo.name}</p>
+                                {promo.discount_amount > 0 && (
+                                  <p className="text-[10px] font-bold text-emerald-700">
+                                    ไม่เอาแลกส่วนลดได้ ฿{promo.discount_amount.toLocaleString('th-TH')}
+                                  </p>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                {promo.reward_mode !== 'discount_only' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleChangeSinglePromoChoice(promo, 'items')}
+                                    className={`px-2 py-1 rounded-lg text-[10px] font-black border cursor-pointer transition-all ${
+                                      choice === 'items'
+                                        ? 'bg-amber-500 text-white border-amber-500'
+                                        : 'bg-white text-slate-600 border-slate-200 hover:bg-amber-50'
+                                    }`}
+                                  >
+                                    🛋️ รับของแถม
+                                  </button>
+                                )}
+                                {promo.reward_mode !== 'items_only' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleChangeSinglePromoChoice(promo, 'discount')}
+                                    className={`px-2 py-1 rounded-lg text-[10px] font-black border cursor-pointer transition-all ${
+                                      choice === 'discount'
+                                        ? 'bg-emerald-600 text-white border-emerald-600'
+                                        : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50'
+                                    }`}
+                                  >
+                                    💵 ไม่รับ — แลกส่วนลด ฿{promo.discount_amount.toLocaleString('th-TH')}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleChangeSinglePromoChoice(promo, 'none')}
+                                  className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition-all ${
+                                    choice === 'none'
+                                      ? 'bg-slate-700 text-white border-slate-700'
+                                      : 'bg-white text-slate-400 border-slate-200'
+                                  }`}
+                                >
+                                  ไม่รับ
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Column 3: โปรพิเศษ / โปรประจำเดือน */}
+                  <div className="bg-white rounded-2xl border border-rose-200 p-3.5 space-y-2.5">
+                    <span className="text-xs font-black text-rose-950 block">
+                      🔥 3. โปรพิเศษ / ประจำเดือน ({activePlotProjectPromos.special.length})
+                    </span>
+                    {activePlotProjectPromos.special.length === 0 ? (
+                      <p className="text-[11px] font-bold text-slate-400">
+                        ยังไม่มีโปรพิเศษสำหรับแบบบ้าน {applyFloorCount} ชั้น
+                      </p>
+                    ) : (
+                      <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                        {activePlotProjectPromos.special.map((promo) => {
+                          const choice = singlePromoChoices[promo.id] || 'none';
+                          const condText = promo.condition_label || formatConditionLabel(promo.condition_config);
+                          return (
+                            <div
+                              key={promo.id}
+                              className="p-2.5 rounded-xl bg-rose-50/40 border border-rose-200/80 space-y-1.5"
+                            >
+                              <div>
+                                <p className="text-xs font-black text-slate-900">{promo.name}</p>
+                                {condText && (
+                                  <p className="text-[10px] font-bold text-rose-700">{condText}</p>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                {promo.reward_mode !== 'discount_only' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleChangeSinglePromoChoice(promo, 'items')}
+                                    className={`px-2 py-1 rounded-lg text-[10px] font-black border cursor-pointer transition-all ${
+                                      choice === 'items'
+                                        ? 'bg-orange-500 text-white border-orange-500'
+                                        : 'bg-white text-slate-600 border-slate-200 hover:bg-orange-50'
+                                    }`}
+                                  >
+                                    🎁 รับของแถม
+                                  </button>
+                                )}
+                                {promo.reward_mode !== 'items_only' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleChangeSinglePromoChoice(promo, 'discount')}
+                                    className={`px-2 py-1 rounded-lg text-[10px] font-black border cursor-pointer transition-all ${
+                                      choice === 'discount'
+                                        ? 'bg-emerald-600 text-white border-emerald-600'
+                                        : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50'
+                                    }`}
+                                  >
+                                    💵 {promo.reward_mode === 'discount_only' ? 'รับส่วนลด' : 'ตีเป็นเงิน'} ฿{promo.discount_amount.toLocaleString('th-TH')}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleChangeSinglePromoChoice(promo, 'none')}
+                                  className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition-all ${
+                                    choice === 'none'
+                                      ? 'bg-slate-700 text-white border-slate-700'
+                                      : 'bg-white text-slate-400 border-slate-200'
+                                  }`}
+                                >
+                                  ไม่รับ
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Room Categories Checklist (Dynamic per project) */}
               <div className="space-y-6">
-                {ROOM_GROUPS.map((group, gIdx) => {
+                {activeRoomGroups.map((group, gIdx) => {
                   const customGroupItems = Object.entries(checklistState)
                     .filter(([key, val]) => {
                       const cat = key.includes('___') ? key.split('___')[0] : val.category;
@@ -1639,8 +2630,8 @@ export default function HousePromotionsView({
                     onChange={(e) => setSelectedRoomFilter(e.target.value)}
                     className="bg-slate-50 border border-slate-200 text-slate-700 font-bold text-xs rounded-xl px-3 py-2 outline-none focus:ring-2 focus:ring-[#d4af37] cursor-pointer w-full sm:w-auto"
                   >
-                    <option value="ทั้งหมด">แสดงทุกห้อง ({freebiePromotions.length})</option>
-                    {ROOM_GROUPS.map(g => (
+                    <option value="ทั้งหมด">แสดงทุกห้อง ({regularPhysicalPromotions.length})</option>
+                    {activeRoomGroups.map(g => (
                       <option key={g.room} value={g.room}>{g.icon} {g.room}</option>
                     ))}
                   </select>
@@ -1655,6 +2646,134 @@ export default function HousePromotionsView({
                   </button>
                 </div>
               </div>
+
+              {/* 💵 Tracker Section A: Booking-Day & Secondary-Swap Discounts */}
+              {bookingDiscountPromotions.length > 0 && (
+                <div className="bg-rose-50/60 rounded-3xl p-5 border-2 border-rose-200 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-200/80 pb-2.5">
+                    <h4 className="font-black text-sm sm:text-base text-rose-950 flex items-center gap-2">
+                      <Flame size={17} className="text-rose-600" />
+                      ส่วนลดที่ได้รับแล้ว (วันจอง / ไม่รับโปรรอง — {bookingDiscountPromotions.length} รายการ)
+                    </h4>
+                    <span className="text-xs font-black bg-rose-600 text-white px-3 py-1 rounded-full">
+                      รวม -฿{bookingDiscountPromotions.reduce((s, d) => s + d.amount, 0).toLocaleString('th-TH')} บาท
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {bookingDiscountPromotions.map((disc, idx) => (
+                      <div
+                        key={disc.row.id || idx}
+                        className="bg-white rounded-2xl p-3.5 border border-rose-200 flex items-start justify-between gap-3 shadow-2xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs sm:text-sm font-black text-slate-900">
+                            💵 {disc.row.item_name}
+                          </p>
+                          {disc.row.remarks && (
+                            <p className="text-[11px] font-medium text-slate-600 mt-0.5">{disc.row.remarks}</p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {disc.amount > 0 && (
+                            <span className="text-xs font-black text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-lg">
+                              -฿{disc.amount.toLocaleString('th-TH')}
+                            </span>
+                          )}
+                          {(!currentUserRole || ['admin', 'sales', 'owner'].includes(String(currentUserRole).toLowerCase())) && disc.row.id && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteItem(disc.row)}
+                              className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
+                              title="ลบรายการส่วนลดนี้"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* ⏳ Tracker Section B: Transfer-Conditioned Promotions */}
+              {transferConditionedPromotions.length > 0 && (
+                <div className="bg-indigo-50/60 rounded-3xl p-5 border-2 border-indigo-200 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200/80 pb-2.5">
+                    <h4 className="font-black text-sm sm:text-base text-indigo-950 flex items-center gap-2">
+                      <Clock size={17} className="text-indigo-600" />
+                      โปรโมชั่นเงื่อนไขวันโอน ({transferConditionedPromotions.length} รายการ)
+                    </h4>
+                    <span className="text-[11px] font-bold text-indigo-800">
+                      ตรวจสิทธิ์ &amp; อนุมัติ/ตัดสิทธิ์ในหน้าบันทึกโอนกรรมสิทธิ์
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {transferConditionedPromotions.map((tp, idx) => {
+                      const badgeTone =
+                        tp.eligibility === 'approved'
+                          ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                          : tp.eligibility === 'forfeited'
+                          ? 'bg-slate-200 text-slate-600 border-slate-300 line-through'
+                          : tp.eligibility === 'expired'
+                          ? 'bg-rose-100 text-rose-900 border-rose-300'
+                          : tp.eligibility === 'urgent'
+                          ? 'bg-amber-100 text-amber-950 border-amber-300'
+                          : 'bg-indigo-100 text-indigo-900 border-indigo-300';
+
+                      return (
+                        <div
+                          key={tp.row.id || idx}
+                          className={`bg-white rounded-2xl p-3.5 border space-y-2 shadow-2xs ${
+                            tp.eligibility === 'forfeited' ? 'border-slate-200 opacity-75' : 'border-indigo-200'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-xs sm:text-sm font-black text-slate-900">
+                                {tp.isCashOrDiscount ? '💵' : '🎁'} {tp.row.item_name}
+                              </p>
+                              <p className="text-[11px] font-bold text-indigo-700 mt-0.5">
+                                เงื่อนไข: {tp.conditionText}
+                              </p>
+                            </div>
+                            <span className={`text-[10px] font-black px-2 py-0.5 rounded-lg border shrink-0 ${badgeTone}`}>
+                              {tp.statusBadgeText}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                            {!tp.isCashOrDiscount && tp.eligibility !== 'forfeited' ? (
+                              <select
+                                value={tp.row.status || 'pending'}
+                                onChange={(e) => handleUpdateStatus(tp.row, e.target.value as any)}
+                                className="text-[11px] font-black px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer"
+                              >
+                                <option value="pending">🔴 ยังไม่มา / รอโอน</option>
+                                <option value="delivered">🟡 ของมาส่งแล้ว</option>
+                                <option value="installed">🟢 ติดตั้งเรียบร้อย</option>
+                              </select>
+                            ) : (
+                              <span className="text-[11px] font-bold text-slate-500">
+                                {tp.cashValue > 0 ? `มูลค่า ฿${tp.cashValue.toLocaleString('th-TH')} บาท` : 'เงื่อนไขวันโอน'}
+                              </span>
+                            )}
+                            {(!currentUserRole || ['admin', 'sales', 'owner'].includes(String(currentUserRole).toLowerCase())) && tp.row.id && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteItem(tp.row)}
+                                className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
+                                title="ลบรายการนี้"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {promotions.length === 0 ? (
                 <div className="bg-white rounded-3xl p-12 text-center text-slate-500 border border-slate-200 space-y-4">
@@ -1702,9 +2821,20 @@ export default function HousePromotionsView({
 
                               <div>
                                 <div className="flex justify-between items-start gap-2 mb-2 mt-1">
-                                  <span className="text-[10px] font-black text-slate-600 bg-white px-2 py-0.5 rounded-md border border-slate-200">
-                                    {group.icon} {item.category}
-                                  </span>
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <span className="text-[10px] font-black text-slate-600 bg-white px-2 py-0.5 rounded-md border border-slate-200">
+                                      {group.icon} {item.category}
+                                    </span>
+                                    {(() => {
+                                      const tierBadge = inferPromoRowTierBadge(item);
+                                      if (!tierBadge) return null;
+                                      return (
+                                        <span className={`text-[10px] font-black px-2 py-0.5 rounded-md border ${tierBadge.badgeClass}`}>
+                                          {tierBadge.label}
+                                        </span>
+                                      );
+                                    })()}
+                                  </div>
 
                                   <select
                                     value={item.status || 'pending'}

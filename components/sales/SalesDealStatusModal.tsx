@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type ReactNode, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Dispatch, type SetStateAction } from 'react';
 import dynamic from 'next/dynamic';
 import { supabase } from '@/lib/supabase';
 import { canEditSalesRole, getLeadStage } from '@/lib/sales/leadStage';
@@ -17,6 +17,14 @@ import { SALES_BANK_NAMES, CASH_BANK_OPTION } from '@/lib/sales/banks';
 import { broadcastSalesSync, subscribeToSalesSync } from '@/lib/sales/salesSyncBroadcast';
 import { createTxRequestId, translateSalesTxError } from '@/lib/sales/rentalTxClient';
 import { salesDealStages as stages, salesDealNextStages, salesDealPaymentMethodOf, salesDealLeadStatus, salesDealContractStatus, salesDealTransitionError, salesDealStageOf as stageOf } from '@/lib/sales/dealStatus';
+import {
+  buildTransferPromoDecisionPatch,
+  formatShortThaiDate,
+  getDefaultTransferPromoDecision,
+  partitionPlotPromotions,
+  type TransferPromoDecision,
+  type TransferPromoRowLike,
+} from '@/lib/promotions/transferPromotions';
 const CustomerDealDetailsEditor = dynamic(() => import('./CustomerDealDetailsEditor'), {
   loading: () => <p role="status">กำลังเปิดฟอร์มแก้ข้อมูล…</p>,
 });
@@ -110,6 +118,13 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [protectedSale, setProtectedSale] = useState<{ id: string; stage: string; details: Draft; method: unknown; history?: CustomerHistoryDate[]; editingAvailable?: boolean } | null>(null);
   const [resolved, setResolved] = useState<{ leadId: string | null; saleId: string | null; plotId?: string | null } | null>(null);
+
+  // 🎯 Transfer-Day Conditioned Promotions Verification State (lazy-loaded ONLY when target === 'transferred')
+  const [transferPromoRows, setTransferPromoRows] = useState<TransferPromoRowLike[]>([]);
+  const [transferPromoDecisions, setTransferPromoDecisions] = useState<Record<string, TransferPromoDecision>>({});
+  const [transferPromoOverrideReasons, setTransferPromoOverrideReasons] = useState<Record<string, string>>({});
+  const [appliedTransferDiscountIds, setAppliedTransferDiscountIds] = useState<string[]>([]);
+  const manualDecisionKeysRef = useRef<Set<string>>(new Set());
   const progress = useRef<{
     lead: boolean;
     sale: boolean;
@@ -177,6 +192,65 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
         : null;
   const terminal = initialDeal.blocksPurchaseModal || !['booked', 'transferred', 'loan'].includes(getLeadStage(lead)) || initial === 'handover';
   const editable = canEditSalesRole(currentUser?.role) && !terminal && Boolean(leadId || suppliedSaleId);
+  const effectiveTransferPlotId = str(resolved?.plotId || modalPlotId);
+
+  // Lazy-load plot's transfer-conditioned promotions ONLY when the user selects stage = 'transferred'
+  useEffect(() => {
+    if (target !== 'transferred' || loading || !editable || !effectiveTransferPlotId) {
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const table = supabase.from('plot_promotions') as any;
+        if (!table || typeof table.select !== 'function') return;
+        const res = await table.select('*').eq('plot_id', effectiveTransferPlotId);
+        if (cancelled) return;
+        const rows = Array.isArray(res?.data) ? (res.data as TransferPromoRowLike[]) : [];
+        setTransferPromoRows(rows);
+      } catch {
+        if (!cancelled) setTransferPromoRows([]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [target, loading, editable, effectiveTransferPlotId]);
+
+  const evaluatedTransferPromos = useMemo(() => {
+    if (target !== 'transferred' || transferPromoRows.length === 0) return [];
+    const anchors = {
+      bookingDate: str((lead as any)?.bookingDate || (lead as any)?.bookedAt || (lead as any)?.createdDate || (lead as any)?.created_at) || null,
+      contractDate: str((lead as any)?.contractDate || (lead as any)?.contractedAt || (lead as any)?.contracted_at) || null,
+      loanApprovedDate: str((lead as any)?.loanApprovedDate || (lead as any)?.loanApprovedAt || (lead as any)?.loan_approved_at) || null,
+      referenceDate: eventDate || null,
+    };
+    return partitionPlotPromotions(transferPromoRows, anchors).transferConditioned;
+  }, [target, transferPromoRows, lead, eventDate]);
+
+  // Keep auto-suggested decisions synced with actual transfer date unless user manually chose one
+  useEffect(() => {
+    if (evaluatedTransferPromos.length === 0) return;
+    setTransferPromoDecisions((prev) => {
+      const next = { ...prev };
+      evaluatedTransferPromos.forEach((tp, idx) => {
+        const key = String(tp.row.id || idx);
+        if (!manualDecisionKeysRef.current.has(key)) {
+          next[key] = getDefaultTransferPromoDecision(tp);
+        }
+      });
+      return next;
+    });
+  }, [evaluatedTransferPromos]);
+
+  const handleToggleApplyTransferDiscount = (key: string, amount: number) => {
+    if (amount <= 0) return;
+    const isApplied = appliedTransferDiscountIds.includes(key);
+    const currentNum = Number(String(draft.price || '').replace(/,/g, '')) || 0;
+    const nextPrice = isApplied ? currentNum + amount : Math.max(0, currentNum - amount);
+    setDraft({ ...draft, price: String(nextPrice) });
+    setAppliedTransferDiscountIds((prev) =>
+      isApplied ? prev.filter((id) => id !== key) : [...prev, key]
+    );
+  };
 
   // Subscribe to cross-tab / in-window sync events to keep open editor updated
   useEffect(() => {
@@ -634,7 +708,21 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
         const dealPrice = effectivePrice;
         const dealBank = effectiveBank;
         const dealMethod = effectiveMethod;
-        const added = `[${stamp} อัปเดตข้อมูลการขาย โดย ${currentUser?.username || currentUser?.displayName || 'ฝ่ายขาย'}] ${option.label}\n${customerDealSummary(dealPrice, dealBank, effectiveLandOfficePrice)}\n• วิธีชำระเงิน: ${dealMethod === 'cash' ? 'เงินสด' : 'กู้ธนาคาร'}${submitted.reason ? '\n• เหตุผล: ' + submitted.reason : ''}${lifecycle ? '\n• วันที่ทำรายการ: ' + submitted.eventDate : ''}${submitted.note ? '\n' + submitted.note : ''}`;
+        const transferPromoNoteLines =
+          submitted.target === 'transferred' && evaluatedTransferPromos.length > 0
+            ? evaluatedTransferPromos.map((tp, idx) => {
+                const key = String(tp.row.id || idx);
+                const decision = transferPromoDecisions[key] || getDefaultTransferPromoDecision(tp);
+                const label =
+                  decision === 'forfeit'
+                    ? '❌ ตัดสิทธิ์ (เลยกำหนด)'
+                    : decision === 'override'
+                    ? `🟡 อนุโลมให้สิทธิ์ (${transferPromoOverrideReasons[key]?.trim() || 'ผู้บริหารอนุมัติ'})`
+                    : '✅ อนุมัติสิทธิ์วันโอน';
+                return `• โปรเงื่อนไขวันโอน [${tp.row.item_name}]: ${label}`;
+              })
+            : [];
+        const added = `[${stamp} อัปเดตข้อมูลการขาย โดย ${currentUser?.username || currentUser?.displayName || 'ฝ่ายขาย'}] ${option.label}\n${customerDealSummary(dealPrice, dealBank, effectiveLandOfficePrice)}\n• วิธีชำระเงิน: ${dealMethod === 'cash' ? 'เงินสด' : 'กู้ธนาคาร'}${submitted.reason ? '\n• เหตุผล: ' + submitted.reason : ''}${lifecycle ? '\n• วันที่ทำรายการ: ' + submitted.eventDate : ''}${transferPromoNoteLines.length > 0 ? '\n' + transferPromoNoteLines.join('\n') : ''}${submitted.note ? '\n' + submitted.note : ''}`;
         const patch: Row = { notes: `${added}\n\n${str(currentLead?.notes)}`, updated_at: stamp };
         if (stageChanged || leadInitial.current !== submitted.target || leadNeedsStatusSync) Object.assign(patch, { status: targetLeadStatus, crm_status: option.label });
         if ((stageChanged || leadNeedsStatusSync || eventDateChanged || !currentLead?.transferred_date || submitted.target === 'transferred') && submitted.target === 'transferred') patch.transferred_date = new Date(submitted.eventDate + 'T12:00:00+07:00').toISOString();
@@ -697,6 +785,27 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
           try {
             await supabase.from('plots').update({ sale_status: 'transferred', has_customer: true }).eq('id', targetPlotId);
           } catch {}
+
+          // Persist Transfer-Day Promotion Decisions (Approve / Forfeit / Override)
+          if (evaluatedTransferPromos.length > 0) {
+            const actorLabel = currentUser?.displayName || currentUser?.username || 'ฝ่ายขาย';
+            for (let idx = 0; idx < evaluatedTransferPromos.length; idx++) {
+              const tp = evaluatedTransferPromos[idx];
+              if (!tp.row.id) continue;
+              const key = String(tp.row.id);
+              const decision = transferPromoDecisions[key] || getDefaultTransferPromoDecision(tp);
+              const promoPatch = buildTransferPromoDecisionPatch(tp, decision, {
+                transferDateStr: submitted.eventDate,
+                actorLabel,
+                overrideReason: transferPromoOverrideReasons[key],
+              });
+              try {
+                await supabase.from('plot_promotions').update(promoPatch).eq('id', tp.row.id);
+              } catch (promoErr) {
+                console.warn('Transfer promo status update notice:', promoErr);
+              }
+            }
+          }
         }
       }
       if (typeof window !== 'undefined') {
@@ -840,6 +949,163 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
               <div className="flex justify-between items-center text-slate-700 py-0.5">
                 <span>📑 ยอด ทด.13 (ราคาจดทะเบียนที่ดิน):</span>
                 <span className="font-bold text-blue-700">{draft.landOfficePrice ? `฿${Number(draft.landOfficePrice.replace(/,/g, '')).toLocaleString('th-TH')} บาท` : <span className="text-amber-700 font-medium">ยังไม่ระบุ (สามารถระบุด้านบนได้)</span>}</span>
+              </div>
+            </div>
+          )}
+
+          {/* 🎯 Transfer-Day Conditioned Promotions Verification Panel */}
+          {target === 'transferred' && evaluatedTransferPromos.length > 0 && (
+            <div className="bg-white rounded-xl p-3 border-2 border-indigo-200 shadow-xs space-y-2.5">
+              <div className="flex items-center justify-between flex-wrap gap-1 border-b border-indigo-100 pb-2">
+                <span className="text-xs font-black text-indigo-950">
+                  🎯 ตรวจสิทธิ์โปรเงื่อนไขวันโอน ({evaluatedTransferPromos.length} รายการ)
+                </span>
+                <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-200">
+                  เทียบกับวันโอน: {formatShortThaiDate(eventDate) || eventDate}
+                </span>
+              </div>
+
+              <div className="space-y-2">
+                {evaluatedTransferPromos.map((tp, idx) => {
+                  const key = String(tp.row.id || idx);
+                  const decision = transferPromoDecisions[key] || getDefaultTransferPromoDecision(tp);
+                  const isDiscountApplied = appliedTransferDiscountIds.includes(key);
+                  const statusTone =
+                    tp.eligibility === 'expired'
+                      ? 'bg-rose-100 text-rose-900 border-rose-300'
+                      : tp.eligibility === 'on_track' || tp.eligibility === 'urgent' || tp.eligibility === 'approved'
+                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                      : tp.eligibility === 'forfeited'
+                      ? 'bg-slate-200 text-slate-600 border-slate-300'
+                      : 'bg-indigo-50 text-indigo-800 border-indigo-200';
+
+                  return (
+                    <div
+                      key={key}
+                      className={`p-2.5 rounded-xl border space-y-2 ${
+                        decision === 'forfeit'
+                          ? 'bg-slate-50 border-slate-200'
+                          : decision === 'override'
+                          ? 'bg-amber-50/60 border-amber-300'
+                          : 'bg-emerald-50/40 border-emerald-200'
+                      }`}
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-1.5">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs font-black text-slate-900">
+                              {tp.isCashOrDiscount ? '💵' : '🎁'} {tp.row.item_name}
+                            </span>
+                            {tp.cashValue > 0 && (
+                              <span className="text-[10px] font-black text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                                ฿{tp.cashValue.toLocaleString('th-TH')}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[10px] font-semibold text-slate-600 mt-0.5">
+                            เงื่อนไข: {tp.conditionText}
+                          </p>
+                        </div>
+
+                        <span className={`text-[10px] font-black px-2 py-0.5 rounded-lg border shrink-0 w-fit ${statusTone}`}>
+                          {tp.eligibility === 'expired'
+                            ? `🔴 เลยกำหนด ${Math.abs(tp.daysRemaining || 0)} วัน`
+                            : tp.eligibility === 'on_track' || tp.eligibility === 'urgent'
+                            ? `🟢 โอนทันกำหนด (${tp.deadlineThaiLabel})`
+                            : tp.statusBadgeText}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={locked}
+                          onClick={() => {
+                            manualDecisionKeysRef.current.add(key);
+                            setTransferPromoDecisions((prev) => ({ ...prev, [key]: 'approve' }));
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-black border cursor-pointer transition-all ${
+                            decision === 'approve'
+                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50'
+                          }`}
+                        >
+                          ✅ อนุมัติสิทธิ์
+                        </button>
+                        <button
+                          type="button"
+                          disabled={locked}
+                          onClick={() => {
+                            manualDecisionKeysRef.current.add(key);
+                            setTransferPromoDecisions((prev) => ({ ...prev, [key]: 'forfeit' }));
+                            if (isDiscountApplied) {
+                              handleToggleApplyTransferDiscount(key, tp.cashValue);
+                            }
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-black border cursor-pointer transition-all ${
+                            decision === 'forfeit'
+                              ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-rose-50'
+                          }`}
+                        >
+                          ❌ ตัดสิทธิ์
+                        </button>
+                        <button
+                          type="button"
+                          disabled={locked}
+                          onClick={() => {
+                            manualDecisionKeysRef.current.add(key);
+                            setTransferPromoDecisions((prev) => ({ ...prev, [key]: 'override' }));
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-black border cursor-pointer transition-all ${
+                            decision === 'override'
+                              ? 'bg-amber-500 text-white border-amber-500 shadow-2xs'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-amber-50'
+                          }`}
+                        >
+                          🟡 อนุโลม
+                        </button>
+
+                        {tp.isCashOrDiscount &&
+                          tp.cashValue > 0 &&
+                          (decision === 'approve' || decision === 'override') &&
+                          !tp.isAlreadyDecided && (
+                            <button
+                              type="button"
+                              disabled={locked}
+                              onClick={() => handleToggleApplyTransferDiscount(key, tp.cashValue)}
+                              className={`ml-auto px-2.5 py-1 rounded-lg text-[11px] font-black border cursor-pointer transition-all ${
+                                isDiscountApplied
+                                  ? 'bg-indigo-600 text-white border-indigo-600'
+                                  : 'bg-indigo-50 text-indigo-800 border-indigo-300 hover:bg-indigo-100'
+                              }`}
+                            >
+                              {isDiscountApplied
+                                ? `✓ หัก ฿${tp.cashValue.toLocaleString('th-TH')} จากราคาขายแล้ว (กดเพื่อยกเลิก)`
+                                : `💰 หักส่วนลด ฿${tp.cashValue.toLocaleString('th-TH')} จากราคาขาย`}
+                            </button>
+                          )}
+                      </div>
+
+                      {decision === 'override' && (
+                        <input
+                          type="text"
+                          disabled={locked}
+                          aria-label={`เหตุผลอนุโลม ${tp.row.item_name}`}
+                          value={transferPromoOverrideReasons[key] || ''}
+                          onChange={(e) =>
+                            setTransferPromoOverrideReasons((prev) => ({
+                              ...prev,
+                              [key]: e.target.value,
+                            }))
+                          }
+                          placeholder="ระบุเหตุผลการอนุโลม เช่น ธนาคารอนุมัติช้า / ผู้บริหารอนุมัติ..."
+                          className="w-full px-2.5 py-1.5 text-xs font-medium bg-white border border-amber-300 rounded-lg"
+                        />
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

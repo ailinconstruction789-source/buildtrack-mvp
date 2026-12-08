@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   X, Tag, Building2, Home, User, Phone, 
   Calendar, CreditCard, DollarSign, FileText, 
   CheckCircle2, AlertCircle, Loader2, Sparkles, Receipt,
   Pickaxe, CheckCircle, Maximize2, ArrowRight, Plus,
-  Gift, Trash2, CheckSquare, Square, Percent, Sliders
+  Gift, Trash2, CheckSquare, Square, Percent, Sliders,
+  Flame, Layers
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { selectSalesStaffName } from '@/lib/sales/salesStaff';
@@ -15,59 +16,25 @@ import type { InterestedPlot } from '@/lib/sales/plotAvailability';
 import LeadPicker from './LeadPicker';
 import SalesOverlay from './SalesOverlay';
 import { canStartSalesDeal, type LeadStageInput } from '@/lib/sales/leadStage';
-
-// 🏠 Master Freebies Catalog Grouped by Categories
-const MASTER_FREEBIES_CATALOG = [
-  {
-    category: 'เครื่องใช้ไฟฟ้า',
-    icon: '⚡',
-    items: [
-      { name: 'แอร์ 18,000 BTU (ห้องโถง)', defaultQty: 1 },
-      { name: 'แอร์ 12,000 BTU (ห้องนอน)', defaultQty: 2 },
-      { name: 'Smart TV ขนาด 55 นิ้ว', defaultQty: 1 },
-      { name: 'ตู้เย็น 2 ประตู (14.1 คิว)', defaultQty: 1 },
-      { name: 'เครื่องทำน้ำอุ่น', defaultQty: 2 },
-    ]
-  },
-  {
-    category: 'เฟอร์นิเจอร์ & ห้องโถง',
-    icon: '🛋️',
-    items: [
-      { name: 'ชุดโซฟาห้องโถง + โต๊ะกลาง', defaultQty: 1 },
-      { name: 'ไซด์บอร์ดวาง TV', defaultQty: 1 },
-      { name: 'ชุดโต๊ะอาหาร 4-6 ที่นั่ง', defaultQty: 1 },
-      { name: 'ผ้าม่านกัน UV ทั้งหลัง', defaultQty: 1 },
-    ]
-  },
-  {
-    category: 'ชุดห้องนอน',
-    icon: '🛏️',
-    items: [
-      { name: 'เตียง 6 ฟุต + ฟูกที่นอน (ห้องมาสเตอร์)', defaultQty: 1 },
-      { name: 'ตู้เสื้อผ้า (ห้องมาสเตอร์)', defaultQty: 1 },
-      { name: 'โต๊ะเครื่องแป้ง (ห้องมาสเตอร์)', defaultQty: 1 },
-      { name: 'เตียง 5 ฟุต + ฟูกที่นอน (ห้องนอน 2)', defaultQty: 1 },
-    ]
-  },
-  {
-    category: 'งานระบบ & ภายนอกบ้าน',
-    icon: '🌳',
-    items: [
-      { name: 'ปั๊มน้ำอัตโนมัติ + ถังเก็บน้ำ', defaultQty: 1 },
-      { name: 'จัดสวนปูหญ้าสนามรอบบ้าน', defaultQty: 1 },
-      { name: 'เคาน์เตอร์ครัว + ซิงค์ล้างจาน', defaultQty: 1 },
-    ]
-  },
-  {
-    category: 'โปรโมชั่นค่าใช้จ่ายวันโอน',
-    icon: '🎁',
-    items: [
-      { name: 'ฟรี ค่าธรรมเนียมการโอนกรรมสิทธิ์', defaultQty: 1 },
-      { name: 'ฟรี ค่าติดตั้งมิเตอร์น้ำ - มิเตอร์ไฟ', defaultQty: 1 },
-      { name: 'ฟรี ค่าส่วนกลางล่วงหน้า 1 ปี', defaultQty: 1 },
-    ]
-  }
-];
+import type {
+  ProjectPromotion,
+  PromotionBookingChoice,
+  SelectedFreebieItem,
+} from '@/types/promotions';
+import {
+  detectFloorCountFromPlot,
+  isPartialPromoDiscountRow,
+} from '@/lib/promotions/promotionCatalog';
+import {
+  DEFAULT_PROJECT_PROMOTIONS,
+  PROMOTION_ROOM_OPTIONS,
+  calculateProjectPromotionsBooking,
+  getActivePromotionsForBooking,
+  isPromotionAutoEligibleAtBooking,
+} from '@/lib/promotions/projectPromotions';
+import { formatConditionLabel } from '@/lib/promotions/conditionBuilder';
+import { insertPlotPromotionsResilient } from '@/lib/promotions/promotionSetsService';
+import { loadProjectPromotions } from '@/lib/promotions/projectPromotionsService';
 
 interface Props {
   isOpen: boolean;
@@ -80,6 +47,7 @@ interface Props {
     channel?: string | null;
     notes?: string | null;
     status?: string | null;
+    actual_visit_date?: string | null;
     ownerUserId?: string;
     owner_user_id?: string;
     salesOwner?: string | null;
@@ -128,13 +96,20 @@ export default function CentralLeadBookingModal({
   const [loadingPlotInfo, setLoadingPlotInfo] = useState(false);
   const [fullImageUrl, setFullImageUrl] = useState<string | null>(null);
 
-  // 🎁 Freebies & Promotion State (รองรับ: รับของแถม vs ไม่รับแถมเปลี่ยนเป็นส่วนลดเงินสดทั้งหมด)
-  const [promoMode, setPromoMode] = useState<'freebies' | 'discount'>('freebies');
+  // 🎁 3-Column Project Promotions & Frozen Snapshot State
+  //    1. โปรโมชั่นหลัก (ของแถมมาตรฐาน — แสดงชื่อของแถม + ห้อง)
+  //    2. โปรโมชั่นรอง (แลกเป็นส่วนลดได้ เช่น เฟอร์นิเจอร์ 1 ชั้น 100,000 / 2 ชั้น 150,000)
+  //    3. โปรโมชั่นพิเศษ / ประจำเดือน (เช่น จอง 72 ชม. ลด 50,000 ทันทีวันจอง, โอน 30 วัน, โอน 7 วัน TV+ตู้เย็น 8.3/13.1 คิว)
+  const [allProjectPromotions, setAllProjectPromotions] = useState<ProjectPromotion[]>(DEFAULT_PROJECT_PROMOTIONS);
+  const [floorCount, setFloorCount] = useState<1 | 2>(1);
+  const [floorCountSource, setFloorCountSource] = useState<'database' | 'inferred' | 'default'>('default');
+  const [legacyFullCashMode, setLegacyFullCashMode] = useState<boolean>(false);
   const [freebieDiscount, setFreebieDiscount] = useState('0');
-  const [selectedFreebies, setSelectedFreebies] = useState<Array<{ category: string; item_name: string; quantity: number }>>([]);
+  const [selectedFreebies, setSelectedFreebies] = useState<SelectedFreebieItem[]>([]);
+  const [promoChoices, setPromoChoices] = useState<Record<string, PromotionBookingChoice>>({});
   const [showAddCustomFreebie, setShowAddCustomFreebie] = useState(false);
   const [customFreebieName, setCustomFreebieName] = useState('');
-  const [customFreebieCategory, setCustomFreebieCategory] = useState('เครื่องใช้ไฟฟ้า');
+  const [customFreebieCategory, setCustomFreebieCategory] = useState<string>('ห้องโถง / Living Room');
   const [customFreebieQty, setCustomFreebieQty] = useState(1);
 
   const [listPrice, setListPrice] = useState('');
@@ -161,16 +136,111 @@ export default function CentralLeadBookingModal({
     currentUser?.userId || currentUser?.id || currentUser?.username || null,
   ]);
   const initializedContext = useRef<string | null>(null);
+  const hasSavedPlotPromosRef = useRef<boolean>(false);
+
+  // Load 3-Column Project Promotions from Supabase (graceful fallback to DEFAULT_PROJECT_PROMOTIONS)
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    loadProjectPromotions()
+      .then((res) => {
+        if (!cancelled && res.promotions.length > 0) {
+          setAllProjectPromotions(res.promotions);
+        }
+      })
+      .catch(() => {
+        // Keep defaults
+      });
+    return () => { cancelled = true; };
+  }, [isOpen]);
+
+  // Active 3-Column Promotions for current project + floor (auto-hides expired & upcoming)
+  const activePromosByTier = useMemo(() => {
+    return getActivePromotionsForBooking(allProjectPromotions, projectName, floorCount);
+  }, [allProjectPromotions, projectName, floorCount]);
+
+  const activeAllPromotions = useMemo(
+    () => [
+      ...activePromosByTier.main,
+      ...activePromosByTier.secondary,
+      ...activePromosByTier.special,
+    ],
+    [activePromosByTier]
+  );
+
+  // Populate initial main freebies & promotion choices from active 3-column promotions
+  const initializeFromActivePromotions = (
+    proj: string,
+    nextFloor: 1 | 2,
+    visitDateIso?: string | null,
+    sourceList: ProjectPromotion[] = allProjectPromotions
+  ) => {
+    const grouped = getActivePromotionsForBooking(sourceList, proj, nextFloor);
+    const mainFreebies: SelectedFreebieItem[] = [];
+    const seen = new Set<string>();
+
+    grouped.main.forEach((promo) => {
+      (promo.items || []).forEach((it) => {
+        if (!seen.has(it.item_name)) {
+          seen.add(it.item_name);
+          mainFreebies.push({
+            category: it.room_name || 'ทั้งหลัง',
+            item_name: it.item_name,
+            quantity: it.quantity || 1,
+            section: 'standard',
+            promotion_set_id: promo.id,
+            promotion_set_name: promo.name,
+            condition_label: promo.condition_label || null,
+          });
+        }
+      });
+    });
+
+    const nextChoices: Record<string, PromotionBookingChoice> = {};
+    // Secondary (แลกส่วนลดได้): default to 'items' (รับของแถมแบบที่ 1)
+    grouped.secondary.forEach((promo) => {
+      nextChoices[promo.id] = promo.reward_mode === 'discount_only' ? 'none' : 'items';
+    });
+    // Special / Monthly:
+    // - Booking-day immediate discount (e.g. 72h): auto-check ONLY when visitDateIso qualifies!
+    // - Transfer-condition physical/cash items: default to 'items' (or 'discount' for transfer-day discount_only)
+    grouped.special.forEach((promo) => {
+      if (promo.discount_timing === 'booking' && promo.reward_mode === 'discount_only') {
+        nextChoices[promo.id] = isPromotionAutoEligibleAtBooking(promo, visitDateIso)
+          ? 'discount'
+          : 'none';
+      } else if (promo.reward_mode === 'discount_only') {
+        nextChoices[promo.id] = 'discount';
+      } else {
+        nextChoices[promo.id] = 'items';
+      }
+    });
+
+    setSelectedFreebies(mainFreebies);
+    setPromoChoices(nextChoices);
+  };
+
+  // Re-initialize when projectName changes (unless loading an already-configured plot)
+  useEffect(() => {
+    if (!isOpen || !projectName) return;
+    if (!hasSavedPlotPromosRef.current) {
+      const cust = selectedCustomer || initialCustomer;
+      initializeFromActivePromotions(projectName, floorCount, (cust as any)?.actual_visit_date);
+    }
+  }, [isOpen, projectName, allProjectPromotions]);
 
   // Handle lead selection
   const handleLeadSelect = (chosenLead: any | null) => {
     setSelectedCustomer(chosenLead);
     if (chosenLead) {
+      const nextProj = chosenLead.project_name || projectName;
       if (chosenLead.project_name) setProjectName(chosenLead.project_name);
       if (chosenLead.interested_plot_id || chosenLead.interested_plot_name) {
         setPlotId(chosenLead.interested_plot_name || chosenLead.interested_plot_id);
       }
-      // Default closer is the logged in user (ID ที่กำลังใช้งานระบบอยู่)
+      if (!hasSavedPlotPromosRef.current) {
+        initializeFromActivePromotions(nextProj, floorCount, chosenLead.actual_visit_date);
+      }
       const defaultUser = selectSalesStaffName(salesOwners, [currentUser?.displayName, currentUser?.username, currentUser?.name]);
       setAgentName(defaultUser);
       setOwnerSource(defaultUser && [currentUser?.displayName, currentUser?.username, currentUser?.name].includes(defaultUser) ? 'current_user' : 'manual');
@@ -184,11 +254,10 @@ export default function CentralLeadBookingModal({
       initializedContext.current = null;
       return;
     }
-    // Parent refreshes can recreate these objects on focus. Initialize only a new
-    // opening/customer/account, so a refresh cannot erase an unsubmitted draft.
     if (initializedContext.current === bookingContextKey) return;
     initializedContext.current = bookingContextKey;
     saveCheckpoint.current = null;
+    hasSavedPlotPromosRef.current = false;
     if (isOpen) {
       setErrorMsg('');
       const cust = initialCustomer || null;
@@ -202,6 +271,10 @@ export default function CentralLeadBookingModal({
       setPaymentMethod('mortgage');
       setNotes('');
       setPlotInfo(null);
+      setLegacyFullCashMode(false);
+      setFreebieDiscount('0');
+
+      initializeFromActivePromotions(proj, 1, (cust as any)?.actual_visit_date);
 
       const d = new Date();
       d.setDate(d.getDate() + 7);
@@ -210,7 +283,6 @@ export default function CentralLeadBookingModal({
       const dd = String(d.getDate()).padStart(2, '0');
       setContractDueDate(`${yyyy}-${mm}-${dd}`);
 
-      // Default closer is always the logged in user (ID ปัจจุบันที่กำลังบันทึก)
       const defaultUser = selectSalesStaffName(salesOwners, [currentUser?.displayName, currentUser?.username, currentUser?.name]);
       setAgentName(defaultUser);
       setOwnerSource(defaultUser && [currentUser?.displayName, currentUser?.username, currentUser?.name].includes(defaultUser) ? 'current_user' : 'manual');
@@ -258,10 +330,10 @@ export default function CentralLeadBookingModal({
 
     const fetchPlotDetails = async () => {
       try {
-        // Query plot details
+        // Query plot details (including floor_count from house_types for 1F 8.3Q vs 2F 13.1Q fridge & furniture discount)
         const { data: plotData } = await supabase
           .from('plots')
-          .select('*, house_types(type_name)')
+          .select('*, house_types(type_name, floor_count)')
           .eq('project_name', projectName)
           .or(`id.eq.${plotId},plot_name.eq.${plotId},id.eq.${projectName}-${plotId}`)
           .maybeSingle();
@@ -269,6 +341,9 @@ export default function CentralLeadBookingModal({
         if (cancelled) return;
 
         if (plotData) {
+          const detectedFloor = detectFloorCountFromPlot(plotData);
+          setFloorCount(detectedFloor.floorCount);
+          setFloorCountSource(detectedFloor.source);
           // Fetch progress from vw_plot_progress
           const { data: progressData } = await supabase
             .from('vw_plot_progress')
@@ -348,84 +423,51 @@ export default function CentralLeadBookingModal({
 
           // Fetch existing promotions from plot_promotions table
           try {
-            const { data: promosData } = await supabase
-              .from('plot_promotions')
-              .select('id, category, item_name, quantity, status, remarks')
-              .eq('plot_id', plotData.id);
+            const promoTable = supabase.from('plot_promotions') as any;
+            const promosRes = promoTable && typeof promoTable.select === 'function'
+              ? await promoTable
+                  .select('id, category, item_name, quantity, status, remarks')
+                  .eq('plot_id', plotData.id)
+              : { data: null };
+            const promosData = promosRes?.data;
 
             if (cancelled) return;
 
             if (promosData && promosData.length > 0) {
+              hasSavedPlotPromosRef.current = true;
               const cashPromo = promosData.find((p: any) =>
                 p.category === 'เปลี่ยนเป็นเงินสด' ||
                 p.category === 'cash_discount' ||
                 (p.item_name && (p.item_name.includes('เปลี่ยนเป็นส่วนลดเงินสด') || p.item_name.includes('เปลี่ยนเป็นเงินสด')))
               );
               if (cashPromo) {
-                setPromoMode('discount');
+                setLegacyFullCashMode(true);
                 const cashVal = cashPromo.remarks ? Number(String(cashPromo.remarks).replace(/[^0-9.-]+/g, '')) || 0 : 0;
                 setFreebieDiscount(String(cashVal));
                 setSelectedFreebies([]);
               } else {
-                setSelectedFreebies(promosData.map((p: any) => {
-                  const rawCat = (p.category || 'ทั่วไป').trim();
-                  const rawName = (p.item_name || '').trim();
-                  let mappedCat = rawCat;
-                  let mappedName = rawName;
-
-                  if (rawName === 'แอร์ 18,000 BTU') {
-                    mappedCat = 'เครื่องใช้ไฟฟ้า';
-                    mappedName = 'แอร์ 18,000 BTU (ห้องโถง)';
-                  } else if (rawName === 'แอร์ 12,000 BTU') {
-                    mappedCat = 'เครื่องใช้ไฟฟ้า';
-                    mappedName = 'แอร์ 12,000 BTU (ห้องนอน)';
-                  } else if (rawName === 'ตู้เย็น ขนาด 14.1 คิว / 6.9 คิว') {
-                    mappedCat = 'เครื่องใช้ไฟฟ้า';
-                    mappedName = 'ตู้เย็น 2 ประตู (14.1 คิว)';
-                  } else if (rawName === 'ผ้าม่านกัน UV ทั้งหลัง') {
-                    mappedCat = 'เฟอร์นิเจอร์ & ห้องโถง';
-                    mappedName = 'ผ้าม่านกัน UV ทั้งหลัง';
-                  } else if (['ชุดโซฟาห้องโถง + โต๊ะกลาง', 'ไซด์บอร์ดวาง TV', 'ชุดโต๊ะอาหาร 4-6 ที่นั่ง'].includes(rawName)) {
-                    mappedCat = 'เฟอร์นิเจอร์ & ห้องโถง';
-                  } else if (rawName === 'เตียง 6 ฟุต + ฟูกที่นอน') {
-                    mappedCat = 'ชุดห้องนอน';
-                    mappedName = 'เตียง 6 ฟุต + ฟูกที่นอน (ห้องมาสเตอร์)';
-                  } else if (rawName === 'ตู้เสื้อผ้า' && rawCat === 'ห้องนอนมาสเตอร์') {
-                    mappedCat = 'ชุดห้องนอน';
-                    mappedName = 'ตู้เสื้อผ้า (ห้องมาสเตอร์)';
-                  } else if (rawName === 'โต๊ะเครื่องแป้ง' && rawCat === 'ห้องนอนมาสเตอร์') {
-                    mappedCat = 'ชุดห้องนอน';
-                    mappedName = 'โต๊ะเครื่องแป้ง (ห้องมาสเตอร์)';
-                  } else if (rawName === 'เตียง 5 ฟุต + ฟูกที่นอน') {
-                    mappedCat = 'ชุดห้องนอน';
-                    mappedName = 'เตียง 5 ฟุต + ฟูกที่นอน (ห้องนอน 2)';
-                  } else if (rawName === 'ปั๊มน้ำ + ถังเก็บน้ำ') {
-                    mappedCat = 'งานระบบ & ภายนอกบ้าน';
-                    mappedName = 'ปั๊มน้ำอัตโนมัติ + ถังเก็บน้ำ';
-                  } else if (rawName === 'จัดสวน + ปูหญ้าสนาม') {
-                    mappedCat = 'งานระบบ & ภายนอกบ้าน';
-                    mappedName = 'จัดสวนปูหญ้าสนามรอบบ้าน';
-                  }
-
-                  return {
-                    category: mappedCat,
-                    item_name: mappedName,
-                    quantity: p.quantity || 1
-                  };
-                }));
-                setPromoMode('freebies');
+                setLegacyFullCashMode(false);
+                setSelectedFreebies(
+                  promosData
+                    .filter((p: any) => !isPartialPromoDiscountRow(p))
+                    .map((p: any) => ({
+                      category: (p.category || 'ทั้งหลัง').trim(),
+                      item_name: (p.item_name || '').trim(),
+                      quantity: p.quantity || 1,
+                      remarks: p.remarks || null,
+                    }))
+                );
               }
             } else {
-              // Default to full master catalog items so sales can choose/customize immediately
-              const defaultCatalogItems = MASTER_FREEBIES_CATALOG.flatMap(c => 
-                c.items.map(i => ({
-                  category: c.category,
-                  item_name: i.name,
-                  quantity: i.defaultQty
-                }))
+              hasSavedPlotPromosRef.current = false;
+              const detectedFloor = detectFloorCountFromPlot(plotData);
+              const cust = selectedCustomer || initialCustomer;
+              initializeFromActivePromotions(
+                projectName,
+                detectedFloor.floorCount,
+                (cust as any)?.actual_visit_date
               );
-              setSelectedFreebies(defaultCatalogItems);
-              setPromoMode('freebies');
+              setLegacyFullCashMode(false);
             }
           } catch (promoErr) {
             console.warn('Error loading plot promotions:', promoErr);
@@ -445,14 +487,51 @@ export default function CentralLeadBookingModal({
     return () => { cancelled = true; };
   }, [isOpen, plotId, projectName, bookingContextKey]);
 
+  // All catalog items from active Main promotions (Column 1)
+  const activeMainCatalogItems = useMemo(() => {
+    const list: Array<{
+      id: string;
+      room_name: string;
+      item_name: string;
+      quantity: number;
+      promoId: string;
+      promoName: string;
+    }> = [];
+    const seen = new Set<string>();
+    activePromosByTier.main.forEach((promo) => {
+      (promo.items || []).forEach((it) => {
+        if (!seen.has(it.item_name)) {
+          seen.add(it.item_name);
+          list.push({
+            id: it.id,
+            room_name: it.room_name || 'ทั้งหลัง',
+            item_name: it.item_name,
+            quantity: it.quantity || 1,
+            promoId: promo.id,
+            promoName: promo.name,
+          });
+        }
+      });
+    });
+    return list;
+  }, [activePromosByTier.main]);
+
+  const handleChangeFloorCount = (nextFloor: 1 | 2) => {
+    setFloorCount(nextFloor);
+    setFloorCountSource('inferred');
+    hasSavedPlotPromosRef.current = false;
+    const cust = selectedCustomer || initialCustomer;
+    initializeFromActivePromotions(projectName, nextFloor, (cust as any)?.actual_visit_date);
+  };
+
   // Freebies Helper Functions
-  const toggleFreebie = (category: string, name: string, defaultQty: number = 1) => {
+  const toggleFreebie = (category: string, name: string, defaultQty: number = 1, remarks?: string | null) => {
     setSelectedFreebies(prev => {
       const exists = prev.some(f => f.item_name === name);
       if (exists) {
         return prev.filter(f => f.item_name !== name);
       } else {
-        return [...prev, { category, item_name: name, quantity: defaultQty }];
+        return [...prev, { category, item_name: name, quantity: defaultQty, remarks: remarks || null }];
       }
     });
   };
@@ -471,14 +550,15 @@ export default function CentralLeadBookingModal({
   };
 
   const selectAllMasterFreebies = () => {
-    const all = MASTER_FREEBIES_CATALOG.flatMap(c => 
-      c.items.map(i => ({
-        category: c.category,
-        item_name: i.name,
-        quantity: i.defaultQty
+    setSelectedFreebies(
+      activeMainCatalogItems.map((i) => ({
+        category: i.room_name,
+        item_name: i.item_name,
+        quantity: i.quantity,
+        promotion_set_id: i.promoId,
+        promotion_set_name: i.promoName,
       }))
     );
-    setSelectedFreebies(all);
   };
 
   const clearAllFreebies = () => {
@@ -493,7 +573,8 @@ export default function CentralLeadBookingModal({
       {
         category: customFreebieCategory,
         item_name: customFreebieName.trim(),
-        quantity: Math.max(1, customFreebieQty)
+        quantity: Math.max(1, customFreebieQty),
+        section: 'standard',
       }
     ]);
     setCustomFreebieName('');
@@ -512,8 +593,19 @@ export default function CentralLeadBookingModal({
 
   const rawListPrice = parseNum(listPrice);
   const rawDiscount = parseNum(discount);
-  const rawFreebieDiscount = promoMode === 'discount' ? parseNum(freebieDiscount) : 0;
-  const totalDiscount = rawDiscount + rawFreebieDiscount;
+  const rawFreebieDiscount = legacyFullCashMode ? parseNum(freebieDiscount) : 0;
+
+  const promoCalc = calculateProjectPromotionsBooking({
+    promotions: activeAllPromotions,
+    promoChoices,
+    selectedMainFreebies: selectedFreebies,
+    legacyFullCashMode,
+    legacyFullCashAmount: rawFreebieDiscount,
+    extraManualDiscount: rawDiscount,
+    floorCount,
+  });
+
+  const totalDiscount = promoCalc.totalBookingDayDiscount;
   const netSellingPrice = Math.max(0, rawListPrice - totalDiscount);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -560,7 +652,7 @@ export default function CentralLeadBookingModal({
 
     const fingerprint = JSON.stringify({ customerId: isNewCustomerMode ? null : effectiveCustomer?.id,
       effectiveName, effectivePhone, projectName, plotId, resolvedPlotId, agentName, listPrice, discount, deposit,
-      promoMode, freebieDiscount, selectedFreebies, paymentMethod, contractDueDate, notes });
+      floorCount, legacyFullCashMode, freebieDiscount, selectedFreebies, promoChoices, paymentMethod, contractDueDate, notes });
     if (saveCheckpoint.current && saveCheckpoint.current.fingerprint !== fingerprint) {
       setErrorMsg('บันทึกการจองบางส่วนแล้ว กรุณาคงข้อมูลเดิมแล้วกดบันทึกอีกครั้งเพื่อดำเนินการส่วนที่เหลือ');
       return;
@@ -583,20 +675,23 @@ export default function CentralLeadBookingModal({
         hour: '2-digit', minute: '2-digit' 
       });
 
-      // 1. Prepare timestamped summary notes
-      const freebieSummaryText = promoMode === 'freebies'
-        ? (selectedFreebies.length > 0
-            ? `• ของแถมที่ได้รับ (${selectedFreebies.length} รายการ):\n` + selectedFreebies.map(f => `  - [${f.category}] ${f.item_name} (x${f.quantity})`).join('\n')
-            : '• โปรโมชั่นของแถม: ไม่ได้รับของแถม')
-        : `• โปรโมชั่นของแถม: ไม่รับของแถมทุกรายการ — เปลี่ยนเป็นส่วนลดเงินสด ฿${rawFreebieDiscount.toLocaleString('th-TH')} บาท`;
+      // 1. Prepare timestamped summary notes (Snapshot at booking time)
+      const freebieSummaryText = promoCalc.summaryLines.length > 0
+        ? promoCalc.summaryLines.join('\n')
+        : '• โปรโมชั่นของแถม: ไม่ได้รับของแถม';
+
+      const discountLines = promoCalc.bookingDayDiscountsBreakdown
+        .filter((d) => d.amount > 0)
+        .map((d) => `• ส่วนลด ${d.label}: ฿${d.amount.toLocaleString('th-TH')} บาท\n`)
+        .join('');
 
       const bookingSummary = checkpoint.summary || (`[${timeBangkokStr} 🏷️ บันทึกการจอง โดย ${agentName || 'ทีมขาย'}]\n` +
         `• โครงการ: ${projectName} (แปลง ${plotId})\n` +
         (rawListPrice > 0 ? `• ราคาก่อนส่วนลด: ฿${rawListPrice.toLocaleString('th-TH')} บาท\n` : '') +
-        (rawDiscount > 0 ? `• ส่วนลดโปรโมชั่น: ฿${rawDiscount.toLocaleString('th-TH')} บาท\n` : '') +
-        (promoMode === 'discount' && rawFreebieDiscount > 0 ? `• ส่วนลดจากการไม่รับของแถม: ฿${rawFreebieDiscount.toLocaleString('th-TH')} บาท\n` : '') +
-        (totalDiscount > 0 ? `• ส่วนลดรวมทั้งหมด: ฿${totalDiscount.toLocaleString('th-TH')} บาท\n` : '') +
+        discountLines +
+        (totalDiscount > 0 ? `• ส่วนลดรวมตั้งแต่วันจอง: ฿${totalDiscount.toLocaleString('th-TH')} บาท\n` : '') +
         (netSellingPrice > 0 ? `• ราคาขายสุทธิ: ฿${netSellingPrice.toLocaleString('th-TH')} บาท\n` : '') +
+        (promoCalc.totalTransferConditionDiscount > 0 ? `• สิทธิพิเศษ/ส่วนลดเพิ่มเติมวันโอน (ตามเงื่อนไข): ฿${promoCalc.totalTransferConditionDiscount.toLocaleString('th-TH')} บาท\n` : '') +
         `• เงินจองที่รับ: ฿${depositNum.toLocaleString('th-TH')} บาท (${paymentMethod === 'mortgage' ? 'กู้ธนาคาร' : 'เงินสด'})\n` +
         (contractDueDate ? `• กำหนดทำสัญญา: ${contractDueDate}\n` : '') +
         `${freebieSummaryText}\n` +
@@ -720,31 +815,14 @@ export default function CentralLeadBookingModal({
           checkpoint.promotionsDeleted = true;
         }
 
-        // If promoMode === 'freebies', insert selected freebies with status 'pending'
-        if (promoMode === 'freebies' && selectedFreebies.length > 0) {
-          const promoRows = selectedFreebies.map(f => ({
+        if (promoCalc.promoRows.length > 0) {
+          const rowsToInsert = promoCalc.promoRows.map((row) => ({
+            ...row,
             plot_id: resolvedPlotId,
-            category: f.category || 'ทั่วไป',
-            item_name: f.item_name,
-            quantity: f.quantity || 1,
-            status: 'pending',
             created_at: now.toISOString(),
-            updated_at: now.toISOString()
+            updated_at: now.toISOString(),
           }));
-          const { error } = await supabase.from('plot_promotions').insert(promoRows);
-          if (error) throw error;
-        } else if (promoMode === 'discount') {
-          const promoRow = {
-            plot_id: resolvedPlotId,
-            category: 'เปลี่ยนเป็นเงินสด',
-            item_name: 'ไม่รับของแถม เปลี่ยนเป็นส่วนลดเงินสด',
-            quantity: 1,
-            status: 'installed',
-            remarks: String(rawFreebieDiscount || 0),
-            created_at: now.toISOString(),
-            updated_at: now.toISOString()
-          };
-          const { error } = await supabase.from('plot_promotions').insert([promoRow]);
+          const { error } = await insertPlotPromotionsResilient(rowsToInsert);
           if (error) throw error;
         }
         checkpoint.promotionsSaved = true;
@@ -805,11 +883,16 @@ export default function CentralLeadBookingModal({
             created_at: now.toISOString()
           });
         }
-        const { error: histErr } = await supabase
-          .from('status_history')
-          .insert(historyRows);
-        if (histErr) {
-          console.warn('Could not record status_history for booking:', histErr);
+        try {
+          const historyTable = supabase.from('status_history') as any;
+          if (historyTable && typeof historyTable.insert === 'function') {
+            const { error: histErr } = await historyTable.insert(historyRows);
+            if (histErr) {
+              console.warn('Could not record status_history for booking:', histErr);
+            }
+          }
+        } catch (histCatchErr) {
+          console.warn('Could not record status_history for booking:', histCatchErr);
         }
         checkpoint.statusHistorySaved = true;
       }
@@ -1117,180 +1200,229 @@ export default function CentralLeadBookingModal({
               </div>
             )}
 
-            {/* 🌟 2. Promotion Mode Selection (รับของแถม vs ไม่รับแถมเปลี่ยนเป็นส่วนลดเงินสดทั้งหมด) */}
-            <div className="bg-slate-50/90 p-4 rounded-2xl border border-slate-200 space-y-4">
+            {/* 🌟 2. 3-Column Project Promotions (Active for current project & floor — frozen on save) */}
+            <div className="bg-slate-50/90 p-4 rounded-2xl border border-slate-200 space-y-3.5">
               <div className="flex items-center justify-between flex-wrap gap-2 border-b border-slate-200/80 pb-2.5">
                 <h4 className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
                   <Gift size={16} className="text-orange-600" />
-                  โปรโมชั่น & ของแถมโครงการ (Promotions & Freebies)
+                  โปรโมชั่น & ของแถมประจำโครงการ (ดึงเฉพาะโปรที่ยังไม่หมดอายุ)
                 </h4>
-                {promoMode === 'freebies' ? (
-                  <span className="text-[11px] font-bold text-orange-800 bg-orange-100 border border-orange-200 px-2.5 py-0.5 rounded-full flex items-center gap-1">
-                    <Gift size={12} /> รับของแถม {selectedFreebies.length} รายการ
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[11px] font-bold text-slate-700 bg-white border border-slate-200 px-2.5 py-0.5 rounded-full">
+                    {floorCount === 1 ? '🏠 บ้านชั้นเดียว (ตู้เย็น 8.3 คิว)' : '🏡 บ้านสองชั้น (ตู้เย็น 13.1 คิว)'}
                   </span>
-                ) : (
-                  <span className="text-[11px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-200 px-2.5 py-0.5 rounded-full flex items-center gap-1">
-                    <Percent size={12} /> เปลี่ยนเป็นส่วนลดเงินสด (ไม่รับของแถม)
-                  </span>
-                )}
+                  {!legacyFullCashMode ? (
+                    <span className="text-[11px] font-bold text-orange-800 bg-orange-100 border border-orange-200 px-2.5 py-0.5 rounded-full flex items-center gap-1">
+                      <Gift size={12} /> โปรหลัก {selectedFreebies.length} รายการ
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-200 px-2.5 py-0.5 rounded-full flex items-center gap-1">
+                      <Percent size={12} /> เปลี่ยนเป็นส่วนลดเงินสด (ไม่รับของแถม)
+                    </span>
+                  )}
+                </div>
               </div>
 
-              {/* Mode Toggle Switch Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setPromoMode('freebies')}
-                  className={`p-3 rounded-xl border text-left flex items-start gap-3 transition-all cursor-pointer ${
-                    promoMode === 'freebies'
-                      ? 'bg-orange-50/90 border-orange-400 ring-2 ring-orange-500/20 shadow-xs'
-                      : 'bg-white border-slate-200 hover:bg-slate-100/70 text-slate-600'
-                  }`}
-                >
-                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                    promoMode === 'freebies' ? 'bg-orange-500 text-white' : 'bg-slate-100 text-slate-500'
-                  }`}>
-                    <Gift size={18} />
-                  </div>
-                  <div>
-                    <span className="text-xs font-bold block text-slate-900">
-                      🎁 รับแพ็กเกจของแถม
+              {/* 2A. Floor Toggle + Legacy Full Cash Switch */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 bg-white p-3 rounded-xl border border-slate-200 shadow-2xs items-center">
+                <div className="sm:col-span-7">
+                  <span className="block text-[11px] font-bold text-slate-700 mb-1 flex items-center justify-between">
+                    <span className="flex items-center gap-1">
+                      <Layers size={12} className="text-orange-500" /> แบบบ้านที่ลูกค้าจอง (กรองตู้เย็น & ส่วนลดอัตโนมัติ)
                     </span>
-                    <span className="text-[10px] text-slate-500">
-                      เลือกของแถมตามหมวดหมู่ ส่งต่อให้ฝ่ายจัดซื้อ/ติดตั้ง
-                    </span>
+                    {floorCountSource === 'database' && (
+                      <span className="text-[10px] text-emerald-600 font-semibold">(ดึงจากแบบบ้าน)</span>
+                    )}
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleChangeFloorCount(1)}
+                      className={`py-2 px-2 rounded-xl text-[11px] font-black border transition-all cursor-pointer ${
+                        floorCount === 1
+                          ? 'bg-slate-900 text-amber-300 border-slate-900 shadow-xs'
+                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      🏠 1 ชั้น (8.3 คิว)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleChangeFloorCount(2)}
+                      className={`py-2 px-2 rounded-xl text-[11px] font-black border transition-all cursor-pointer ${
+                        floorCount === 2
+                          ? 'bg-slate-900 text-amber-300 border-slate-900 shadow-xs'
+                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      🏡 2 ชั้น (13.1 คิว)
+                    </button>
                   </div>
-                </button>
+                </div>
 
-                <button
-                  type="button"
-                  onClick={() => setPromoMode('discount')}
-                  className={`p-3 rounded-xl border text-left flex items-start gap-3 transition-all cursor-pointer ${
-                    promoMode === 'discount'
-                      ? 'bg-emerald-50/90 border-emerald-500 ring-2 ring-emerald-500/20 shadow-xs'
-                      : 'bg-white border-slate-200 hover:bg-slate-100/70 text-slate-600'
-                  }`}
-                >
-                  <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                    promoMode === 'discount' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-500'
-                  }`}>
-                    <Percent size={18} />
-                  </div>
-                  <div>
-                    <span className="text-xs font-bold block text-slate-900">
-                      💵 ไม่รับของแถม (เปลี่ยนเป็นส่วนลด)
-                    </span>
-                    <span className="text-[10px] text-slate-500">
-                      ไม่แถมของใดๆ — นำมูลค่าไปหักลดราคาบ้านทันที
-                    </span>
-                  </div>
-                </button>
+                <div className="sm:col-span-5">
+                  <span className="block text-[11px] font-bold text-slate-700 mb-1">
+                    รูปแบบการรับของแถม
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setLegacyFullCashMode((prev) => !prev)}
+                    className={`w-full py-2 px-2.5 rounded-xl text-[11px] font-black border transition-all cursor-pointer ${
+                      legacyFullCashMode
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/50'
+                    }`}
+                  >
+                    {legacyFullCashMode
+                      ? '✓ บ้านเปล่า (เปลี่ยนเป็นส่วนลดทั้งหมด)'
+                      : '💵 เปลี่ยนเป็นบ้านเปล่า (ไม่รับของแถมเลย)'}
+                  </button>
+                </div>
               </div>
 
-              {/* 🎁 MODE A: Freebies Checklist by Categories */}
-              {promoMode === 'freebies' && (
-                <div className="space-y-3 pt-1 animate-in fade-in duration-200">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-600 font-bold text-[11px]">
-                      คลิกเลือก/แก้ไขรายการของแถมที่จะมอบให้ลูกค้า:
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={selectAllMasterFreebies}
-                        className="text-[10px] font-bold text-blue-700 hover:text-blue-900 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-lg hover:bg-blue-100 transition-colors cursor-pointer"
-                      >
-                        เลือกทั้งหมด
-                      </button>
-                      <button
-                        type="button"
-                        onClick={clearAllFreebies}
-                        className="text-[10px] font-bold text-slate-600 hover:text-slate-800 bg-white border border-slate-200 px-2 py-0.5 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
-                      >
-                        ล้างทั้งหมด
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Render Categories */}
-                  <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
-                    {MASTER_FREEBIES_CATALOG.map((group) => {
-                      return (
-                        <div key={group.category} className="bg-white p-3 rounded-xl border border-slate-200/80 shadow-2xs space-y-2">
-                          <div className="flex items-center justify-between text-xs font-bold text-slate-800">
-                            <span className="flex items-center gap-1.5">
-                              <span>{group.icon}</span> {group.category}
+              {/* 2B. 🔥 Immediate Booking-Day Special Discounts (e.g. จองภายใน 72 ชม. ลดทันที ฿50,000 ตั้งแต่วันจอง) */}
+              {activePromosByTier.special
+                .filter((p) => p.reward_mode === 'discount_only' && p.discount_timing === 'booking')
+                .map((promo) => {
+                  const isApplied = (promoChoices[promo.id] ?? 'none') === 'discount';
+                  const condText = promo.condition_label || formatConditionLabel(promo.condition_config);
+                  return (
+                    <div
+                      key={promo.id}
+                      className={`p-3 rounded-xl border-2 transition-all ${
+                        isApplied
+                          ? 'bg-gradient-to-r from-rose-50 via-orange-50 to-amber-50 border-rose-400 shadow-xs'
+                          : 'bg-white border-slate-200 hover:border-rose-300'
+                      }`}
+                    >
+                      <label className="flex items-start gap-2.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={isApplied}
+                          onChange={(e) =>
+                            setPromoChoices((prev) => ({
+                              ...prev,
+                              [promo.id]: e.target.checked ? 'discount' : 'none',
+                            }))
+                          }
+                          className="mt-0.5 w-4 h-4 rounded text-rose-600 focus:ring-rose-500 cursor-pointer"
+                        />
+                        <div className="flex-1 min-w-0">
+                          <span className="text-xs font-black text-rose-900 flex items-center gap-1.5 flex-wrap">
+                            <Flame size={14} className="text-rose-600 shrink-0" />
+                            <span>{promo.name}</span>
+                            <span className="text-[10px] font-black bg-rose-600 text-white px-2 py-0.5 rounded-full">
+                              ลดทันทีวันจอง -฿{Number(promo.discount_amount || 0).toLocaleString('th-TH')}
                             </span>
-                            <span className="text-[10px] text-slate-400 font-medium">
-                              ({selectedFreebies.filter(f => f.category === group.category).length}/{group.items.length})
+                          </span>
+                          {condText && (
+                            <span className="block text-[11px] text-slate-600 font-medium mt-0.5">
+                              เงื่อนไข: {condText} — หักออกจากราคาขายสุทธิตั้งแต่วันที่จองทันที
                             </span>
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
-                            {group.items.map((item) => {
-                              const isChecked = selectedFreebies.some(f => f.item_name === item.name);
-                              const currentSelected = selectedFreebies.find(f => f.item_name === item.name);
-                              const qty = currentSelected?.quantity || item.defaultQty;
-
-                              return (
-                                <div
-                                  key={item.name}
-                                  className={`p-2 rounded-lg border text-xs flex items-center justify-between gap-2 transition-all ${
-                                    isChecked
-                                      ? 'bg-orange-50/50 border-orange-300 font-bold text-slate-800 shadow-2xs'
-                                      : 'bg-slate-50/50 border-slate-200 text-slate-500 font-normal hover:border-slate-300'
-                                  }`}
-                                >
-                                  <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
-                                    <input
-                                      type="checkbox"
-                                      checked={isChecked}
-                                      onChange={() => toggleFreebie(group.category, item.name, item.defaultQty)}
-                                      className="rounded text-orange-600 focus:ring-orange-500 cursor-pointer"
-                                    />
-                                    <span className="truncate text-[11px]">{item.name}</span>
-                                  </label>
-
-                                  {isChecked && (
-                                    <div className="flex items-center gap-1 shrink-0">
-                                      <button
-                                        type="button"
-                                        onClick={() => updateFreebieQty(item.name, -1)}
-                                        className="w-5 h-5 rounded bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 flex items-center justify-center font-bold text-[10px] cursor-pointer"
-                                      >
-                                        -
-                                      </button>
-                                      <span className="text-[11px] font-black text-orange-900 w-4 text-center">
-                                        {qty}
-                                      </span>
-                                      <button
-                                        type="button"
-                                        onClick={() => updateFreebieQty(item.name, 1)}
-                                        className="w-5 h-5 rounded bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 flex items-center justify-center font-bold text-[10px] cursor-pointer"
-                                      >
-                                        +
-                                      </button>
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
+                          )}
                         </div>
-                      );
-                    })}
+                      </label>
+                    </div>
+                  );
+                })}
 
-                    {/* Custom Freebies Added outside Master Catalog */}
-                    {selectedFreebies.some(f => !MASTER_FREEBIES_CATALOG.some(cat => cat.items.some(it => it.name === f.item_name))) && (
-                      <div className="bg-amber-50/50 p-3 rounded-xl border border-amber-200 shadow-2xs space-y-2">
-                        <span className="text-xs font-bold text-amber-900 flex items-center gap-1">
-                          <Sparkles size={13} className="text-amber-600" /> รายการของแถมพิเศษเพิ่มเติม
+              {/* 🎁 3-Column Active Promotions (Main + Secondary + Special) */}
+              {!legacyFullCashMode && (
+                <div className="space-y-3 pt-0.5 animate-in fade-in duration-200">
+                  {/* Column 1: โปรโมชั่นหลัก (ของแถมมาตรฐาน — ชื่อของแถม + ห้อง + จำนวน) */}
+                  <div className="bg-white p-3 rounded-xl border border-orange-200/90 shadow-2xs space-y-2">
+                    <div className="flex items-center justify-between text-xs flex-wrap gap-1.5">
+                      <span className="text-slate-900 font-black text-xs flex items-center gap-1.5">
+                        🏠 1. โปรโมชั่นหลัก / ของแถมมาตรฐาน ({selectedFreebies.length} รายการ)
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={selectAllMasterFreebies}
+                          className="text-[10px] font-bold text-blue-700 hover:text-blue-900 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-lg hover:bg-blue-100 transition-colors cursor-pointer"
+                        >
+                          เลือกทั้งหมด
+                        </button>
+                        <button
+                          type="button"
+                          onClick={clearAllFreebies}
+                          className="text-[10px] font-bold text-slate-600 hover:text-slate-800 bg-white border border-slate-200 px-2 py-0.5 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+                        >
+                          ล้างทั้งหมด
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-56 overflow-y-auto pr-1">
+                      {activeMainCatalogItems.map((item) => {
+                        const isChecked = selectedFreebies.some(f => f.item_name === item.item_name);
+                        const currentSelected = selectedFreebies.find(f => f.item_name === item.item_name);
+                        const qty = currentSelected?.quantity || item.quantity;
+
+                        return (
+                          <div
+                            key={item.id}
+                            className={`p-2 rounded-lg border text-xs flex items-center justify-between gap-2 transition-all ${
+                              isChecked
+                                ? 'bg-orange-50/50 border-orange-300 font-bold text-slate-800 shadow-2xs'
+                                : 'bg-slate-50/50 border-slate-200 text-slate-500 font-normal hover:border-slate-300'
+                            }`}
+                          >
+                            <label className="flex items-start gap-2 cursor-pointer flex-1 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => toggleFreebie(item.room_name, item.item_name, item.quantity)}
+                                className="mt-0.5 rounded text-orange-600 focus:ring-orange-500 cursor-pointer"
+                              />
+                              <div className="min-w-0">
+                                <span className="block truncate text-[11px]" title={item.item_name}>
+                                  {item.item_name}
+                                </span>
+                                <span className="block truncate text-[9px] text-slate-500 font-semibold">
+                                  ห้อง: {item.room_name}
+                                </span>
+                              </div>
+                            </label>
+
+                            {isChecked && (
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => updateFreebieQty(item.item_name, -1)}
+                                  className="w-5 h-5 rounded bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 flex items-center justify-center font-bold text-[10px] cursor-pointer"
+                                >
+                                  -
+                                </button>
+                                <span className="text-[11px] font-black text-orange-900 w-4 text-center">
+                                  {qty}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => updateFreebieQty(item.item_name, 1)}
+                                  className="w-5 h-5 rounded bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 flex items-center justify-center font-bold text-[10px] cursor-pointer"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Custom / Saved Freebies outside Active Main Promotions */}
+                    {selectedFreebies.some(f => !activeMainCatalogItems.some(it => it.item_name === f.item_name)) && (
+                      <div className="bg-amber-50/50 p-2.5 rounded-xl border border-amber-200 space-y-1.5 mt-2">
+                        <span className="text-[11px] font-bold text-amber-900 flex items-center gap-1">
+                          <Sparkles size={12} className="text-amber-600" /> รายการของแถมเพิ่มเติม / รายการเดิมของแปลง
                         </span>
-                        <div className="space-y-1.5">
+                        <div className="space-y-1">
                           {selectedFreebies
-                            .filter(f => !MASTER_FREEBIES_CATALOG.some(cat => cat.items.some(it => it.name === f.item_name)))
+                            .filter(f => !activeMainCatalogItems.some(it => it.item_name === f.item_name))
                             .map(customItem => (
-                              <div key={customItem.item_name} className="flex items-center justify-between p-2 bg-white rounded-lg border border-amber-200 text-xs">
-                                <span className="font-bold text-slate-800">
+                              <div key={customItem.item_name} className="flex items-center justify-between p-1.5 bg-white rounded-lg border border-amber-200 text-xs">
+                                <span className="font-bold text-slate-800 text-[11px]">
                                   [{customItem.category}] {customItem.item_name} ({customItem.quantity} ชิ้น)
                                 </span>
                                 <button
@@ -1308,6 +1440,214 @@ export default function CentralLeadBookingModal({
                     )}
                   </div>
 
+                  {/* Column 2: โปรโมชั่นรอง (แลกเป็นส่วนลดได้ เช่น เฟอร์นิเจอร์ + ผ้าม่าน 1 ชั้น 100k / 2 ชั้น 150k) */}
+                  {activePromosByTier.secondary.length > 0 && (
+                    <div className="bg-amber-50/60 p-3 rounded-xl border border-amber-200 space-y-2">
+                      <div className="flex items-center justify-between flex-wrap gap-1">
+                        <span className="text-xs font-black text-amber-950 flex items-center gap-1.5">
+                          🛋️ 2. โปรโมชั่นรอง (แลกเป็นส่วนลดได้)
+                        </span>
+                        <span className="text-[10px] font-bold text-amber-800">
+                          เลือกได้ว่าจะรับของแถม หรือไม่เอาแลกเป็นส่วนลด
+                        </span>
+                      </div>
+
+                      <div className="space-y-2">
+                        {activePromosByTier.secondary.map((promo) => {
+                          const choice = promoChoices[promo.id] ?? 'items';
+                          const condText = promo.condition_label || formatConditionLabel(promo.condition_config);
+                          return (
+                            <div
+                              key={promo.id}
+                              className="bg-white p-2.5 rounded-xl border border-amber-200/90 space-y-2"
+                            >
+                              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="text-xs font-black text-slate-900">{promo.name}</p>
+                                  {condText && (
+                                    <span className="inline-block text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded mt-0.5">
+                                      เงื่อนไข: {condText}
+                                    </span>
+                                  )}
+                                  {promo.items.length > 0 && (
+                                    <div className="flex flex-wrap gap-1 mt-1">
+                                      {promo.items.map((it) => (
+                                        <span
+                                          key={it.id}
+                                          className="text-[10px] font-semibold text-slate-600 bg-slate-50 border border-slate-200 px-1.5 py-0.5 rounded"
+                                        >
+                                          {it.item_name} ({it.room_name}) ×{it.quantity}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                                  {promo.reward_mode !== 'discount_only' && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPromoChoices((prev) => ({ ...prev, [promo.id]: 'items' }))
+                                      }
+                                      className={`px-2.5 py-1.5 rounded-lg text-[10px] font-black border cursor-pointer transition-all ${
+                                        choice === 'items'
+                                          ? 'bg-amber-500 text-white border-amber-500 shadow-2xs'
+                                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      🛋️ รับของแถม
+                                    </button>
+                                  )}
+                                  {(promo.reward_mode === 'items_or_discount' ||
+                                    promo.reward_mode === 'discount_only') && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPromoChoices((prev) => ({ ...prev, [promo.id]: 'discount' }))
+                                      }
+                                      className={`px-2.5 py-1.5 rounded-lg text-[10px] font-black border cursor-pointer transition-all ${
+                                        choice === 'discount'
+                                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      💵 ไม่เอาแลกส่วนลด ฿{Number(promo.discount_amount || 0).toLocaleString('th-TH')}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPromoChoices((prev) => ({ ...prev, [promo.id]: 'none' }))
+                                    }
+                                    className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border cursor-pointer transition-all ${
+                                      choice === 'none'
+                                        ? 'bg-slate-700 text-white border-slate-700'
+                                        : 'bg-white text-slate-400 border-slate-200 hover:text-slate-700'
+                                    }`}
+                                  >
+                                    ไม่รับ
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Column 3: โปรพิเศษ & โปรประจำเดือน (เงื่อนไขโอน / ตู้เย็น 8.3 คิว vs 13.1 คิว / ส่วนลดประจำเดือน) */}
+                  {activePromosByTier.special.filter(
+                    (p) => !(p.reward_mode === 'discount_only' && p.discount_timing === 'booking')
+                  ).length > 0 && (
+                    <div className="bg-rose-50/50 p-3 rounded-xl border border-rose-200 space-y-2">
+                      <div className="flex items-center justify-between flex-wrap gap-1">
+                        <span className="text-xs font-black text-rose-950 flex items-center gap-1.5">
+                          🔥 3. โปรพิเศษ & โปรประจำเดือน ({floorCount === 1 ? 'บ้านชั้นเดียว — ตู้เย็น 8.3 คิว' : 'บ้านสองชั้น — ตู้เย็น 13.1 คิว'})
+                        </span>
+                        <span className="text-[10px] font-bold text-rose-700">
+                          เลือกได้ว่าจะรับของแถม หรือ ตีเป็นเงินสด
+                        </span>
+                      </div>
+
+                      <div className="space-y-2">
+                        {activePromosByTier.special
+                          .filter(
+                            (p) => !(p.reward_mode === 'discount_only' && p.discount_timing === 'booking')
+                          )
+                          .map((promo) => {
+                            const choice = promoChoices[promo.id] ?? 'none';
+                            const condText =
+                              promo.condition_label || formatConditionLabel(promo.condition_config);
+                            return (
+                              <div
+                                key={promo.id}
+                                className="bg-white p-2.5 rounded-xl border border-rose-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  {condText && (
+                                    <span className="inline-block text-[10px] font-black text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded mb-0.5">
+                                      {condText}
+                                    </span>
+                                  )}
+                                  <p className="text-xs font-extrabold text-slate-900">{promo.name}</p>
+                                  {promo.items.length > 0 && (
+                                    <div className="flex flex-wrap gap-1 mt-1">
+                                      {promo.items.map((it) => (
+                                        <span
+                                          key={it.id}
+                                          className="text-[10px] font-semibold text-slate-700 bg-slate-50 border border-slate-200 px-1.5 py-0.5 rounded"
+                                        >
+                                          {it.item_name} [{it.room_name}] ×{it.quantity}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                  {promo.discount_amount > 0 && (
+                                    <p className="text-[10px] font-bold text-emerald-700 mt-1">
+                                      {promo.reward_mode === 'discount_only'
+                                        ? `ส่วนลด ฿${promo.discount_amount.toLocaleString('th-TH')} บาท`
+                                        : `ตีเป็นเงินสดได้ ฿${promo.discount_amount.toLocaleString('th-TH')} บาท`}
+                                      {' • '}
+                                      {promo.discount_timing === 'booking' ? 'ลดทันทีวันจอง' : 'เงื่อนไขวันโอน'}
+                                    </p>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-1 shrink-0 flex-wrap">
+                                  {promo.reward_mode !== 'discount_only' && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPromoChoices((prev) => ({ ...prev, [promo.id]: 'items' }))
+                                      }
+                                      className={`px-2 py-1 rounded-lg text-[10px] font-black border cursor-pointer transition-all ${
+                                        choice === 'items'
+                                          ? 'bg-orange-500 text-white border-orange-500 shadow-2xs'
+                                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      🎁 รับของแถม
+                                    </button>
+                                  )}
+                                  {(promo.reward_mode === 'items_or_discount' ||
+                                    promo.reward_mode === 'discount_only') && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPromoChoices((prev) => ({ ...prev, [promo.id]: 'discount' }))
+                                      }
+                                      className={`px-2 py-1 rounded-lg text-[10px] font-black border cursor-pointer transition-all ${
+                                        choice === 'discount'
+                                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      💵 {promo.reward_mode === 'discount_only' ? 'รับส่วนลด' : 'ตีเป็นเงิน'}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPromoChoices((prev) => ({ ...prev, [promo.id]: 'none' }))
+                                    }
+                                    className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition-all ${
+                                      choice === 'none'
+                                        ? 'bg-slate-700 text-white border-slate-700'
+                                        : 'bg-white text-slate-400 border-slate-200 hover:text-slate-700'
+                                    }`}
+                                  >
+                                    ไม่รับ
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Add Custom Freebie Form */}
                   {!showAddCustomFreebie ? (
                     <button
@@ -1315,12 +1655,12 @@ export default function CentralLeadBookingModal({
                       onClick={() => setShowAddCustomFreebie(true)}
                       className="w-full py-2 border border-dashed border-slate-300 hover:border-orange-400 text-xs font-bold text-slate-600 hover:text-orange-700 rounded-xl bg-white hover:bg-orange-50/40 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                     >
-                      <Plus size={14} className="text-orange-500" /> + เพิ่มของแถมพิเศษนอกเหนือจากแคตตาล็อก
+                      <Plus size={14} className="text-orange-500" /> + เพิ่มของแถมพิเศษเพิ่มเติมสำหรับลูกค้ารายนี้
                     </button>
                   ) : (
                     <div className="p-3 bg-orange-50/70 border border-orange-200 rounded-xl space-y-2.5 animate-in fade-in">
                       <div className="flex items-center justify-between text-xs font-bold text-orange-900">
-                        <span>ระบุของแถมพิเศษ</span>
+                        <span>ระบุของแถมพิเศษเพิ่มเติม (ชื่อของแถม + ห้อง + จำนวน)</span>
                         <button type="button" onClick={() => setShowAddCustomFreebie(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
                           <X size={14} />
                         </button>
@@ -1332,11 +1672,11 @@ export default function CentralLeadBookingModal({
                             onChange={e => setCustomFreebieCategory(e.target.value)}
                             className="w-full text-xs font-medium bg-white border border-slate-300 rounded-lg px-2.5 py-1.5"
                           >
-                            <option value="เครื่องใช้ไฟฟ้า">เครื่องใช้ไฟฟ้า</option>
-                            <option value="เฟอร์นิเจอร์ & ห้องโถง">เฟอร์นิเจอร์</option>
-                            <option value="ชุดห้องนอน">ชุดห้องนอน</option>
-                            <option value="งานระบบ & ภายนอกบ้าน">ภายนอก/งานระบบ</option>
-                            <option value="ของแถมพิเศษ">ของแถมพิเศษ</option>
+                            {PROMOTION_ROOM_OPTIONS.map((room) => (
+                              <option key={room} value={room}>
+                                {room}
+                              </option>
+                            ))}
                           </select>
                         </div>
                         <div className="sm:col-span-6">
@@ -1344,7 +1684,7 @@ export default function CentralLeadBookingModal({
                             type="text"
                             value={customFreebieName}
                             onChange={e => setCustomFreebieName(e.target.value)}
-                            placeholder="ระบุชื่อของแถม เช่น iPhone 16 Pro Max"
+                            placeholder="ระบุชื่อของแถม เช่น เครื่องทำน้ำอุ่น, กล้องวงจรปิด"
                             className="w-full text-xs font-bold bg-white border border-slate-300 rounded-lg px-2.5 py-1.5"
                           />
                         </div>
@@ -1379,12 +1719,12 @@ export default function CentralLeadBookingModal({
                 </div>
               )}
 
-              {/* 💵 MODE B: Discount in lieu of Freebies (ไม่แถมอะไรเลย เปลี่ยนเป็นส่วนลดเงินสด) */}
-              {promoMode === 'discount' && (
+              {/* 💵 Legacy Full Cash Discount (ไม่รับของแถมทุกรายการ เปลี่ยนเป็นส่วนลดเงินสด) */}
+              {legacyFullCashMode && (
                 <div className="p-4 bg-emerald-50/80 border border-emerald-200 rounded-xl space-y-3 animate-in fade-in duration-200">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-emerald-950 flex items-center gap-1.5">
-                      <DollarSign size={15} className="text-emerald-600" /> ระบุมูลค่าส่วนลดจากการไม่รับของแถม
+                      <DollarSign size={15} className="text-emerald-600" /> ระบุมูลค่าส่วนลดจากการไม่รับของแถมทั้งหมด
                     </span>
                     <span className="text-[10px] font-black text-emerald-800 bg-emerald-200/80 px-2 py-0.5 rounded-md border border-emerald-300">
                       บ้านเปล่า (No Freebies)
@@ -1399,15 +1739,14 @@ export default function CentralLeadBookingModal({
                       type="text"
                       value={freebieDiscount}
                       onChange={e => setFreebieDiscount(e.target.value)}
-                      placeholder="เช่น 50,000"
+                      placeholder="เช่น 100,000"
                       className="w-full text-sm font-black text-emerald-950 bg-white border-2 border-emerald-300 rounded-xl px-3 py-2 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                     />
                   </div>
 
-                  {/* Quick preset buttons */}
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-[10px] text-emerald-800 font-semibold">ยอดด่วน:</span>
-                    {['30000', '50000', '70000', '100000'].map((amt) => (
+                    {['50000', '100000', '150000', '200000'].map((amt) => (
                       <button
                         key={amt}
                         type="button"
@@ -1449,7 +1788,7 @@ export default function CentralLeadBookingModal({
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
-                    <Tag size={13} className="text-rose-500" /> ส่วนลดโปรโมชั่นทั่วไป (บาท)
+                    <Tag size={13} className="text-rose-500" /> ส่วนลดโปรโมชั่นเพิ่มเติม (บาท)
                   </label>
                   <input
                     type="text"
@@ -1461,17 +1800,47 @@ export default function CentralLeadBookingModal({
                 </div>
               </div>
 
-              {/* Breakdown if Freebie Discount is active */}
-              {promoMode === 'discount' && rawFreebieDiscount > 0 && (
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div className="p-2.5 bg-white rounded-xl border border-slate-200">
-                    <span className="text-[10px] text-slate-500 font-bold block">ส่วนลดโปรโมชั่นทั่วไป</span>
-                    <span className="font-bold text-slate-700">฿{rawDiscount.toLocaleString('th-TH')} บาท</span>
-                  </div>
-                  <div className="p-2.5 bg-emerald-50 rounded-xl border border-emerald-200">
-                    <span className="text-[10px] text-emerald-700 font-bold block">ส่วนลดจากการไม่รับของแถม</span>
-                    <span className="font-bold text-emerald-800">฿{rawFreebieDiscount.toLocaleString('th-TH')} บาท</span>
-                  </div>
+              {/* Transparent Breakdown of Immediate Booking-Day Discounts */}
+              {promoCalc.bookingDayDiscountsBreakdown.filter((d) => d.tier !== 'manual').length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  {promoCalc.bookingDayDiscountsBreakdown
+                    .filter((d) => d.tier !== 'manual')
+                    .map((item, idx) => (
+                      <div
+                        key={`${item.tier}-${item.label}-${idx}`}
+                        className={`p-2.5 rounded-xl border ${
+                          item.tier === 'special'
+                            ? 'bg-rose-50 border-rose-200'
+                            : item.tier === 'secondary'
+                            ? 'bg-amber-50 border-amber-200'
+                            : 'bg-emerald-50 border-emerald-200'
+                        }`}
+                      >
+                        <span
+                          className={`text-[10px] font-bold block ${
+                            item.tier === 'special'
+                              ? 'text-rose-700'
+                              : item.tier === 'secondary'
+                              ? 'text-amber-800'
+                              : 'text-emerald-700'
+                          }`}
+                        >
+                          {item.tier === 'special' ? '🔥 ' : item.tier === 'secondary' ? '🛋️ ' : '💵 '}
+                          {item.label} (ลดวันจอง)
+                        </span>
+                        <span
+                          className={`font-black ${
+                            item.tier === 'special'
+                              ? 'text-rose-900'
+                              : item.tier === 'secondary'
+                              ? 'text-amber-950'
+                              : 'text-emerald-900'
+                          }`}
+                        >
+                          -฿{item.amount.toLocaleString('th-TH')} บาท
+                        </span>
+                      </div>
+                    ))}
                 </div>
               )}
 
@@ -1482,7 +1851,7 @@ export default function CentralLeadBookingModal({
                     ราคาขายสุทธิหลังหักส่วนลด (Net Price)
                   </span>
                   <span className="text-xs text-emerald-100">
-                    {totalDiscount > 0 ? `หักส่วนลดรวม ฿${totalDiscount.toLocaleString('th-TH')} บาท แล้ว` : 'ยังไม่มีการหักส่วนลด'}
+                    {totalDiscount > 0 ? `หักส่วนลดรวมตั้งแต่วันจอง ฿${totalDiscount.toLocaleString('th-TH')} บาท แล้ว` : 'ยังไม่มีการหักส่วนลด'}
                   </span>
                 </div>
                 <div className="text-right">
@@ -1492,6 +1861,18 @@ export default function CentralLeadBookingModal({
                   <span className="text-xs font-bold text-emerald-100 ml-1">บาท</span>
                 </div>
               </div>
+
+              {/* Conditional Transfer-Day Bonus Summary (kept distinct from Booking-Day Net Price) */}
+              {promoCalc.totalTransferConditionDiscount > 0 && (
+                <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-xs flex items-center justify-between gap-2">
+                  <span className="font-bold text-blue-900">
+                    📅 สิทธิพิเศษ/ส่วนลดเพิ่มเติม ณ วันโอน (ตามเงื่อนไขโอน):
+                  </span>
+                  <span className="font-black text-blue-800 shrink-0">
+                    ฿{promoCalc.totalTransferConditionDiscount.toLocaleString('th-TH')} บาท
+                  </span>
+                </div>
+              )}
 
               {/* Deposit Field */}
               <div>
