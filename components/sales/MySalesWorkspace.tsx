@@ -167,18 +167,21 @@ export default function MySalesWorkspace({
   const [newLeadDate, setNewLeadDate] = useState(() => bangkokToday());
   const [isSavingLead, setIsSavingLead] = useState(false);
 
-  // ✏️ Edit Customer Name & Phone Modal State
-  const [editCustomerModal, setEditCustomerModal] = useState<{
-    isOpen: boolean;
-    lead: any | null;
-    customerName: string;
-    phone: string;
-  }>({
+  // ✏️ Edit Customer Modal State (name, phone, project, plot, channel, leadDate, agent, notes)
+  const emptyEditCustomerModal = {
     isOpen: false,
-    lead: null,
+    lead: null as any | null,
     customerName: '',
     phone: '',
-  });
+    projectName: '',
+    plotName: '',
+    channel: '',
+    leadDate: '',
+    initialLeadDate: '',
+    agentName: '',
+    notes: '',
+  };
+  const [editCustomerModal, setEditCustomerModal] = useState(emptyEditCustomerModal);
   const [isSavingCustomer, setIsSavingCustomer] = useState(false);
   const [customerEditError, setCustomerEditError] = useState<string | null>(null);
   const [checkingInLeadId, setCheckingInLeadId] = useState<string | null>(null);
@@ -187,7 +190,19 @@ export default function MySalesWorkspace({
   useEffect(() => {
     setBookingTarget(null); setStatusTarget(null); setFollowUpTarget(null); setAppointmentTarget(null);
     setRentalTarget(null); setRentalActionTarget(null); setShowAddLeadModal(false); setShowAdminDataModal(false);
-    setEditCustomerModal({ isOpen: false, lead: null, customerName: '', phone: '' });
+    setEditCustomerModal({
+      isOpen: false,
+      lead: null,
+      customerName: '',
+      phone: '',
+      projectName: '',
+      plotName: '',
+      channel: '',
+      leadDate: '',
+      initialLeadDate: '',
+      agentName: '',
+      notes: '',
+    });
   }, [myUserId, myUsername, currentUser?.role]);
 
   // Project names list
@@ -834,9 +849,8 @@ export default function MySalesWorkspace({
     };
   }, [baseFilteredLeads, selectedYear, getStageCategory, getItemYear, isDue, isUpcoming]);
 
-  // Available (vacant) plots for the selected project in the "Add New Lead" modal
-  const availablePlotsForNewLead = useMemo(() => {
-    const targetProj = newProject || projectNames[0] || '';
+  // Helper: list available (vacant) plots for a given project
+  const getVacantPlotsForProject = useCallback((targetProj: string) => {
     if (!targetProj) return [];
 
     const occupiedPlotKeys = new Set<string>();
@@ -867,7 +881,34 @@ export default function MySalesWorkspace({
         const labelB = String(b.plot_name || b.id || '');
         return labelA.localeCompare(labelB, 'th', { numeric: true });
       });
-  }, [dbPlots, leads, newProject, projectNames, getStageCategory]);
+  }, [dbPlots, leads, getStageCategory]);
+
+  // Available (vacant) plots for the selected project in the "Add New Lead" modal
+  const availablePlotsForNewLead = useMemo(() => {
+    const targetProj = newProject || projectNames[0] || '';
+    return getVacantPlotsForProject(targetProj);
+  }, [getVacantPlotsForProject, newProject, projectNames]);
+
+  // Available (vacant) plots for the selected project in the "Edit Customer" modal
+  const availablePlotsForEditLead = useMemo(() => {
+    return getVacantPlotsForProject(editCustomerModal.projectName);
+  }, [getVacantPlotsForProject, editCustomerModal.projectName]);
+
+  const isEditDealPlotLocked = useCallback((lead: any): boolean => {
+    if (!lead) return false;
+    const stage = getStageCategory(lead);
+    return (
+      ['booked', 'transferred', 'rented'].includes(stage) ||
+      Boolean(
+        lead.saleId ||
+        lead.active_rental_contract_id ||
+        lead.booking_date ||
+        lead.transferred_date ||
+        lead.sourceKind === 'sale' ||
+        lead.sourceKind === 'rental_plot'
+      )
+    );
+  }, [getStageCategory]);
 
   // Create New Lead Handler
   const handleCreateLead = async (e: React.FormEvent) => {
@@ -1068,14 +1109,40 @@ export default function MySalesWorkspace({
   };
   const openAddLead = () => setShowAddLeadModal(true);
 
-  // ✏️ Edit Customer Name & Phone Handlers
+  // ✏️ Edit Customer Info Handlers
+  const extractLeadDateKey = (value: unknown): string => {
+    if (!value) return '';
+    const str = String(value).trim();
+    if (!str) return '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+    try {
+      const d = new Date(str.includes('T') ? str : str.replace(' ', 'T'));
+      if (isNaN(d.getTime())) return '';
+      if (d.getFullYear() > 2400) d.setFullYear(d.getFullYear() - 543);
+      return bangkokToday(d);
+    } catch {
+      return '';
+    }
+  };
+
   const handleOpenEditCustomer = (lead: any) => {
     setCustomerEditError(null);
+    const currentDateKey = extractLeadDateKey(lead.lead_date || lead.created_at);
+    const currentPlotName = getLeadPlotName(lead) || '';
+    const currentChannel = lead.channel || lead.source || 'Facebook';
+    const currentAgent = lead.agent_name || lead.sales_owner || lead.salesOwner || lead.created_by_agent || '';
     setEditCustomerModal({
       isOpen: true,
       lead,
       customerName: lead.customer_name || lead.customerName || '',
       phone: lead.phone || '',
+      projectName: lead.project_name || '',
+      plotName: currentPlotName,
+      channel: currentChannel,
+      leadDate: currentDateKey,
+      initialLeadDate: currentDateKey,
+      agentName: currentAgent,
+      notes: lead.notes || '',
     });
   };
 
@@ -1086,6 +1153,12 @@ export default function MySalesWorkspace({
 
     const trimmedName = editCustomerModal.customerName.trim();
     const trimmedPhone = editCustomerModal.phone.trim();
+    const trimmedProject = editCustomerModal.projectName.trim();
+    const trimmedPlotName = editCustomerModal.plotName.trim();
+    const trimmedChannel = editCustomerModal.channel.trim();
+    const trimmedAgentName = editCustomerModal.agentName.trim();
+    const trimmedLeadDate = editCustomerModal.leadDate.trim();
+    const nextNotes = editCustomerModal.notes;
 
     if (!trimmedName) {
       setCustomerEditError('กรุณากรอกชื่อ-นามสกุลลูกค้า');
@@ -1100,16 +1173,50 @@ export default function MySalesWorkspace({
       const targetLeadId = target.leadId || (target.sourceKind === 'lead' ? target.id : null);
       const targetSaleId = target.saleId || (target.sourceKind === 'sale' ? target.id : null);
       const oldName = target.customer_name || target.customerName || '';
+      const plotLocked = isEditDealPlotLocked(target);
+
+      const matchedEditPlot = !plotLocked && trimmedPlotName
+        ? (dbPlots || []).find((p: any) => {
+            const pProj = p.project_name || p.project || '';
+            if (trimmedProject && pProj && pProj !== trimmedProject) return false;
+            return (p.plot_name || p.id) === trimmedPlotName || p.id === trimmedPlotName;
+          })
+        : null;
+
+      const dateChanged = Boolean(
+        trimmedLeadDate &&
+        /^\d{4}-\d{2}-\d{2}$/.test(trimmedLeadDate) &&
+        trimmedLeadDate !== editCustomerModal.initialLeadDate
+      );
+      const nextLeadTimestamp = dateChanged ? new Date(`${trimmedLeadDate}T12:00:00+07:00`).toISOString() : undefined;
 
       // 1. Update leads table if leadId exists
+      const leadPatch: Record<string, any> = {
+        customer_name: trimmedName,
+        phone: trimmedPhone || null,
+        notes: nextNotes,
+        updated_at: nowIso,
+      };
+      if (trimmedChannel) {
+        leadPatch.channel = trimmedChannel;
+        leadPatch.source = trimmedChannel;
+      }
+      if (trimmedAgentName) {
+        leadPatch.agent_name = trimmedAgentName;
+      }
+      if (nextLeadTimestamp) {
+        leadPatch.lead_date = nextLeadTimestamp;
+      }
+      if (!plotLocked) {
+        leadPatch.project_name = trimmedProject || null;
+        leadPatch.interested_plot_name = trimmedPlotName || null;
+        leadPatch.interested_plot_id = trimmedPlotName ? (matchedEditPlot?.id || null) : null;
+      }
+
       if (targetLeadId) {
         const { error: leadErr } = await supabase
           .from('leads')
-          .update({
-            customer_name: trimmedName,
-            phone: trimmedPhone || null,
-            updated_at: nowIso,
-          })
+          .update(leadPatch)
           .eq('id', targetLeadId);
         if (leadErr) throw leadErr;
 
@@ -1163,19 +1270,23 @@ export default function MySalesWorkspace({
         }
       }
 
-      // 4. Update plots table if linked to a plot
+      // 4. Update plots table ONLY if this customer actually holds a booked/transferred/rented plot
       const resolvedPlotId = target.plotId || target.interested_plot_id;
       const resolvedPlotName = getLeadPlotName(target);
 
-      const matchedPlot = (dbPlots || []).find((p: any) =>
-        (resolvedPlotId && (p.id === resolvedPlotId || String(p.id) === String(resolvedPlotId))) ||
-        (resolvedPlotName && (
-          (!target.project_name || p.project_name === target.project_name || p.project === target.project_name) &&
-          (p.plot_name === resolvedPlotName || p.plot_number === resolvedPlotName || p.id === resolvedPlotName)
-        ))
-      );
+      const matchedPlot = plotLocked
+        ? (dbPlots || []).find((p: any) =>
+            (resolvedPlotId && (p.id === resolvedPlotId || String(p.id) === String(resolvedPlotId))) ||
+            (resolvedPlotName && (
+              (!target.project_name || p.project_name === target.project_name || p.project === target.project_name) &&
+              (p.plot_name === resolvedPlotName || p.plot_number === resolvedPlotName || p.id === resolvedPlotName)
+            ))
+          )
+        : null;
 
-      const plotToUpdateId = matchedPlot?.id || (resolvedPlotId && !String(resolvedPlotId).includes('/') ? resolvedPlotId : null);
+      const plotToUpdateId = plotLocked
+        ? (matchedPlot?.id || (resolvedPlotId && !String(resolvedPlotId).includes('/') ? resolvedPlotId : null))
+        : null;
 
       if (plotToUpdateId) {
         try {
@@ -1212,6 +1323,15 @@ export default function MySalesWorkspace({
               customer_name: trimmedName,
               customerName: trimmedName,
               phone: trimmedPhone,
+              ...(trimmedChannel ? { channel: trimmedChannel, source: trimmedChannel } : {}),
+              ...(trimmedAgentName ? { agent_name: trimmedAgentName, sales_owner: trimmedAgentName } : {}),
+              ...(nextLeadTimestamp ? { lead_date: nextLeadTimestamp } : {}),
+              ...(!plotLocked ? {
+                project_name: trimmedProject || null,
+                interested_plot_name: trimmedPlotName || null,
+                interested_plot_id: trimmedPlotName ? (matchedEditPlot?.id || null) : null,
+              } : {}),
+              notes: nextNotes,
               updated_at: nowIso,
             };
           }
@@ -1255,7 +1375,7 @@ export default function MySalesWorkspace({
       }
 
       setNotice(`อัปเดตข้อมูลลูกค้าเป็น "${trimmedName}" สำเร็จเรียบร้อยแล้ว`);
-      setEditCustomerModal({ isOpen: false, lead: null, customerName: '', phone: '' });
+      setEditCustomerModal(emptyEditCustomerModal);
 
       // 8. Re-fetch in background
       fetchData(true);
@@ -2584,133 +2704,293 @@ export default function MySalesWorkspace({
         />
       )}
 
-      {/* 7. Modal: แก้ไขข้อมูลลูกค้า (ชื่อ - เบอร์โทร) */}
-      {editCustomerModal.isOpen && editCustomerModal.lead && (
-        <SalesOverlay className="fixed inset-0 z-[400] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-white rounded-3xl shadow-2xl border border-slate-100 w-full max-w-md overflow-hidden animate-in zoom-in-95">
+      {/* 7. Modal: แก้ไขข้อมูลลูกค้า */}
+      {editCustomerModal.isOpen && editCustomerModal.lead && (() => {
+        const plotLocked = isEditDealPlotLocked(editCustomerModal.lead);
+        const editProjectOptions = Array.from(
+          new Set([
+            ...projectNames,
+            ...(editCustomerModal.projectName ? [editCustomerModal.projectName] : []),
+          ])
+        );
+        const baseChannelOptions = ['Facebook', 'Line OA', 'Line ส่วนตัว', 'Walk in', 'โทร', 'TikTok', 'Youtube', 'Lemon8', 'Billboard', 'Referral', 'Other'];
+        const editChannelOptions = Array.from(
+          new Set([
+            ...baseChannelOptions,
+            ...(editCustomerModal.channel ? [editCustomerModal.channel] : []),
+          ])
+        );
+        const editOwnerOptions = Array.from(
+          new Set([
+            ...salesOwners.map(o => o.displayName).filter(Boolean),
+            ...(myDisplayName ? [myDisplayName] : []),
+            ...(editCustomerModal.agentName ? [editCustomerModal.agentName] : []),
+          ])
+        );
+        const currentPlotInVacant = availablePlotsForEditLead.some(
+          (p: any) => (p.plot_name || p.id) === editCustomerModal.plotName || p.id === editCustomerModal.plotName
+        );
+        const hasLeadRecord = Boolean(
+          editCustomerModal.lead.leadId || editCustomerModal.lead.sourceKind === 'lead'
+        );
 
-            <div className="flex items-center justify-between p-5 border-b border-slate-100">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center font-black">
-                  <Edit3 size={18} />
-                </div>
-                <div>
-                  <h3 className="text-base font-black text-slate-800">แก้ไขข้อมูลลูกค้า</h3>
-                  <p className="text-xs text-slate-500 font-medium">แก้ไขชื่อ-นามสกุล และเบอร์โทรศัพท์สำหรับติดต่อ</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={isSavingCustomer}
-                onClick={() => setEditCustomerModal(prev => ({ ...prev, isOpen: false }))}
-                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 disabled:opacity-50"
-              >
-                <X size={18} />
-              </button>
-            </div>
+        return (
+          <SalesOverlay className="fixed inset-0 z-[400] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in">
+            <div className="bg-white rounded-3xl shadow-2xl border border-slate-100 w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden animate-in zoom-in-95">
 
-            <form onSubmit={handleSaveCustomer} className="p-5 space-y-4">
-              {/* Context Summary */}
-              <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 text-xs text-slate-600 space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-700">โครงการ:</span>
-                  <span className="font-semibold text-slate-900">{editCustomerModal.lead.project_name || '-'}</span>
-                </div>
-                {getLeadPlotName(editCustomerModal.lead) && (
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-slate-700">แปลงที่สนใจ / จอง:</span>
-                    <span className="font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                      แปลง {getLeadPlotName(editCustomerModal.lead)}
-                    </span>
+              <div className="flex items-center justify-between p-5 border-b border-slate-100 shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center font-black">
+                    <Edit3 size={18} />
                   </div>
-                )}
-                {editCustomerModal.lead.sales_owner && (
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-slate-700">เซลล์ผู้ดูแล:</span>
-                    <span className="font-medium text-slate-800">{editCustomerModal.lead.sales_owner}</span>
+                  <div>
+                    <h3 className="text-base font-black text-slate-800">แก้ไขข้อมูลลูกค้า</h3>
+                    <p className="text-xs text-slate-500 font-medium">แก้ไขชื่อ เบอร์โทร โครงการ แปลงที่สนใจ ช่องทาง และรายละเอียดอื่นๆ</p>
                   </div>
-                )}
-              </div>
-
-              {customerEditError && (
-                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-semibold text-rose-700 flex items-center gap-2">
-                  <AlertCircle size={16} className="shrink-0 text-rose-500" />
-                  <span>{customerEditError}</span>
                 </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  ชื่อ-นามสกุล ลูกค้า <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  autoFocus
-                  disabled={isSavingCustomer}
-                  value={editCustomerModal.customerName}
-                  onChange={e => setEditCustomerModal(prev => ({ ...prev, customerName: e.target.value }))}
-                  placeholder="เช่น นาย สมชาย ใจดี หรือ คุณสมชาย"
-                  className="w-full text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-800 focus:bg-white focus:ring-2 focus:ring-amber-500 disabled:opacity-60"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  เบอร์โทรศัพท์
-                </label>
-                <input
-                  type="tel"
-                  disabled={isSavingCustomer}
-                  value={editCustomerModal.phone}
-                  onChange={e => setEditCustomerModal(prev => ({ ...prev, phone: e.target.value }))}
-                  placeholder="เช่น 0812345678"
-                  className="w-full text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-800 focus:bg-white focus:ring-2 focus:ring-amber-500 disabled:opacity-60"
-                />
-              </div>
-
-              <div className="p-3 bg-amber-50/70 rounded-2xl border border-amber-200/70 text-xs text-amber-900 flex items-start gap-2">
-                <Sparkles size={16} className="text-amber-600 shrink-0 mt-0.5" />
-                <div className="space-y-0.5 leading-relaxed text-[11px]">
-                  <p className="font-bold">ซิงก์ข้อมูลอัตโนมัติ</p>
-                  <p className="text-amber-800/80">
-                    ระบบจะอัปเดตชื่อและเบอร์โทรในข้อมูล Lead, ผังโครงการ และแปลงบ้านที่เกี่ยวข้องให้ตรงกันทันที
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2.5 pt-2">
                 <button
                   type="button"
                   disabled={isSavingCustomer}
                   onClick={() => setEditCustomerModal(prev => ({ ...prev, isOpen: false }))}
-                  className="px-4 py-2.5 text-xs font-bold text-slate-600 hover:text-slate-800 hover:bg-slate-100 rounded-xl transition-all disabled:opacity-50"
+                  className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 disabled:opacity-50"
                 >
-                  ยกเลิก
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSavingCustomer || !editCustomerModal.customerName.trim()}
-                  className="px-5 py-2.5 text-xs font-black text-white bg-amber-500 hover:bg-amber-600 active:bg-amber-700 rounded-xl shadow-sm transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {isSavingCustomer ? (
-                    <>
-                      <Loader2 size={14} className="animate-spin" />
-                      <span>กำลังบันทึก...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Save size={14} />
-                      <span>บันทึกการแก้ไข</span>
-                    </>
-                  )}
+                  <X size={18} />
                 </button>
               </div>
 
-            </form>
-          </div>
-        </SalesOverlay>
-      )}
+              <form onSubmit={handleSaveCustomer} className="p-5 space-y-4 overflow-y-auto flex-1">
+                {customerEditError && (
+                  <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-semibold text-rose-700 flex items-center gap-2">
+                    <AlertCircle size={16} className="shrink-0 text-rose-500" />
+                    <span>{customerEditError}</span>
+                  </div>
+                )}
+
+                {/* 1. Name & Phone */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="edit-customer-name" className="block text-xs font-bold text-slate-700 mb-1">
+                      ชื่อ-นามสกุล ลูกค้า <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      id="edit-customer-name"
+                      type="text"
+                      required
+                      autoFocus
+                      disabled={isSavingCustomer}
+                      value={editCustomerModal.customerName}
+                      onChange={e => setEditCustomerModal(prev => ({ ...prev, customerName: e.target.value }))}
+                      placeholder="เช่น นาย สมชาย ใจดี หรือ คุณสมชาย"
+                      className="w-full text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-800 focus:bg-white focus:ring-2 focus:ring-amber-500 disabled:opacity-60"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="edit-customer-phone" className="block text-xs font-bold text-slate-700 mb-1">
+                      เบอร์โทรศัพท์
+                    </label>
+                    <input
+                      id="edit-customer-phone"
+                      type="tel"
+                      disabled={isSavingCustomer}
+                      value={editCustomerModal.phone}
+                      onChange={e => setEditCustomerModal(prev => ({ ...prev, phone: e.target.value }))}
+                      placeholder="เช่น 0812345678"
+                      className="w-full text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-800 focus:bg-white focus:ring-2 focus:ring-amber-500 disabled:opacity-60"
+                    />
+                  </div>
+                </div>
+
+                {/* 2. Interested Project & Plot */}
+                {plotLocked ? (
+                  <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 text-xs text-slate-600 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-700">โครงการ:</span>
+                      <span className="font-semibold text-slate-900">{editCustomerModal.projectName || '-'}</span>
+                    </div>
+                    {editCustomerModal.plotName && (
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-slate-700">แปลงที่จอง / เช่า / โอน:</span>
+                        <span className="font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                          แปลง {editCustomerModal.plotName}
+                        </span>
+                      </div>
+                    )}
+                    <p className="text-[11px] text-slate-500 pt-1 border-t border-slate-200/70">
+                      🔒 ล็อกการแก้โครงการและแปลง เนื่องจากลูกค้ามีสถานะจอง/สัญญาเช่า/โอนแล้ว (กรุณาเปลี่ยนผ่านเมนูจัดการจองหรือสัญญาเช่า)
+                    </p>
+                  </div>
+                ) : hasLeadRecord && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="edit-customer-project" className="block text-xs font-bold text-slate-700 mb-1">
+                        โครงการที่สนใจ
+                      </label>
+                      <select
+                        id="edit-customer-project"
+                        disabled={isSavingCustomer}
+                        value={editCustomerModal.projectName}
+                        onChange={e => setEditCustomerModal(prev => ({ ...prev, projectName: e.target.value, plotName: '' }))}
+                        className="w-full text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-800 focus:bg-white focus:ring-2 focus:ring-amber-500 disabled:opacity-60"
+                      >
+                        <option value="">-- ไม่ระบุโครงการ --</option>
+                        {editProjectOptions.map(p => (
+                          <option key={p} value={p}>{p}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor="edit-customer-plot" className="block text-xs font-bold text-slate-700 mb-1">
+                        แปลงที่สนใจ
+                        {editCustomerModal.projectName && (
+                          <span className="ml-1 text-[10px] font-semibold text-emerald-700">
+                            (ว่าง {availablePlotsForEditLead.length} แปลง)
+                          </span>
+                        )}
+                      </label>
+                      <select
+                        id="edit-customer-plot"
+                        disabled={isSavingCustomer || !editCustomerModal.projectName}
+                        value={editCustomerModal.plotName}
+                        onChange={e => setEditCustomerModal(prev => ({ ...prev, plotName: e.target.value }))}
+                        className="w-full text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-800 focus:bg-white focus:ring-2 focus:ring-amber-500 disabled:opacity-60"
+                      >
+                        <option value="">-- ยังไม่ระบุแปลง --</option>
+                        {editCustomerModal.plotName && !currentPlotInVacant && (
+                          <option value={editCustomerModal.plotName}>
+                            แปลง {editCustomerModal.plotName} (ค่าเดิม)
+                          </option>
+                        )}
+                        {availablePlotsForEditLead.map((p: any) => {
+                          const plotLabel = p.plot_name || p.id;
+                          const houseType = p.house_types?.type_name ? ` • ${p.house_types.type_name}` : '';
+                          return (
+                            <option key={p.id} value={plotLabel}>
+                              แปลง {plotLabel} (ว่าง{houseType})
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                {/* 3. Channel, Lead Date, Sales Owner (for Lead records) */}
+                {hasLeadRecord && (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label htmlFor="edit-customer-channel" className="block text-xs font-bold text-slate-700 mb-1">
+                          ช่องทางที่ติดต่อ
+                        </label>
+                        <select
+                          id="edit-customer-channel"
+                          disabled={isSavingCustomer}
+                          value={editCustomerModal.channel}
+                          onChange={e => setEditCustomerModal(prev => ({ ...prev, channel: e.target.value }))}
+                          className="w-full text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-800 focus:bg-white focus:ring-2 focus:ring-amber-500 disabled:opacity-60"
+                        >
+                          {editChannelOptions.map(ch => (
+                            <option key={ch} value={ch}>{ch}</option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label htmlFor="edit-customer-lead-date" className="block text-xs font-bold text-slate-700 mb-1">
+                          วันที่ได้ Lead
+                        </label>
+                        <input
+                          id="edit-customer-lead-date"
+                          type="date"
+                          disabled={isSavingCustomer}
+                          value={editCustomerModal.leadDate}
+                          max={bangkokToday()}
+                          onChange={e => setEditCustomerModal(prev => ({ ...prev, leadDate: e.target.value }))}
+                          className="w-full text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-800 focus:bg-white focus:ring-2 focus:ring-amber-500 disabled:opacity-60"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor="edit-customer-agent" className="block text-xs font-bold text-slate-700 mb-1">
+                        เซลล์ผู้ดูแล
+                      </label>
+                      <select
+                        id="edit-customer-agent"
+                        disabled={isSavingCustomer}
+                        value={editCustomerModal.agentName}
+                        onChange={e => setEditCustomerModal(prev => ({ ...prev, agentName: e.target.value }))}
+                        className="w-full text-xs font-bold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-slate-800 focus:bg-white focus:ring-2 focus:ring-amber-500 disabled:opacity-60"
+                      >
+                        <option value="">-- ไม่ระบุผู้ดูแล --</option>
+                        {editOwnerOptions.map(ownerName => (
+                          <option key={ownerName} value={ownerName}>{ownerName}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor="edit-customer-notes" className="block text-xs font-bold text-slate-700 mb-1">
+                        หมายเหตุ / รายละเอียด
+                      </label>
+                      <textarea
+                        id="edit-customer-notes"
+                        rows={3}
+                        disabled={isSavingCustomer}
+                        value={editCustomerModal.notes}
+                        onChange={e => setEditCustomerModal(prev => ({ ...prev, notes: e.target.value }))}
+                        placeholder="รายละเอียดเพิ่มเติมหรือประวัติการติดต่อ..."
+                        className="w-full text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 focus:bg-white focus:ring-2 focus:ring-amber-500 disabled:opacity-60"
+                      />
+                    </div>
+                  </>
+                )}
+
+                <div className="p-3 bg-amber-50/70 rounded-2xl border border-amber-200/70 text-xs text-amber-900 flex items-start gap-2">
+                  <Sparkles size={16} className="text-amber-600 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5 leading-relaxed text-[11px]">
+                    <p className="font-bold">ซิงก์ข้อมูลอัตโนมัติ</p>
+                    <p className="text-amber-800/80">
+                      ระบบจะอัปเดตข้อมูลใน Lead และซิงก์ชื่อ-เบอร์โทรไปยังผังโครงการและสัญญาที่เกี่ยวข้องให้ตรงกันทันที
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    disabled={isSavingCustomer}
+                    onClick={() => setEditCustomerModal(prev => ({ ...prev, isOpen: false }))}
+                    className="px-4 py-2.5 text-xs font-bold text-slate-600 hover:text-slate-800 hover:bg-slate-100 rounded-xl transition-all disabled:opacity-50"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingCustomer || !editCustomerModal.customerName.trim()}
+                    className="px-5 py-2.5 text-xs font-black text-white bg-amber-500 hover:bg-amber-600 active:bg-amber-700 rounded-xl shadow-sm transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {isSavingCustomer ? (
+                      <>
+                        <Loader2 size={14} className="animate-spin" />
+                        <span>กำลังบันทึก...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Save size={14} />
+                        <span>บันทึกการแก้ไข</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+              </form>
+            </div>
+          </SalesOverlay>
+        );
+      })()}
 
 
     </div>
