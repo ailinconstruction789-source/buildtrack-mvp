@@ -161,7 +161,7 @@ function arrangeStage(stage: string, status = 'Contracted', method = 'mortgage',
     data: table === 'leads' ? { ...freshLead, status, crm_status: stage === 'transfer_pending' ? 'Transfer Pending — รอโอน' : stage === 'loan_submitted' ? 'Loan Pre-Approval' : stage === 'document_prep' ? 'Contracted — เตรียมเอกสาร' : stage === 'loan_rejected' ? 'Contracted — สินเชื่อไม่ผ่าน รอยื่นใหม่' : stage === 'handover' ? 'Handover — ส่งมอบบ้านแล้ว' : status } : filters.lead_id ? [] : { ...freshSale, crm_stage: stage, contract_status: status, payment_method: method, bank_name: bank } }));
 }
 function choose(stage: string) { fireEvent.change(screen.getByRole('combobox', { name: 'สถานะหลังจอง' }), { target: { value: stage } }); }
-function confirmEvent(date = '2026-10-09') { fireEvent.change(screen.getByLabelText('วันที่ทำรายการ'), { target: { value: date } }); fireEvent.click(screen.getByRole('checkbox', { name: 'ยืนยันรายการ' })); }
+function confirmEvent(date = '2026-10-09') { fireEvent.change(screen.queryByLabelText('วันที่รับมอบบ้าน') || screen.getByLabelText('วันที่ทำรายการ'), { target: { value: date } }); fireEvent.click(screen.getByRole('checkbox', { name: 'ยืนยันรายการ' })); }
 describe('shared terminal workflow and audit checkpoints', () => {
   it('requires a bank before submission without any writes', async () => {
     arrangeStage('document_prep', 'Contracted', 'mortgage', null); open(); await ready(); choose('loan_submitted'); save();

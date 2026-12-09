@@ -673,14 +673,27 @@ export default function TransferTrackingMatrixView({
       const linkedRawLead = sale?.lead_id
         ? leads.find(l => l.id === sale.lead_id && (!l.project_name || l.project_name === plot.project_name))
         : null;
+      const isSaleTransferredOrHandover = (s: any): boolean => Boolean(
+        s && (
+          ['transferred', 'handover'].includes(String(s.contract_status || '').trim().toLowerCase()) ||
+          ['transferred', 'handover'].includes(String(s.stage || '').trim().toLowerCase()) ||
+          ['transferred', 'handover'].includes(String(s.crm_stage || '').trim().toLowerCase()) ||
+          Boolean(s.transferred_at || s.transfer_date || s.crm_transfer_date || s.crm_handover_at || s.crm_handover_date)
+        )
+      );
       const isSaleLinkedLeadCancelled = Boolean(
         linkedRawLead &&
         isCancelledOrEndedLead(linkedRawLead) &&
-        !['transferred', 'handover'].includes(String(sale?.contract_status || sale?.crm_stage || sale?.stage || '').toLowerCase())
+        !isSaleTransferredOrHandover(sale)
       );
+      const preferredMatchedLead =
+        matchedActiveLeads.find(l =>
+          ['transferred', 'handover'].includes(String(l.status || '').trim().toLowerCase()) ||
+          Boolean(l.transferred_date || l.transferred_at)
+        ) || matchedActiveLeads[0] || null;
       const lead = sale?.lead_id
-        ? activeLeads.find(l => l.id === sale.lead_id && (!l.project_name || l.project_name === plot.project_name)) || null
-        : matchedActiveLeads[0] || null;
+        ? activeLeads.find(l => l.id === sale.lead_id && (!l.project_name || l.project_name === plot.project_name)) || preferredMatchedLead
+        : preferredMatchedLead;
       const hasOnlyCancelledLeads = matchedAllLeads.some(l => isCancelledOrEndedLead(l)) && matchedActiveLeads.length === 0;
 
       // Rental contract resolution (บ้านเช่า)
@@ -725,8 +738,14 @@ export default function TransferTrackingMatrixView({
         null;
 
       const isPlotTransferred = (plot.sale_status || '').toLowerCase() === 'transferred';
-      const isSaleTransferred = Boolean(sale && ['transferred', 'handover'].includes((sale.contract_status || sale.stage || sale.crm_stage || '').toLowerCase()));
-      const isLeadTransferred = Boolean(lead && (lead.status || '').toLowerCase() === 'transferred');
+      const isSaleTransferred = isSaleTransferredOrHandover(sale);
+      const isLeadTransferred = Boolean(
+        lead && (
+          ['transferred', 'handover'].includes(String(lead.status || '').trim().toLowerCase()) ||
+          /โอนกรรมสิทธิ์แล้ว|โอนแล้ว|ส่งมอบบ้านแล้ว|รับมอบบ้าน/.test(String(lead.crm_status || '')) ||
+          Boolean(lead.transferred_date || lead.transferred_at)
+        )
+      );
       const isNoteTransferred = Boolean(!hasOnlyCancelledSales && !hasOnlyCancelledLeads && plot.highlight_note && /โอนแล้ว/i.test(plot.highlight_note));
 
       const isTransferred = isRental ? false : (isPlotTransferred || isSaleTransferred || isLeadTransferred || isNoteTransferred);
@@ -865,7 +884,13 @@ export default function TransferTrackingMatrixView({
 
       // 8. ปิดจบ ก่อสร้าง:
       // เสร็จงานทุกอย่าง (ความคืบหน้า 100%) + เก็บงานตรวจรับมอบบ้านผ่านทุกรอบ (ไม่มี Defect ค้าง) + มีการกดมอบบ้าน
-      const isHandoverDelivered = Boolean(plot.handover_status === 'completed' || plot.handover_completed_at);
+      const effectiveHandoverAt = plot.handover_completed_at || sale?.crm_handover_at || sale?.crm_handover_date || null;
+      const isHandoverDelivered = Boolean(
+        plot.handover_status === 'completed' ||
+        effectiveHandoverAt ||
+        String(sale?.crm_stage || '').trim().toLowerCase() === 'handover' ||
+        String(lead?.status || '').trim().toLowerCase() === 'handover'
+      );
       const manualCloseConstruction = Boolean(plot.handover_notes && plot.handover_notes.includes('[close_construction:done]'));
       const manualPendingConstruction = Boolean(plot.handover_notes && plot.handover_notes.includes('[close_construction:pending]'));
       const autoCloseConstruction = Boolean((plot.is_completed || progress >= 100) && !hasUnresolvedDefects && isHandoverDelivered);
@@ -926,7 +951,7 @@ export default function TransferTrackingMatrixView({
         isConstructionFinished,
         expectedFinishDate,
         inspectionDate: formatDateDMY(plot.inspection_round1_date),
-        handoverDate: formatDateDMY(plot.handover_completed_at),
+        handoverDate: formatDateDMY(effectiveHandoverAt),
         isTransferred,
         transferDate: isRental
           ? (isRentalContracted

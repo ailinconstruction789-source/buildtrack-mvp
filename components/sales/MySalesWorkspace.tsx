@@ -422,6 +422,9 @@ export default function MySalesWorkspace({
           }
 
           if (!lead.interested_plot_name) lead.interested_plot_name = matchedPlot.plot_name || matchedPlot.id;
+          if (!lead.handover_date && getLeadStage(lead) === 'transferred' && matchedPlot.handover_completed_at) {
+            lead.handover_date = matchedPlot.handover_completed_at;
+          }
           // Occupancy belongs to the plot, not automatically to this interested Lead.
         }
       });

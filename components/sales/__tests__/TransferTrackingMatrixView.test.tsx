@@ -533,4 +533,111 @@ describe('TransferTrackingMatrixView Component', () => {
     expect(screen.queryByText(/คุณเยี่ยมชม/)).toBeNull();
     expect(screen.getByText(/รอโอนกรรมสิทธิ์ \(1\)/i)).toBeDefined();
   });
+
+  it('treats Handover lead/sale deals as transferred (โอนแล้ว) instead of รอโอน and displays actual transfer + handover dates', async () => {
+    const { supabase } = await import('@/lib/supabase');
+    const { ym } = getCurrentBangkokYM();
+    const currentMonthDate = `${ym}-13`;
+    const currentMonthHandover = `${ym}-25`;
+
+    const plotRows = [
+      {
+        id: 'YR-39',
+        plot_name: '39',
+        project_name: 'โยริว',
+        sale_status: 'reserved',
+        has_customer: true,
+        progress: 100,
+        is_completed: true,
+        handover_status: 'completed',
+        handover_completed_at: `${currentMonthHandover}T05:00:00.000Z`,
+        highlight_note: 'จอง: กาญจนาวดี หงษ์ทอง',
+        house_types: { type_name: 'โมริ', is_infrastructure: false },
+      },
+    ];
+
+    const saleRows = [
+      {
+        id: 'sale-yr-39',
+        plot_id: 'YR-39',
+        lead_id: 'lead-yr-39',
+        contract_status: 'Contracted',
+        crm_stage: 'handover',
+        transferred_at: `${currentMonthDate}T05:00:00.000Z`,
+        crm_handover_at: `${currentMonthHandover}T05:00:00.000Z`,
+        expected_transfer_date: currentMonthDate,
+        plots: { id: 'YR-39', plot_name: '39', project_name: 'โยริว' },
+      },
+    ];
+
+    const leadRows = [
+      {
+        id: 'lead-yr-39',
+        customer_name: 'กาญจนาวดี หงษ์ทอง',
+        project_name: 'โยริว',
+        interested_plot_id: 'YR-39',
+        interested_plot_name: '39',
+        status: 'Handover',
+        crm_status: 'Handover — ส่งมอบบ้านแล้ว',
+        transferred_date: `${currentMonthDate}T05:00:00.000Z`,
+      },
+    ];
+
+    vi.mocked(supabase.from).mockImplementation((table: string): any => {
+      if (table === 'projects') {
+        return {
+          select: vi.fn().mockReturnValue({
+            order: vi.fn().mockResolvedValue({ data: [{ name: 'โยริว', is_closed: false }] }),
+            then: (resolve: any) => Promise.resolve({ data: [{ name: 'โยริว', is_closed: false }] }).then(resolve),
+          }),
+        };
+      }
+      if (table === 'plots') {
+        const chain: any = {
+          then: (resolve: any) => Promise.resolve({ data: plotRows }).then(resolve),
+          eq: vi.fn().mockReturnThis(),
+          order: vi.fn().mockReturnThis(),
+        };
+        return { select: vi.fn().mockReturnValue(chain) };
+      }
+      if (table === 'sales') {
+        const chain: any = {
+          then: (resolve: any) => Promise.resolve({ data: saleRows }).then(resolve),
+          order: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          range: vi.fn().mockResolvedValue({ data: saleRows }),
+        };
+        return { select: vi.fn().mockReturnValue(chain) };
+      }
+      if (table === 'leads') {
+        const chain: any = {
+          then: (resolve: any) => Promise.resolve({ data: leadRows }).then(resolve),
+          order: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          range: vi.fn().mockResolvedValue({ data: leadRows }),
+        };
+        return { select: vi.fn().mockReturnValue(chain) };
+      }
+      return {
+        select: vi.fn(() => {
+          const emptyChain: any = {
+            then: (resolve: any) => Promise.resolve({ data: [] }).then(resolve),
+            order: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockReturnThis(),
+            in: vi.fn().mockReturnThis(),
+            range: vi.fn().mockResolvedValue({ data: [] }),
+          };
+          return emptyChain;
+        }),
+      };
+    });
+
+    render(<TransferTrackingMatrixView initialProjectName="โยริว" />);
+
+    expect(await screen.findByText('39')).toBeDefined();
+    expect(screen.getByText(/โอนสำเร็จแล้ว \(1\)/i)).toBeDefined();
+    expect(screen.getByText(/รอโอนกรรมสิทธิ์ \(0\)/i)).toBeDefined();
+    expect(screen.queryByText(/^รอโอน$/)).toBeNull();
+    expect(screen.getByText(new RegExp(`โอนแล้ว \\(13/`))).toBeDefined();
+  });
 });

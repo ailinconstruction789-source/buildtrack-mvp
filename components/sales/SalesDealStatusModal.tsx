@@ -46,6 +46,7 @@ export interface SalesDealEditorModel {
   reason: string; setReason: Dispatch<SetStateAction<string>>;
   eventDate: string; setEventDate: Dispatch<SetStateAction<string>>;
   handoverDate: string; setHandoverDate: Dispatch<SetStateAction<string>>;
+  savedHandoverDate: string;
   canEditHandoverDate: boolean;
   saveHandoverDate: (dateOverride?: string) => Promise<void>;
   savingHandoverDate: boolean;
@@ -123,6 +124,7 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
     });
   }, []);
   const [handoverDate, setHandoverDateState] = useState(() => extractInitialHandoverDate(lead));
+  const [savedHandoverDate, setSavedHandoverDate] = useState(() => extractInitialHandoverDate(lead));
   const initialHandoverDateRef = useRef<string>(extractInitialHandoverDate(lead));
   const isHandoverDateDirtyRef = useRef(false);
   const setHandoverDate = useCallback((valOrUpdater: any) => {
@@ -306,12 +308,12 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
   const confirmedRef = useRef(confirmed);
   confirmedRef.current = confirmed;
 
-  // Auto-default handoverDate to today when selecting 'handover' from 'transferred'
+  // Auto-default handoverDate to today ONLY when transitioning into 'handover' from another stage
   useEffect(() => {
-    if (target === 'handover' && !handoverDate) {
+    if (target === 'handover' && initial !== 'handover' && !handoverDate) {
       setHandoverDateState(bangkokToday(new Date()));
     }
-  }, [target, handoverDate]);
+  }, [target, initial, handoverDate]);
 
   const isHandoverDateManageable = initial === 'handover' && canEditSalesRole(currentUser?.role) && Boolean(leadId || suppliedSaleId);
 
@@ -426,7 +428,9 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
         }
         if (currentSale && (!['booked', 'transferred', 'loan'].includes(getLeadStage({ status: currentSale.contract_status }))
           || (leadId && currentSale.lead_id && currentSale.lead_id !== leadId))) throw new Error('รายการขายไม่ตรงกับลูกค้าหรือสถานะล่าสุด กรุณาโหลดใหม่');
-        const stage = stageOf((isLegacyUnlinkedSale && currentLead) ? currentLead : (currentSale || currentLead || lead));
+        const stage = currentSale?.crm_stage === 'handover'
+          ? 'handover'
+          : stageOf((isLegacyUnlinkedSale && currentLead) ? currentLead : (currentSale || currentLead || lead));
         const currentLeadStage = currentLead ? stageOf(currentLead) : null;
         leadInitial.current = currentLeadStage;
         const values = draftOf(currentLead, currentSale);
@@ -515,9 +519,12 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
             // Optional fallback when plots table does not expose handover_completed_at in mocks
           }
         }
-        if (!cancelled && currentReq === requestSeq.current && !isHandoverDateDirtyRef.current && serverHandoverDate) {
-          setHandoverDateState(serverHandoverDate);
-          initialHandoverDateRef.current = serverHandoverDate;
+        if (!cancelled && currentReq === requestSeq.current) {
+          setSavedHandoverDate(serverHandoverDate || '');
+          if (!isHandoverDateDirtyRef.current && serverHandoverDate) {
+            setHandoverDateState(serverHandoverDate);
+            initialHandoverDateRef.current = serverHandoverDate;
+          }
         }
 
         // A plot/name fallback is useful for display, but is not a cancellation identity.
@@ -897,6 +904,9 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
       isEventDateDirtyRef.current = false;
       initialHandoverDateRef.current = submitted.handoverDate;
       isHandoverDateDirtyRef.current = false;
+      if (submitted.target === 'handover') {
+        setSavedHandoverDate(submitted.handoverDate);
+      }
       if (mounted.current) onSaved(`อัปเดตข้อมูลลูกค้าและการขายแล้ว${stageChanged ? ` — ${option.label}` : ''}`);
     } catch (failure) {
       if (!mounted.current) return;
@@ -938,28 +948,122 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
       const actorLabel = currentUser?.username || currentUser?.displayName || 'ฝ่ายขาย';
       const targetPlotId = resolved?.plotId || modalPlotId || null;
 
-      // 1. Update sales.crm_handover_at if saleId exists
-      if (resolved?.saleId) {
-        const { error: saleErr } = await supabase
-          .from('sales')
-          .update({ crm_handover_at: handoverStamp, updated_at: nowIso })
-          .eq('id', resolved.saleId);
-        if (saleErr) throw saleErr;
-      }
-
-      // 2. Sync plots.handover_completed_at
-      if (targetPlotId) {
+      const execVerifiedUpdate = async (
+        table: 'sales' | 'plots',
+        payload: Record<string, unknown>,
+        id: string
+      ): Promise<{ saved: boolean; errorMessage: string | null }> => {
         try {
-          await supabase
-            .from('plots')
-            .update({ handover_completed_at: handoverStamp, handover_status: 'completed' })
-            .eq('id', targetPlotId);
+          const builder = supabase.from(table).update(payload).eq('id', id) as any;
+          const selectBuilder = builder && typeof builder.select === 'function' ? builder.select('id') : null;
+          const useSelect = Boolean(selectBuilder && typeof selectBuilder.then === 'function');
+          const res = useSelect ? await selectBuilder : await builder;
+          if (res?.error) {
+            return { saved: false, errorMessage: res.error.message || `อัปเดต ${table} ไม่สำเร็จ` };
+          }
+          if (useSelect && Array.isArray(res?.data) && res.data.length === 0) {
+            return { saved: false, errorMessage: `ไม่พบรายการหรือไม่มีสิทธิ์อัปเดตตาราง ${table}` };
+          }
+          return { saved: true, errorMessage: null };
+        } catch (err) {
+          return { saved: false, errorMessage: err instanceof Error ? err.message : `อัปเดต ${table} ไม่สำเร็จ` };
+        }
+      };
+
+      let saleSaved = false;
+      let plotSaved = false;
+      let saleErrorMessage: string | null = null;
+      let plotErrorMessage: string | null = null;
+
+      // 1a. Prefer SECURITY DEFINER RPC (handles sealed/external-cutover & legacy sales cleanly)
+      if (resolved?.saleId && typeof (supabase as any).rpc === 'function') {
+        try {
+          const rpcRes = await supabase.rpc('update_sale_handover_date', {
+            p_sale_id: resolved.saleId,
+            p_handover_date: chosenDate,
+          });
+          if (!rpcRes?.error) {
+            saleSaved = true;
+            if ((rpcRes?.data as any)?.plot_updated) {
+              plotSaved = true;
+            }
+          } else {
+            const msg = String(rpcRes.error.message || '');
+            const code = String((rpcRes.error as any).code || '');
+            const isMissingRpc =
+              code === '42883' ||
+              code === 'PGRST202' ||
+              /could not find the function|does not exist/i.test(msg);
+            if (!isMissingRpc) {
+              saleErrorMessage = msg || saleErrorMessage;
+            }
+          }
         } catch {
-          // non-blocking plot sync
+          // Fallback below when RPC is unavailable
         }
       }
 
-      // 3. Upsert status_history for handover stage
+      // 1b. Direct sales.crm_handover_at update (Native Sidebar path)
+      if (!saleSaved && resolved?.saleId) {
+        const directRes = await execVerifiedUpdate(
+          'sales',
+          { crm_handover_at: handoverStamp, updated_at: nowIso },
+          resolved.saleId
+        );
+        if (directRes.saved) {
+          saleSaved = true;
+        } else if (directRes.errorMessage) {
+          saleErrorMessage = directRes.errorMessage;
+        }
+      }
+
+      // 1c. Fallback via ensure_lead_sale_record RPC (issues scoped sale_tx_write_permits for linked sales)
+      if (!saleSaved && resolved?.leadId && targetPlotId && typeof (supabase as any).rpc === 'function') {
+        try {
+          const ensureRes = await supabase.rpc('ensure_lead_sale_record', {
+            p_lead_id: resolved.leadId,
+            p_plot_id: targetPlotId,
+            p_sale_price: null,
+            p_land_office_price: null,
+            p_bank_name: null,
+            p_payment_method: null,
+            p_stage: 'handover',
+            p_event_date: handoverStamp,
+          });
+          if (!ensureRes?.error) {
+            saleSaved = true;
+          } else if (!saleErrorMessage && ensureRes.error.message) {
+            saleErrorMessage = ensureRes.error.message;
+          }
+        } catch {
+          // non-fatal; plots.handover_completed_at sync below still runs
+        }
+      }
+
+      // 2. Always sync plots.handover_completed_at (allowed by stock guard since has_customer & sale_status are unchanged)
+      if (targetPlotId) {
+        const plotRes = await execVerifiedUpdate(
+          'plots',
+          { handover_completed_at: handoverStamp, handover_status: 'completed' },
+          targetPlotId
+        );
+        if (plotRes.saved) {
+          plotSaved = true;
+        } else if (plotRes.errorMessage) {
+          plotErrorMessage = plotRes.errorMessage;
+        }
+      }
+
+      // Never report fake success if neither sales nor plots persisted the date
+      if (!saleSaved && !plotSaved) {
+        throw new Error(
+          saleErrorMessage ||
+            plotErrorMessage ||
+            'ไม่สามารถบันทึกวันที่รับมอบบ้านลงฐานข้อมูลได้ กรุณาตรวจสอบสิทธิ์หรือลองใหม่อีกครั้ง'
+        );
+      }
+
+      // 3. Upsert status_history for handover stage (fall back to insert if update is blocked by RLS)
       if (resolved?.leadId || resolved?.saleId) {
         try {
           const entityType = resolved?.leadId ? 'lead' : 'sale';
@@ -971,15 +1075,18 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
             .eq('entity_id', entityId)
             .eq('new_status', 'handover');
           const checkQ = await ((baseCheckQ as any).order ? (baseCheckQ as any).order('created_at', { ascending: false }).limit(1) : baseCheckQ.limit(1));
+          let historyUpdated = false;
           if (checkQ?.data && Array.isArray(checkQ.data) && checkQ.data.length > 0) {
-            await supabase
+            const upd = await supabase
               .from('status_history')
               .update({
                 created_at: handoverStamp,
                 changed_by: `${actorLabel} (อัปเดตวันที่รับมอบบ้าน: ${chosenDate})`,
               })
               .eq('id', checkQ.data[0].id);
-          } else {
+            historyUpdated = !upd?.error;
+          }
+          if (!historyUpdated) {
             await supabase.from('status_history').insert({
               entity_type: entityType,
               entity_id: entityId,
@@ -1013,6 +1120,7 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
         broadcastSalesSync({ type: 'sales_deal_saved', saleId: resolved?.saleId || undefined, leadId: resolved?.leadId || undefined, timestamp: Date.now() });
       }
       setHandoverDateState(chosenDate);
+      setSavedHandoverDate(chosenDate);
       initialHandoverDateRef.current = chosenDate;
       isHandoverDateDirtyRef.current = false;
       if (mounted.current) onSaved(`บันทึกวันที่รับมอบบ้าน (${chosenDate}) เรียบร้อยแล้ว`);
@@ -1075,7 +1183,7 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
   if (renderEditor) return renderEditor({ draft: protectedSale ? { ...draft, ...protectedSale.details } : draft, setDraft,
     initial: protectedSale?.stage || initial, target: protectedSale?.stage || target, setTarget,
     note, setNote, reason, setReason, eventDate, setEventDate,
-    handoverDate, setHandoverDate, canEditHandoverDate, saveHandoverDate, savingHandoverDate,
+    handoverDate, setHandoverDate, savedHandoverDate, canEditHandoverDate, saveHandoverDate, savingHandoverDate,
     choices: protectedSale ? [protectedSale.stage] : choices,
     busy, loading, locked: locked || !editable || Boolean(protectedSale), editable: editable && !protectedSale,
     error, resolved, canSave, save, conflictNotice, resolveConflict,

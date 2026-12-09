@@ -5,6 +5,7 @@ import SalesDealStatusModal, { type SalesDealEditorModel } from '../SalesDealSta
 
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
+  rpc: vi.fn(),
   updates: [] as { table: string; payload: any }[],
   inserts: [] as { table: string; payload: any }[],
 }));
@@ -12,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/supabase', () => ({
   supabase: {
     from: mocks.from,
-    rpc: vi.fn(),
+    rpc: mocks.rpc,
   },
 }));
 
@@ -22,7 +23,16 @@ vi.mock('@/lib/sales/customerDealReadClient', () => ({
 
 const salesUser = { id: 'U1', username: 'PIEW', role: 'Sales' };
 
-function makeTableHandler(state: { lead: any; sale: any; plot: any; history?: any[] }) {
+function makeTableHandler(
+  state: {
+    lead: any;
+    sale: any;
+    plot: any;
+    history?: any[];
+    saleUpdateResult?: { data?: any; error?: any };
+    plotUpdateResult?: { data?: any; error?: any };
+  }
+) {
   return (table: string) => {
     const chain: any = {
       select: () => chain,
@@ -47,13 +57,20 @@ function makeTableHandler(state: { lead: any; sale: any; plot: any; history?: an
       },
       update: (payload: any) => {
         mocks.updates.push({ table, payload });
+        const customRes =
+          table === 'sales' && state.saleUpdateResult
+            ? state.saleUpdateResult
+            : table === 'plots' && state.plotUpdateResult
+            ? state.plotUpdateResult
+            : { data: [{ id: state.sale?.id || state.plot?.id || state.lead?.id || 'row-1' }], error: null };
         const updChain: any = {
           eq: () => updChain,
           is: () => updChain,
           select: () => ({
-            single: () => Promise.resolve({ data: { id: state.sale?.id || state.lead?.id || 'row-1' }, error: null }),
+            single: () => Promise.resolve({ data: { id: state.sale?.id || state.lead?.id || 'row-1' }, error: customRes.error || null }),
+            then: (resolve: (v: unknown) => unknown) => Promise.resolve(customRes).then(resolve),
           }),
-          then: (resolve: (v: unknown) => unknown) => Promise.resolve({ error: null }).then(resolve),
+          then: (resolve: (v: unknown) => unknown) => Promise.resolve(customRes).then(resolve),
         };
         return updChain;
       },
@@ -76,6 +93,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.updates.length = 0;
   mocks.inserts.length = 0;
+  mocks.rpc.mockResolvedValue({ data: null, error: { code: 'PGRST202', message: 'Could not find the function' } });
 });
 
 afterEach(() => {
@@ -291,5 +309,126 @@ describe('SalesDealStatusModal handover date support (Lead & Project Map)', () =
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
     expect(mocks.updates.find(u => u.table === 'sales')?.payload.crm_handover_at).toContain('2026-11-22');
     expect(mocks.updates.find(u => u.table === 'status_history')?.payload.created_at).toContain('2026-11-22');
+  });
+
+  it('persists handoverDate via plots.handover_completed_at when direct sales update is sealed by cutover guard', async () => {
+    const state = {
+      lead: {
+        id: 'L4',
+        customer_name: 'กาญจนาวดี หงษ์ทอง',
+        status: 'Transferred',
+        crm_status: 'ส่งมอบบ้านแล้ว',
+        project_name: 'โยริว',
+        interested_plot_id: 'YR-39',
+        transferred_date: '2026-11-13T05:00:00Z',
+        updated_at: '2026-11-13T05:00:00Z',
+      },
+      sale: {
+        id: 'S4',
+        lead_id: null,
+        plot_id: 'YR-39',
+        booking_route: 'legacy_import',
+        crm_stage: 'handover',
+        contract_status: 'Transferred',
+        transferred_at: '2026-11-13T05:00:00Z',
+        crm_handover_at: null,
+        updated_at: '2026-11-13T05:00:00Z',
+      },
+      plot: { id: 'YR-39', handover_completed_at: null },
+      history: [],
+      saleUpdateResult: { data: null, error: { message: 'EXTERNAL_CUTOVER_SALES_SEALED' } },
+      plotUpdateResult: { data: [{ id: 'YR-39' }], error: null },
+    };
+    mocks.from.mockImplementation(makeTableHandler(state));
+
+    const captured: { editor: SalesDealEditorModel | null } = { editor: null };
+    const onSaved = vi.fn();
+
+    render(
+      <SalesDealStatusModal
+        lead={{ ...state.lead, leadId: 'L4', saleId: 'S4', crmStage: 'handover' }}
+        currentUser={salesUser}
+        onClose={vi.fn()}
+        onSaved={onSaved}
+        renderEditor={editor => {
+          captured.editor = editor;
+          return (
+            <div>
+              <input
+                aria-label="วันที่รับมอบบ้าน"
+                type="date"
+                value={editor.handoverDate}
+                onChange={e => editor.setHandoverDate(e.target.value)}
+              />
+              <button type="button" onClick={() => void editor.saveHandoverDate()}>
+                บันทึกวันรับมอบ
+              </button>
+              {editor.error && <p role="alert">{editor.error}</p>}
+            </div>
+          );
+        }}
+      />
+    );
+
+    const input = await screen.findByLabelText('วันที่รับมอบบ้าน') as HTMLInputElement;
+    await waitFor(() => expect(captured.editor?.canEditHandoverDate).toBe(true));
+    // Already-handed-over deal with no DB handover date should NOT fake today's date as savedHandoverDate
+    expect(captured.editor?.savedHandoverDate).toBe('');
+    expect(input.value).toBe('');
+
+    fireEvent.change(input, { target: { value: '2026-11-28' } });
+    fireEvent.click(screen.getByRole('button', { name: 'บันทึกวันรับมอบ' }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('บันทึกวันที่รับมอบบ้าน (2026-11-28) เรียบร้อยแล้ว'));
+    expect(mocks.updates.find(u => u.table === 'plots')?.payload.handover_completed_at).toContain('2026-11-28');
+    expect(captured.editor?.savedHandoverDate).toBe('2026-11-28');
+  });
+
+  it('surfaces a visible error instead of faking success when neither sales nor plots can be updated', async () => {
+    const state = {
+      lead: {
+        id: 'L5',
+        customer_name: 'ลูกค้าทดสอบ',
+        status: 'Transferred',
+        crm_status: 'ส่งมอบบ้านแล้ว',
+        project_name: 'โยริว',
+        interested_plot_id: 'YR-39',
+        transferred_date: '2026-11-13T05:00:00Z',
+        updated_at: '2026-11-13T05:00:00Z',
+      },
+      sale: {
+        id: 'S5',
+        lead_id: 'L5',
+        plot_id: 'YR-39',
+        crm_stage: 'handover',
+        contract_status: 'Transferred',
+        transferred_at: '2026-11-13T05:00:00Z',
+        crm_handover_at: null,
+        updated_at: '2026-11-13T05:00:00Z',
+      },
+      plot: { id: 'YR-39', handover_completed_at: null },
+      history: [],
+      saleUpdateResult: { data: [], error: null },
+      plotUpdateResult: { data: [], error: null },
+    };
+    mocks.from.mockImplementation(makeTableHandler(state));
+
+    const onSaved = vi.fn();
+    render(
+      <SalesDealStatusModal
+        lead={{ ...state.lead, leadId: 'L5', saleId: 'S5', crmStage: 'handover' }}
+        currentUser={salesUser}
+        onClose={vi.fn()}
+        onSaved={onSaved}
+      />
+    );
+
+    const handoverInput = await screen.findByLabelText('วันที่รับมอบบ้าน');
+    fireEvent.change(handoverInput, { target: { value: '2026-11-29' } });
+    fireEvent.click(screen.getByRole('button', { name: 'บันทึกวันที่รับมอบบ้าน' }));
+
+    const alertEl = await screen.findByRole('alert');
+    expect(alertEl.textContent).toContain('ไม่มีสิทธิ์อัปเดตตาราง sales');
+    expect(onSaved).not.toHaveBeenCalled();
   });
 });

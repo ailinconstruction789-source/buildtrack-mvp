@@ -300,6 +300,7 @@ export default function SalesKanban({
       }
 
       const leadTransferDate = panelState.lead?.transferred_date || panelState.lead?.transferredDate || panelState.lead?.transferred_at || null;
+      const leadHandoverDate = panelState.lead?.handoverDate || panelState.lead?.handover_date || panelState.lead?.crm_handover_at || null;
       if ((canonicalStatus === 'จองแล้ว' || row.new_status === 'Reserved') && leadBookingDate) {
         effectiveTimestamp = leadBookingDate;
       } else if ((canonicalStatus === 'สัญญาเช่า' || row.new_status === 'Rented') && leadContractDate) {
@@ -312,6 +313,8 @@ export default function SalesKanban({
             : null;
           recordedAt = noteStampMatch?.[1] || panelState.lead?.updated_at || (row.created_at !== effectiveTimestamp ? row.created_at : null);
         }
+      } else if ((canonicalStatus === 'Handover' || canonicalStatus === 'รับมอบบ้าน' || row.new_status === 'handover' || row.new_status === 'Handover') && leadHandoverDate) {
+        effectiveTimestamp = typeof leadHandoverDate === 'string' && leadHandoverDate.includes('T') ? leadHandoverDate : `${leadHandoverDate}T12:00:00.000Z`;
       }
 
       const cleanNote = typeof row.changed_by === 'string'
@@ -333,6 +336,7 @@ export default function SalesKanban({
       : (panelState.lead?.crm_status ? (parseStageFromNoteText(panelState.lead.crm_status) || stageToKanbanStatus(panelState.lead.crm_status)) : null);
 
     const leadTransferDate = panelState.lead?.transferred_date || panelState.lead?.transferredDate || panelState.lead?.transferred_at || null;
+    const leadHandoverDate = panelState.lead?.handoverDate || panelState.lead?.handover_date || panelState.lead?.crm_handover_at || null;
     const baseHistory = panelState.lead?.history || [];
     const transferFallback = (leadTransferDate && !baseHistory.some((h: any) => h.status === 'Transferred')) ? [{
       status: 'Transferred',
@@ -340,7 +344,12 @@ export default function SalesKanban({
       recordedAt: panelState.lead?.updated_at || null,
       note: panelState.lead?.agentName || panelState.lead?.agent_name || ''
     }] : [];
-    const fullBaseHistory = [...baseHistory, ...transferFallback];
+    const handoverFallback = (leadHandoverDate && !baseHistory.some((h: any) => h.status === 'Handover')) ? [{
+      status: 'Handover',
+      timestamp: typeof leadHandoverDate === 'string' && leadHandoverDate.includes('T') ? leadHandoverDate : `${leadHandoverDate}T12:00:00.000Z`,
+      note: panelState.lead?.agentName || panelState.lead?.agent_name || ''
+    }] : [];
+    const fullBaseHistory = [...baseHistory, ...transferFallback, ...handoverFallback];
     const baseStatuses = new Set([
       ...mappedRows.map(r => r.status),
       ...fullBaseHistory.map((h: any) => h.status)
@@ -624,6 +633,7 @@ export default function SalesKanban({
         const crmCustomer = crmSaleCustomer(s);
         const bookDate = customerBusinessDay(matchingLead?.booking_date) || customerBusinessDay(s.booked_at) || customerBusinessDay(s.imported_history?.bookedDate || s.importedHistory?.bookedDate) || '';
         const transferDate = customerBusinessDay(s.transferred_at) || customerBusinessDay(s.crm_transfer_date || s.imported_history?.transferredDate || s.importedHistory?.transferredDate) || customerBusinessDay(matchingLead?.transferred_date);
+        const handoverDate = customerBusinessDay(s.crm_handover_at) || customerBusinessDay(s.crm_handover_date) || customerBusinessDay(s.plots?.handover_completed_at) || customerBusinessDay(matchingPlot?.handover_completed_at) || '';
         const cancelDate = customerBusinessDay(s.cancelled_at) || customerBusinessDay(s.imported_history?.cancelledDate || s.importedHistory?.cancelledDate);
         const visitDate = customerBusinessDay(matchingLead?.actual_visit_date) || '';
 
@@ -652,6 +662,9 @@ export default function SalesKanban({
           bookingDate: bookDate,
           booking_date: matchingLead?.booking_date || s.booked_at || (bookDate ? `${bookDate}T00:00:00.000Z` : null),
           transferredDate: transferDate,
+          handoverDate: handoverDate || '',
+          handover_date: handoverDate || null,
+          crm_handover_at: s.crm_handover_at || s.plots?.handover_completed_at || matchingPlot?.handover_completed_at || null,
           cancelledDate: cancelDate,
           agentName: matchingLead?.agent_name || matchingLead?.sales_owner || s.agent_name || '',
           source: matchingLead?.source || matchingLead?.channel || 'Walk-in',
@@ -670,6 +683,7 @@ export default function SalesKanban({
           history: [
             ...(bookDate ? [{ status: 'Reserved', timestamp: bookDate, note: matchingLead?.agent_name || matchingLead?.sales_owner || s.agent_name || '' }] : []),
             ...(transferDate ? [{ status: 'Transferred', timestamp: transferDate, note: matchingLead?.agent_name || matchingLead?.sales_owner || s.agent_name || '' }] : []),
+            ...(handoverDate ? [{ status: 'Handover', timestamp: handoverDate, note: matchingLead?.agent_name || matchingLead?.sales_owner || s.agent_name || '' }] : []),
             ...(cancelDate ? [{ status: 'Cancelled', timestamp: cancelDate, note: s.cancellation_reason || '' }] : [])
           ]
         };
@@ -3758,7 +3772,13 @@ export default function SalesKanban({
                       </div>
                       <div className="text-xs text-gray-500 mb-1">เยี่ยมชมเมื่อ: {panelState.lead.visitDate}</div>
                       {panelState.lead.bookingDate && <div className="text-xs text-emerald-600 font-semibold">จองเมื่อ: {panelState.lead.bookingDate}</div>}
-                      {editor?.handoverDate && <div className="text-xs text-sky-700 font-semibold mt-0.5">รับมอบบ้านเมื่อ: {editor.handoverDate}</div>}
+                      {(editor?.savedHandoverDate || panelState.lead.handoverDate) ? (
+                        <div className="text-xs text-sky-700 font-semibold mt-0.5">
+                          รับมอบบ้านเมื่อ: {editor?.savedHandoverDate || panelState.lead.handoverDate}
+                        </div>
+                      ) : editCustomerForm.status === 'Handover' ? (
+                        <div className="text-xs text-slate-400 font-medium mt-0.5">ยังไม่ได้ระบุวันรับมอบบ้าน</div>
+                      ) : null}
                     </div>
 
                     {isUnsupportedLegacyPurchaseFallback && (
@@ -3820,6 +3840,14 @@ export default function SalesKanban({
                             </button>
                           )}
                         </div>
+                        {editor.canEditHandoverDate && canWritePanel && !editor.handoverDate && (
+                          <p className="text-[11px] text-sky-700 mt-1">กรุณาเลือกวันที่รับมอบบ้านก่อนกดบันทึก</p>
+                        )}
+                        {editor.error && (
+                          <p role="alert" className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 mt-1.5">
+                            ⚠️ {editor.error}
+                          </p>
+                        )}
                       </div>
                     )}
                     <div className="grid grid-cols-2 gap-3">
@@ -4125,8 +4153,8 @@ export default function SalesKanban({
                                   <div className="flex items-center gap-2">
                                     <span className={`text-sm font-bold ${config.color}`}>{config.label}</span>
                                   </div>
-                                  <span className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${h.status === 'Transferred' ? 'text-violet-700 bg-violet-50 font-bold border border-violet-200' : 'text-slate-400 bg-slate-50'}`}>
-                                    {h.status === 'Transferred' ? `วันโอนจริง: ${dateStr}` : (timeStr ? `${dateStr} ${timeStr}` : dateStr)}
+                                  <span className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${h.status === 'Transferred' ? 'text-violet-700 bg-violet-50 font-bold border border-violet-200' : h.status === 'Handover' ? 'text-sky-700 bg-sky-50 font-bold border border-sky-200' : 'text-slate-400 bg-slate-50'}`}>
+                                    {h.status === 'Transferred' ? `วันโอนจริง: ${dateStr}` : h.status === 'Handover' ? `วันรับมอบจริง: ${dateStr}` : (timeStr ? `${dateStr} ${timeStr}` : dateStr)}
                                   </span>
                                 </div>
                                 {h.status === 'Transferred' && h.recordedAt && (

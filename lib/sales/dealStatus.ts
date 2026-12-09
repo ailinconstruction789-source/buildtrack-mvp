@@ -52,12 +52,12 @@ export function salesDealTransitionError(initial: string, target: string, method
 export function salesDealStageOf(lead: Record<string, unknown>): string {
   const nativeStatus = String(lead.status || lead.contract_status || lead.intakeStatus || '').toLowerCase().replace(/[ _-]/g, '');
   const stage = lead.crmStage ?? lead.crm_stage;
+  const crm = String(lead.crm_status || '');
   if (['cancelled', 'canceled', 'lost'].includes(nativeStatus)) return 'cancelled';
-  if (nativeStatus === 'handover' || (nativeStatus === 'transferred' && stage === 'handover')) return 'handover';
+  if (nativeStatus === 'handover' || (nativeStatus === 'transferred' && (stage === 'handover' || crm.includes('ส่งมอบบ้านแล้ว') || crm.includes('รับมอบบ้าน')))) return 'handover';
   if (nativeStatus === 'transferred') return 'transferred';
   if (typeof stage === 'string' && salesDealStages.some(s => s.id === stage)) return stage;
-  const crm = String(lead.crm_status || '');
-  if (crm.includes('ส่งมอบบ้านแล้ว')) return 'handover';
+  if (crm.includes('ส่งมอบบ้านแล้ว') || crm.includes('รับมอบบ้าน')) return 'handover';
   if (crm.includes('สินเชื่อไม่ผ่าน')) return 'loan_rejected';
   if (crm.includes('รอโอน')) return 'transfer_pending';
   if (crm.includes('สินเชื่อผ่าน')) return 'loan_approved';
