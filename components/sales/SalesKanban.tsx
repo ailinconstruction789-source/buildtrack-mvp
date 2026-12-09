@@ -3758,6 +3758,7 @@ export default function SalesKanban({
                       </div>
                       <div className="text-xs text-gray-500 mb-1">เยี่ยมชมเมื่อ: {panelState.lead.visitDate}</div>
                       {panelState.lead.bookingDate && <div className="text-xs text-emerald-600 font-semibold">จองเมื่อ: {panelState.lead.bookingDate}</div>}
+                      {editor?.handoverDate && <div className="text-xs text-sky-700 font-semibold mt-0.5">รับมอบบ้านเมื่อ: {editor.handoverDate}</div>}
                     </div>
 
                     {isUnsupportedLegacyPurchaseFallback && (
@@ -3788,12 +3789,39 @@ export default function SalesKanban({
                       </label>
                       <input 
                         type="date" 
-                        aria-label="วันที่ทำรายการ" disabled={!editor || editor.locked || !canWritePanel}
+                        aria-label="วันที่ทำรายการ" disabled={!editor || editor.locked || !canWritePanel || editCustomerForm.status === 'Handover'}
                           value={editCustomerForm.transactionDate} 
                         onChange={e => setEditCustomerForm({...editCustomerForm, transactionDate: e.target.value})}
                         className={`w-full border rounded-xl px-4 py-2 focus:outline-none focus:border-[#d4af37] text-sm text-gray-700 disabled:bg-slate-100 ${['Transferred', 'Handover'].includes(editCustomerForm.status) ? 'border-blue-300 bg-blue-50/30' : 'border-slate-200'}`} 
                       />
                     </div>
+                    {editCustomerForm.status === 'Handover' && editor && (
+                      <div>
+                        <label className="block text-xs font-semibold mb-1 text-sky-800 bg-sky-50 px-2 py-1 rounded-md inline-block border border-sky-200 shadow-sm">
+                          🔑 วันที่รับมอบบ้าน (ระบุย้อนหลังได้)
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="date"
+                            aria-label="วันที่รับมอบบ้าน"
+                            disabled={(!canWritePanel || (editor.locked && !editor.canEditHandoverDate) || editor.savingHandoverDate)}
+                            value={editor.handoverDate}
+                            onChange={e => editor.setHandoverDate(e.target.value)}
+                            className="flex-1 border border-sky-300 bg-sky-50/30 rounded-xl px-4 py-2 focus:outline-none focus:border-sky-500 text-sm text-gray-700 disabled:bg-slate-100"
+                          />
+                          {editor.canEditHandoverDate && canWritePanel && (
+                            <button
+                              type="button"
+                              disabled={editor.savingHandoverDate || !editor.handoverDate}
+                              onClick={() => void editor.saveHandoverDate()}
+                              className="px-3.5 py-2 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-xs font-bold shadow-xs transition-colors shrink-0 disabled:opacity-50 cursor-pointer"
+                            >
+                              {editor.savingHandoverDate ? 'กำลังบันทึก...' : 'บันทึกวันรับมอบ'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
                     <div className="grid grid-cols-2 gap-3">
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">เบอร์โทรศัพท์</label>

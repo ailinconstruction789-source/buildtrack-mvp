@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import {
   getMonthlyForemanInspectionCompliance,
+  getForemanDayOffPlanSummary,
   getPlotForemanName,
   loadForemanMonthlySnapshots,
   freezePastDailySnapshotsForMonth,
@@ -38,6 +39,7 @@ import {
   type DayInspectionCompliance,
   type MonthForemanWorkloadStat,
   type ForemanDailyTask,
+  type ForemanDayOffPlanItem,
 } from '@/lib/foremanDuty';
 
 interface ForemanInspectionCalendarProps {
@@ -113,7 +115,7 @@ export default function ForemanInspectionCalendar({
   const [selectedDayDetail, setSelectedDayDetail] = useState<DayInspectionCompliance | null>(null);
   const [selectedDayForeman, setSelectedDayForeman] = useState<string>('all');
   const [dayTaskSearch, setDayTaskSearch] = useState<string>('');
-  const [dayTaskStatusFilter, setDayTaskStatusFilter] = useState<'all' | 'updated' | 'roadblock' | 'pending' | 'completed_early'>('all');
+  const [dayTaskStatusFilter, setDayTaskStatusFilter] = useState<'all' | 'updated' | 'roadblock' | 'pending' | 'completed_early' | 'off_plan'>('all');
 
   const handleOpenDayDetail = (day: DayInspectionCompliance) => {
     setSelectedDayForeman('all');
@@ -496,7 +498,112 @@ export default function ForemanInspectionCalendar({
   // Tasks for selected day detail drill-down
   const dayTasks: ForemanDailyTask[] = selectedDayDetail?.tasks || [];
 
+  // Off-plan (advance/catch-up/excluded) + Ad-hoc chat reports for the selected date
+  const selectedDayOffPlan = useMemo(() => {
+    if (!selectedDayDetail?.date) {
+      return { total: 0, byForeman: {} as Record<string, number>, displayNames: {} as Record<string, string>, items: [] as ForemanDayOffPlanItem[] };
+    }
+    return getForemanDayOffPlanSummary({
+      targetDate: selectedDayDetail.date,
+      plots: scopedPlots,
+      taskTemplates,
+      schedules: scopedSchedules,
+      assignments,
+      allUpdatesRecord,
+      scheduledTasks: selectedDayDetail.tasks || [],
+      foremenList,
+      projectName: targetProject || 'all',
+      foremanName: activeForeman,
+    });
+  }, [
+    selectedDayDetail,
+    scopedPlots,
+    taskTemplates,
+    scopedSchedules,
+    assignments,
+    allUpdatesRecord,
+    foremenList,
+    targetProject,
+    activeForeman,
+  ]);
+
+  // Combined foreman cards (scheduled stats + off-plan counts, including foremen who only submitted off-plan work)
+  const selectedDayForemanCards = useMemo(() => {
+    if (!selectedDayDetail) return [];
+    const map = new Map<
+      string,
+      { fmName: string; total: number; updated: number; roadblock: number; pending: number; rate: number; offPlan: number }
+    >();
+
+    Object.entries(selectedDayDetail.foremanStats || {}).forEach(([fmName, st]) => {
+      const key = fmName.toLowerCase();
+      map.set(key, {
+        fmName,
+        total: st.total,
+        updated: st.updated,
+        roadblock: st.roadblock,
+        pending: st.pending,
+        rate: st.rate,
+        offPlan: selectedDayOffPlan.byForeman[key] || 0,
+      });
+    });
+
+    Object.entries(selectedDayOffPlan.byForeman).forEach(([key, count]) => {
+      if (!map.has(key)) {
+        map.set(key, {
+          fmName: selectedDayOffPlan.displayNames[key] || key,
+          total: 0,
+          updated: 0,
+          roadblock: 0,
+          pending: 0,
+          rate: 100,
+          offPlan: count,
+        });
+      }
+    });
+
+    return Array.from(map.values());
+  }, [selectedDayDetail, selectedDayOffPlan]);
+
+  // Off-plan items scoped to the currently selected foreman & search query
+  const scopedOffPlanItems = useMemo(() => {
+    return selectedDayOffPlan.items.filter(item => {
+      if (selectedDayForeman !== 'all') {
+        if ((item.foreman_name || 'ยังไม่ระบุ').toLowerCase() !== selectedDayForeman.toLowerCase()) return false;
+      }
+      return true;
+    });
+  }, [selectedDayOffPlan.items, selectedDayForeman]);
+
+  const filteredOffPlanItems = useMemo(() => {
+    if (!dayTaskSearch.trim()) return scopedOffPlanItems;
+    const q = dayTaskSearch.toLowerCase().trim();
+    return scopedOffPlanItems.filter(item =>
+      (item.task_name || '').toLowerCase().includes(q) ||
+      (item.plot_name || '').toLowerCase().includes(q) ||
+      (item.project_name || '').toLowerCase().includes(q) ||
+      (item.text_content || '').toLowerCase().includes(q) ||
+      (item.categoryLabel || '').toLowerCase().includes(q)
+    );
+  }, [scopedOffPlanItems, dayTaskSearch]);
+
+  // Scoped scheduled task counts for filter pills (reflects selectedDayForeman accurately)
+  const selectedDayScopedCounts = useMemo(() => {
+    const scoped = selectedDayForeman === 'all'
+      ? dayTasks
+      : dayTasks.filter(t => (t.foreman_name || 'ยังไม่ระบุ').toLowerCase() === selectedDayForeman.toLowerCase());
+    const active = scoped.filter(t => !t.is_completed_early);
+    return {
+      all: scoped.length,
+      updated: active.filter(t => t.is_updated_today && !t.status_reason).length,
+      roadblock: active.filter(t => Boolean(t.status_reason)).length,
+      pending: active.filter(t => !t.is_updated_today && !t.status_reason).length,
+      offPlan: scopedOffPlanItems.length,
+    };
+  }, [dayTasks, selectedDayForeman, scopedOffPlanItems.length]);
+
   const filteredDayTasks = useMemo(() => {
+    if (dayTaskStatusFilter === 'off_plan') return [];
     return dayTasks.filter(task => {
       // Foreman filter
       if (selectedDayForeman !== 'all') {
@@ -1050,7 +1157,7 @@ export default function ForemanInspectionCalendar({
                   </span>
                 </div>
 
-                {Object.keys(selectedDayDetail.foremanStats).length === 0 ? (
+                {selectedDayForemanCards.length === 0 ? (
                   <p className="text-xs text-slate-400 italic py-2">
                     {selectedDayDetail.status === 'holiday' || selectedDayDetail.isHoliday
                       ? 'วันหยุดประจำสัปดาห์ของโฟร์แมน (ไม่นับใน KPI และไม่หักคะแนน)'
@@ -1061,62 +1168,94 @@ export default function ForemanInspectionCalendar({
                     {/* All foremen toggle pill */}
                     <div
                       onClick={() => setSelectedDayForeman('all')}
-                      className={`p-2.5 rounded-xl border transition-all flex items-center justify-between gap-2 text-xs cursor-pointer ${
+                      className={`p-2.5 rounded-xl border transition-all flex flex-col gap-1.5 text-xs cursor-pointer ${
                         selectedDayForeman === 'all'
                           ? 'bg-blue-600 text-white border-blue-600 shadow-xs ring-2 ring-blue-300'
                           : 'bg-slate-50 hover:bg-slate-100/80 border-slate-200 text-slate-700'
                       }`}
                     >
-                      <div className="flex items-center gap-2">
-                        <div className={`p-1 rounded-lg ${selectedDayForeman === 'all' ? 'bg-blue-500 text-white' : 'bg-slate-200 text-slate-600'}`}>
-                          <Layers size={13} />
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div className={`p-1 rounded-lg shrink-0 ${selectedDayForeman === 'all' ? 'bg-blue-500 text-white' : 'bg-slate-200 text-slate-600'}`}>
+                            <Layers size={13} />
+                          </div>
+                          <span className="font-black truncate">โฟร์แมนทุกคน (รวมทุกไซต์)</span>
                         </div>
-                        <span className="font-black">โฟร์แมนทุกคน (รวมทุกไซต์)</span>
+                        <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-md shrink-0 ${selectedDayForeman === 'all' ? 'bg-blue-700 text-white' : 'bg-slate-200 text-slate-600'}`}>
+                          {selectedDayDetail.totalScheduled} งาน
+                        </span>
                       </div>
-                      <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-md ${selectedDayForeman === 'all' ? 'bg-blue-700 text-white' : 'bg-slate-200 text-slate-600'}`}>
-                        {selectedDayDetail.totalScheduled} งาน
-                      </span>
+                      <div className="flex items-center gap-1.5 flex-wrap pl-7 text-[10px] font-bold">
+                        <span className={`px-1.5 py-0.5 rounded-md ${selectedDayForeman === 'all' ? 'bg-emerald-500/25 text-emerald-50 border border-emerald-300/40' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'}`}>
+                          คืบหน้า {selectedDayDetail.updated}
+                        </span>
+                        <span className={`px-1.5 py-0.5 rounded-md ${selectedDayForeman === 'all' ? 'bg-amber-400/25 text-amber-50 border border-amber-300/40' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>
+                          ติดปัญหา {selectedDayDetail.roadblock}
+                        </span>
+                        <span className={`px-1.5 py-0.5 rounded-md ${selectedDayForeman === 'all' ? 'bg-purple-400/30 text-purple-50 border border-purple-300/40' : 'bg-purple-50 text-purple-700 border border-purple-200'}`}>
+                          นอกแผน {selectedDayOffPlan.total}
+                        </span>
+                      </div>
                     </div>
 
-                    {Object.entries(selectedDayDetail.foremanStats).map(([fmName, st]) => {
+                    {selectedDayForemanCards.map(st => {
+                      const fmName = st.fmName;
                       const isFmActive = selectedDayForeman.toLowerCase() === fmName.toLowerCase();
                       return (
                         <div
                           key={fmName}
                           onClick={() => setSelectedDayForeman(isFmActive ? 'all' : fmName)}
-                          className={`p-2.5 rounded-xl border transition-all flex items-center justify-between gap-2 text-xs cursor-pointer ${
+                          className={`p-2.5 rounded-xl border transition-all flex flex-col gap-1.5 text-xs cursor-pointer ${
                             isFmActive
                               ? 'bg-blue-600 text-white border-blue-600 shadow-xs ring-2 ring-blue-300'
                               : 'bg-slate-50 hover:bg-slate-100/80 border-slate-200 text-slate-700'
                           }`}
                         >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <div className={`p-1 rounded-lg shrink-0 ${isFmActive ? 'bg-blue-500 text-white' : 'bg-blue-100 text-blue-700'}`}>
-                              <User size={13} />
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <div className={`p-1 rounded-lg shrink-0 ${isFmActive ? 'bg-blue-500 text-white' : 'bg-blue-100 text-blue-700'}`}>
+                                <User size={13} />
+                              </div>
+                              <div className="min-w-0">
+                                <p className={`font-black truncate ${isFmActive ? 'text-white' : 'text-slate-800'}`}>
+                                  โฟร์แมน: {fmName}
+                                </p>
+                                <p className={`text-[10px] truncate ${isFmActive ? 'text-blue-100' : 'text-slate-500'}`}>
+                                  {st.total > 0
+                                    ? `ตรวจ ${st.updated + st.roadblock} / ${st.total} งาน (ค้าง ${st.pending})`
+                                    : 'ไม่มีงานตามแผน (มีรายงานนอกแผน)'}
+                                </p>
+                              </div>
                             </div>
-                            <div className="min-w-0">
-                              <p className={`font-black truncate ${isFmActive ? 'text-white' : 'text-slate-800'}`}>
-                                โฟร์แมน: {fmName}
-                              </p>
-                              <p className={`text-[10px] truncate ${isFmActive ? 'text-blue-100' : 'text-slate-500'}`}>
-                                ตรวจ {st.updated + st.roadblock} / {st.total} งาน (ค้าง {st.pending})
-                              </p>
-                            </div>
+
+                            <span
+                              className={`px-2 py-0.5 rounded-lg text-xs font-black shrink-0 ${
+                                isFmActive
+                                  ? 'bg-white text-blue-700'
+                                  : st.total === 0
+                                  ? 'bg-purple-100 text-purple-800'
+                                  : st.rate >= 100
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : st.rate >= 40
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-rose-100 text-rose-800'
+                              }`}
+                            >
+                              {st.total > 0 ? `${st.rate}%` : 'นอกแผน'}
+                            </span>
                           </div>
 
-                          <span
-                            className={`px-2 py-0.5 rounded-lg text-xs font-black shrink-0 ${
-                              isFmActive
-                                ? 'bg-white text-blue-700'
-                                : st.rate >= 100
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : st.rate >= 40
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-rose-100 text-rose-800'
-                            }`}
-                          >
-                            {st.rate}%
-                          </span>
+                          <div className="flex items-center gap-1.5 flex-wrap pl-7 text-[10px] font-bold">
+                            <span className={`px-1.5 py-0.5 rounded-md ${isFmActive ? 'bg-emerald-500/25 text-emerald-50 border border-emerald-300/40' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'}`}>
+                              คืบหน้า {st.updated}
+                            </span>
+                            <span className={`px-1.5 py-0.5 rounded-md ${isFmActive ? 'bg-amber-400/25 text-amber-50 border border-amber-300/40' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>
+                              ติดปัญหา {st.roadblock}
+                            </span>
+                            <span className={`px-1.5 py-0.5 rounded-md ${isFmActive ? 'bg-purple-400/30 text-purple-50 border border-purple-300/40' : 'bg-purple-50 text-purple-700 border border-purple-200'}`}>
+                              นอกแผน {st.offPlan}
+                            </span>
+                          </div>
                         </div>
                       );
                     })}
@@ -1130,7 +1269,11 @@ export default function ForemanInspectionCalendar({
                   <div>
                     <h4 className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
                       <ListFilter size={13} className="text-blue-600" />
-                      <span>รายการงานในวันนี้ ({filteredDayTasks.length} รายการ)</span>
+                      <span>
+                        {dayTaskStatusFilter === 'off_plan'
+                          ? `รายการงานนอกแผนในวันนี้ (${filteredOffPlanItems.length} รายการ)`
+                          : `รายการงานในวันนี้ (${filteredDayTasks.length} รายการ)`}
+                      </span>
                       {selectedDayForeman !== 'all' && (
                         <span className="text-[10px] font-bold text-blue-600 normal-case">
                           [โฟร์แมน: {selectedDayForeman}]
@@ -1150,7 +1293,7 @@ export default function ForemanInspectionCalendar({
                           : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                       }`}
                     >
-                      ทั้งหมด ({dayTasks.length})
+                      ทั้งหมด ({selectedDayScopedCounts.all})
                     </button>
                     <button
                       type="button"
@@ -1161,7 +1304,7 @@ export default function ForemanInspectionCalendar({
                           : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200'
                       }`}
                     >
-                      คืบหน้า ({selectedDayDetail.updated})
+                      คืบหน้า ({selectedDayScopedCounts.updated})
                     </button>
                     <button
                       type="button"
@@ -1172,7 +1315,7 @@ export default function ForemanInspectionCalendar({
                           : 'bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200'
                       }`}
                     >
-                      ติดปัญหา ({selectedDayDetail.roadblock})
+                      ติดปัญหา ({selectedDayScopedCounts.roadblock})
                     </button>
                     <button
                       type="button"
@@ -1183,7 +1326,18 @@ export default function ForemanInspectionCalendar({
                           : 'bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200'
                       }`}
                     >
-                      ยังไม่อัปเดต ({selectedDayDetail.pending})
+                      ยังไม่อัปเดต ({selectedDayScopedCounts.pending})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDayTaskStatusFilter('off_plan')}
+                      className={`px-2 py-1 rounded-lg transition-all shrink-0 cursor-pointer ${
+                        dayTaskStatusFilter === 'off_plan'
+                          ? 'bg-purple-600 text-white'
+                          : 'bg-purple-50 text-purple-700 hover:bg-purple-100 border border-purple-200'
+                      }`}
+                    >
+                      นอกแผน ({selectedDayScopedCounts.offPlan})
                     </button>
                   </div>
                 </div>
@@ -1211,7 +1365,50 @@ export default function ForemanInspectionCalendar({
 
                 {/* Task List */}
                 <div className="space-y-2 max-h-60 sm:max-h-72 overflow-y-auto custom-scrollbar pr-1">
-                  {filteredDayTasks.length === 0 ? (
+                  {dayTaskStatusFilter === 'off_plan' ? (
+                    filteredOffPlanItems.length === 0 ? (
+                      <div className="py-8 text-center text-xs text-slate-400 space-y-1">
+                        <p className="font-semibold">ไม่มีรายการงานนอกแผนในวันนี้</p>
+                        <p className="text-[11px] text-slate-400">งานนอกแผน/ล่วงหน้าและแชทรายงานพิเศษจะแสดงในหน้านี้</p>
+                      </div>
+                    ) : (
+                      filteredOffPlanItems.map(item => (
+                        <div
+                          key={item.id}
+                          className="p-3 bg-purple-50/40 hover:bg-white rounded-xl border border-purple-200/80 hover:border-purple-300 hover:shadow-xs transition-all space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="px-2 py-0.5 bg-blue-100 text-blue-800 rounded-md text-[10px] font-black border border-blue-200">
+                                🏢 {item.project_name}
+                              </span>
+                              <span className="px-2 py-0.5 bg-slate-200 text-slate-800 rounded-md text-[10px] font-black">
+                                🏠 {item.plot_name}
+                              </span>
+                              <span className="px-2 py-0.5 bg-purple-50 text-purple-700 rounded-md text-[10px] font-semibold border border-purple-200/60">
+                                👤 {item.foreman_name}
+                              </span>
+                            </div>
+                            <span className={`px-2 py-0.5 rounded-lg text-[10px] font-black border shrink-0 ${
+                              item.kind === 'adhoc_chat'
+                                ? 'bg-teal-50 text-teal-700 border-teal-200'
+                                : 'bg-purple-100 text-purple-800 border-purple-200'
+                            }`}>
+                              {item.kind === 'adhoc_chat' ? '💬 ' : '⚡ '}
+                              {item.categoryLabel}
+                              {typeof item.progress === 'number' && item.kind === 'out_of_plan' ? ` (${item.progress}%)` : ''}
+                            </span>
+                          </div>
+                          <div>
+                            <p className="text-xs font-black text-slate-900">{item.task_name}</p>
+                            {item.text_content && item.text_content !== item.task_name && (
+                              <p className="text-[11px] text-slate-600 mt-0.5">{item.text_content}</p>
+                            )}
+                          </div>
+                        </div>
+                      ))
+                    )
+                  ) : filteredDayTasks.length === 0 ? (
                     <div className="py-8 text-center text-xs text-slate-400 space-y-1">
                       <p className="font-semibold">ไม่พบรายการงานที่ตรงกับเงื่อนไข</p>
                       <p className="text-[11px] text-slate-400">ลองเปลี่ยนตัวกรองสถานะหรือค้นหาด้วยคำอื่น</p>

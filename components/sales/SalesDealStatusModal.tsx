@@ -45,6 +45,10 @@ export interface SalesDealEditorModel {
   note: string; setNote: Dispatch<SetStateAction<string>>;
   reason: string; setReason: Dispatch<SetStateAction<string>>;
   eventDate: string; setEventDate: Dispatch<SetStateAction<string>>;
+  handoverDate: string; setHandoverDate: Dispatch<SetStateAction<string>>;
+  canEditHandoverDate: boolean;
+  saveHandoverDate: (dateOverride?: string) => Promise<void>;
+  savingHandoverDate: boolean;
   choices: string[]; busy: boolean; loading: boolean; locked: boolean; editable: boolean; canSave: boolean;
   error: string; resolved: { leadId: string | null; saleId: string | null; plotId?: string | null } | null;
   save: (options?: { confirmedBySubmit?: boolean }) => Promise<void>;
@@ -55,7 +59,7 @@ export interface SalesDealEditorModel {
   changed?: boolean;
 }
 const leadColumns = 'id,customer_name,phone,occupation,agent_name,status,crm_status,deal_type,rental_status,active_rental_contract_id,rental_program,notes,project_name,interested_plot_id,interested_plot_name,transferred_date,updated_at';
-const saleColumns = 'id,lead_id,plot_id,booking_route,crm_stage,contract_status,sale_price,land_office_price,bank_name,payment_method,project_interest_id,external_booking_id,transferred_at,updated_at';
+const saleColumns = 'id,lead_id,plot_id,booking_route,crm_stage,contract_status,sale_price,land_office_price,bank_name,payment_method,project_interest_id,external_booking_id,transferred_at,crm_handover_at,updated_at';
 const str = (value: unknown) => value == null ? '' : String(value);
 function draftOf(lead: Row | null, sale: Row | null): Draft {
   const details = customerDealDetails(lead?.notes);
@@ -79,6 +83,16 @@ function extractInitialEventDate(record: Record<string, unknown> | null | undefi
   const raw = (record as any)?.transferred_date || (record as any)?.transferredDate || (record as any)?.transferred_at || (record as any)?.transferredAt || (record as any)?.eventDate || (record as any)?.transactionDate;
   if (!raw) return bangkokToday(new Date());
   return typeof raw === 'string' && raw.includes('T') ? raw.split('T')[0] : String(raw);
+}
+
+function extractInitialHandoverDate(...sources: Array<Record<string, unknown> | null | undefined>): string {
+  for (const src of sources) {
+    const raw = (src as any)?.crm_handover_at || (src as any)?.handover_completed_at || (src as any)?.handover_date || (src as any)?.handoverDate || (src as any)?.crm_handover_date;
+    if (raw) {
+      return typeof raw === 'string' && raw.includes('T') ? raw.split('T')[0] : String(raw);
+    }
+  }
+  return '';
 }
 
 /** Lead and native Project Map share all post-booking progress and confirmation rules. */
@@ -108,6 +122,17 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
       return next;
     });
   }, []);
+  const [handoverDate, setHandoverDateState] = useState(() => extractInitialHandoverDate(lead));
+  const initialHandoverDateRef = useRef<string>(extractInitialHandoverDate(lead));
+  const isHandoverDateDirtyRef = useRef(false);
+  const setHandoverDate = useCallback((valOrUpdater: any) => {
+    setHandoverDateState(prev => {
+      const next = typeof valOrUpdater === 'function' ? valOrUpdater(prev) : valOrUpdater;
+      isHandoverDateDirtyRef.current = next !== initialHandoverDateRef.current;
+      return next;
+    });
+  }, []);
+  const [savingHandoverDate, setSavingHandoverDate] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [cancelCategory, setCancelCategory] = useState('booking_cancelled');
   const [busy, setBusy] = useState(false);
@@ -129,7 +154,7 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
     lead: boolean;
     sale: boolean;
     history: boolean;
-    payload: { target: string; note: string; draft: Draft; reason: string; eventDate: string; confirmed: boolean; cancelCategory: string; occurredAt: string } | null;
+    payload: { target: string; note: string; draft: Draft; reason: string; eventDate: string; handoverDate: string; confirmed: boolean; cancelCategory: string; occurredAt: string } | null;
     effectiveValues?: {
       price: number | null;
       bank: string;
@@ -281,11 +306,20 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
   const confirmedRef = useRef(confirmed);
   confirmedRef.current = confirmed;
 
+  // Auto-default handoverDate to today when selecting 'handover' from 'transferred'
+  useEffect(() => {
+    if (target === 'handover' && !handoverDate) {
+      setHandoverDateState(bangkokToday(new Date()));
+    }
+  }, [target, handoverDate]);
+
+  const isHandoverDateManageable = initial === 'handover' && canEditSalesRole(currentUser?.role) && Boolean(leadId || suppliedSaleId);
+
   useEffect(() => {
     const currentReq = ++requestSeq.current;
     setLoading(true); setResolved(null); setProtectedSale(null); setError('');
     cancelSnapshot.current = null;
-    if (!editable && !suppliedSaleId) { setLoading(false); return; }
+    if (!editable && !suppliedSaleId && !isHandoverDateManageable) { setLoading(false); return; }
     let cancelled = false;
     const controller = new AbortController();
     async function load() {
@@ -465,6 +499,27 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
           }
         }
         const resolvedPlot = currentSale?.plot_id || currentLead?.interested_plot_id || currentLead?.interested_plot_name || modalPlotId || null;
+
+        // Resolve existing handover date from sale, lead, or plots.handover_completed_at
+        let serverHandoverDate = extractInitialHandoverDate(currentSale, currentLead, lead);
+        if (!serverHandoverDate && resolvedPlot) {
+          try {
+            const pTable = supabase.from('plots') as any;
+            if (pTable && typeof pTable.select === 'function') {
+              const pRes = await pTable.select('handover_completed_at').eq('id', resolvedPlot).maybeSingle();
+              if (!cancelled && currentReq === requestSeq.current && pRes?.data?.handover_completed_at) {
+                serverHandoverDate = extractInitialHandoverDate(pRes.data);
+              }
+            }
+          } catch {
+            // Optional fallback when plots table does not expose handover_completed_at in mocks
+          }
+        }
+        if (!cancelled && currentReq === requestSeq.current && !isHandoverDateDirtyRef.current && serverHandoverDate) {
+          setHandoverDateState(serverHandoverDate);
+          initialHandoverDateRef.current = serverHandoverDate;
+        }
+
         // A plot/name fallback is useful for display, but is not a cancellation identity.
         if (currentSale?.id && currentSale.plot_id && (suppliedSaleId === currentSale.id || (leadId && currentSale.lead_id === leadId))
           && (!leadId || currentSale.lead_id === leadId)) {
@@ -504,10 +559,11 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
     const appraisal = str(draft.landOfficePrice).trim() ? Number(String(draft.landOfficePrice).replace(/,/g, '')) : null;
     if (appraisal !== null && (!Number.isFinite(appraisal) || appraisal < 0)) { setError('กรุณาระบุราคาประเมินเป็นตัวเลขที่ไม่ติดลบ'); return; }
     const currentTargetPlotId = resolved.plotId || modalPlotId || null;
+    const activeTransitionDate = target === 'handover' ? (handoverDate || bangkokToday(new Date())) : eventDate;
     const transitionError = salesDealTransitionError(initial, target, draft.method, {
       bank: str(draft.bank),
       reason,
-      date: eventDate,
+      date: activeTransitionDate,
       confirmed: submittedConfirmation,
       saleId: resolved.saleId,
       plotId: currentTargetPlotId,
@@ -515,7 +571,17 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
     });
     if (transitionError) { setError(transitionError); return; }
     inFlight.current = true; setBusy(true); setError('');
-    const submitted = progress.current.payload || { target, note: note.trim(), draft: { ...draft }, reason: reason.trim(), eventDate, confirmed: submittedConfirmation, cancelCategory, occurredAt: new Date().toISOString() };
+    const submitted = progress.current.payload || {
+      target,
+      note: note.trim(),
+      draft: { ...draft },
+      reason: reason.trim(),
+      eventDate,
+      handoverDate: handoverDate || bangkokToday(new Date()),
+      confirmed: submittedConfirmation,
+      cancelCategory,
+      occurredAt: new Date().toISOString(),
+    };
     const option = stages.find(s => s.id === submitted.target)!;
     const stageChanged = submitted.target !== initial;
     progress.current.payload = submitted;
@@ -632,11 +698,12 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
       }
 
       const targetPlotId = currentSale?.plot_id || currentLead?.interested_plot_id || (lead as any)?.plot || (lead as any)?.plotId || (lead as any)?.interested_plot_name || resolved.plotId || modalPlotId;
+      const submittedLifecycleDate = submitted.target === 'handover' ? submitted.handoverDate : submitted.eventDate;
 
       const effectiveTransitionError = salesDealTransitionError(currentServerStage, submitted.target, effectiveMethod, {
         bank: str(effectiveBank),
         reason: submitted.reason,
-        date: submitted.eventDate,
+        date: submittedLifecycleDate,
         confirmed: submitted.confirmed,
         saleId: resolved.saleId,
         plotId: targetPlotId,
@@ -663,7 +730,7 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
           p_bank_name: effectiveBank || null,
           p_payment_method: effectiveMethod || 'mortgage',
           p_stage: submitted.target,
-          p_event_date: ['transferred', 'handover', 'cancelled'].includes(submitted.target) ? new Date(submitted.eventDate + 'T12:00:00+07:00').toISOString() : new Date().toISOString()
+          p_event_date: ['transferred', 'handover', 'cancelled'].includes(submitted.target) ? new Date(submittedLifecycleDate + 'T12:00:00+07:00').toISOString() : new Date().toISOString()
         });
         if (ensureErr) throw ensureErr;
         if (ensureRes && typeof ensureRes === 'object' && (ensureRes as any).sale_id) {
@@ -677,10 +744,10 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
         const patch: Row = {};
         if (stageChanged || saleNeedsStatusSync) Object.assign(patch, { crm_stage: submitted.target, contract_status: targetContractStatus });
         if (dirtyFieldsRef.current.has('method') && submitted.draft.method !== originalBaseline.current?.method) patch.payment_method = submitted.draft.method;
-        const stamp = ['transferred', 'handover', 'cancelled'].includes(submitted.target) ? new Date(submitted.eventDate + 'T12:00:00+07:00').toISOString() : new Date().toISOString();
+        const stamp = ['transferred', 'handover', 'cancelled'].includes(submitted.target) ? new Date(submittedLifecycleDate + 'T12:00:00+07:00').toISOString() : new Date().toISOString();
         if ((stageChanged || saleNeedsStatusSync || eventDateChanged) && submitted.target === 'contracted') patch.contracted_at = stamp;
         if ((stageChanged || saleNeedsStatusSync || eventDateChanged || submitted.target === 'transferred') && submitted.target === 'transferred') patch.transferred_at = stamp;
-        if ((stageChanged || saleNeedsStatusSync || eventDateChanged) && submitted.target === 'handover') patch.crm_handover_at = stamp;
+        if ((stageChanged || saleNeedsStatusSync || isHandoverDateDirtyRef.current || submitted.target === 'handover') && submitted.target === 'handover') patch.crm_handover_at = stamp;
         if (dirtyFieldsRef.current.has('price') && submitted.draft.price !== originalBaseline.current?.price) patch.sale_price = submitted.draft.price.trim() ? Number(submitted.draft.price.replace(/,/g, '')) : null;
         if (dirtyFieldsRef.current.has('landOfficePrice') && submitted.draft.landOfficePrice !== originalBaseline.current?.landOfficePrice) patch.land_office_price = submitted.draft.landOfficePrice?.trim() ? Number(submitted.draft.landOfficePrice.replace(/,/g, '')) : null;
         if (dirtyFieldsRef.current.has('bank') && submitted.draft.bank !== originalBaseline.current?.bank) patch.bank_name = submitted.draft.bank.trim() || null;
@@ -722,7 +789,12 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
                 return `• โปรเงื่อนไขวันโอน [${tp.row.item_name}]: ${label}`;
               })
             : [];
-        const added = `[${stamp} อัปเดตข้อมูลการขาย โดย ${currentUser?.username || currentUser?.displayName || 'ฝ่ายขาย'}] ${option.label}\n${customerDealSummary(dealPrice, dealBank, effectiveLandOfficePrice)}\n• วิธีชำระเงิน: ${dealMethod === 'cash' ? 'เงินสด' : 'กู้ธนาคาร'}${submitted.reason ? '\n• เหตุผล: ' + submitted.reason : ''}${lifecycle ? '\n• วันที่ทำรายการ: ' + submitted.eventDate : ''}${transferPromoNoteLines.length > 0 ? '\n' + transferPromoNoteLines.join('\n') : ''}${submitted.note ? '\n' + submitted.note : ''}`;
+        const dateNoteLine = submitted.target === 'handover'
+          ? `\n• วันที่รับมอบบ้าน: ${submitted.handoverDate}`
+          : lifecycle
+            ? `\n• วันที่ทำรายการ: ${submitted.eventDate}`
+            : '';
+        const added = `[${stamp} อัปเดตข้อมูลการขาย โดย ${currentUser?.username || currentUser?.displayName || 'ฝ่ายขาย'}] ${option.label}\n${customerDealSummary(dealPrice, dealBank, effectiveLandOfficePrice)}\n• วิธีชำระเงิน: ${dealMethod === 'cash' ? 'เงินสด' : 'กู้ธนาคาร'}${submitted.reason ? '\n• เหตุผล: ' + submitted.reason : ''}${dateNoteLine}${transferPromoNoteLines.length > 0 ? '\n' + transferPromoNoteLines.join('\n') : ''}${submitted.note ? '\n' + submitted.note : ''}`;
         const patch: Row = { notes: `${added}\n\n${str(currentLead?.notes)}`, updated_at: stamp };
         if (stageChanged || leadInitial.current !== submitted.target || leadNeedsStatusSync) Object.assign(patch, { status: targetLeadStatus, crm_status: option.label });
         if ((stageChanged || leadNeedsStatusSync || eventDateChanged || !currentLead?.transferred_date || submitted.target === 'transferred') && submitted.target === 'transferred') patch.transferred_date = new Date(submitted.eventDate + 'T12:00:00+07:00').toISOString();
@@ -738,8 +810,8 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
       }
       if (!mounted.current) return;
       const isLifecycleTarget = ['transferred', 'handover', 'cancelled'].includes(submitted.target);
-      const historyCreatedAt = isLifecycleTarget ? new Date(submitted.eventDate + 'T12:00:00+07:00').toISOString() : submitted.occurredAt;
-      const needsHistoryEntry = stageChanged || leadNeedsStatusSync || saleNeedsStatusSync || eventDateChanged || (!resolved.leadId && submitted.note) || (submitted.target === 'transferred');
+      const historyCreatedAt = isLifecycleTarget ? new Date(submittedLifecycleDate + 'T12:00:00+07:00').toISOString() : submitted.occurredAt;
+      const needsHistoryEntry = stageChanged || leadNeedsStatusSync || saleNeedsStatusSync || eventDateChanged || isHandoverDateDirtyRef.current || (!resolved.leadId && submitted.note) || (submitted.target === 'transferred') || (submitted.target === 'handover');
       if (!progress.current.history && needsHistoryEntry) {
         const baseCheckQ = supabase.from('status_history')
           .select('id,created_at')
@@ -780,7 +852,7 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
         }
       }
 
-      if (targetPlotId && (stageChanged || leadNeedsStatusSync || saleNeedsStatusSync || submitted.target === 'transferred')) {
+      if (targetPlotId && (stageChanged || leadNeedsStatusSync || saleNeedsStatusSync || submitted.target === 'transferred' || submitted.target === 'handover')) {
         if (submitted.target === 'transferred') {
           try {
             await supabase.from('plots').update({ sale_status: 'transferred', has_customer: true }).eq('id', targetPlotId);
@@ -806,6 +878,11 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
               }
             }
           }
+        } else if (submitted.target === 'handover') {
+          try {
+            const handoverStamp = new Date(submitted.handoverDate + 'T12:00:00+07:00').toISOString();
+            await supabase.from('plots').update({ handover_completed_at: handoverStamp, handover_status: 'completed' }).eq('id', targetPlotId);
+          } catch {}
         }
       }
       if (typeof window !== 'undefined') {
@@ -818,6 +895,8 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
       setBaselineState({ ...submitted.draft });
       initialEventDateRef.current = submitted.eventDate;
       isEventDateDirtyRef.current = false;
+      initialHandoverDateRef.current = submitted.handoverDate;
+      isHandoverDateDirtyRef.current = false;
       if (mounted.current) onSaved(`อัปเดตข้อมูลลูกค้าและการขายแล้ว${stageChanged ? ` — ${option.label}` : ''}`);
     } catch (failure) {
       if (!mounted.current) return;
@@ -832,6 +911,119 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
         progress.current.effectiveValues = null;
       }
     } finally { inFlight.current = false; if (mounted.current) setBusy(false); }
+  }
+
+  const canEditHandoverDate = Boolean(
+    canEditSalesRole(currentUser?.role) &&
+    !protectedSale &&
+    !loading &&
+    initial === 'handover' &&
+    Boolean(resolved?.saleId || resolved?.plotId || resolved?.leadId || modalPlotId)
+  );
+
+  async function saveHandoverDate(dateOverride?: string) {
+    const chosenDate = (dateOverride ?? handoverDate ?? '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(chosenDate)) {
+      setError('กรุณาระบุวันที่รับมอบบ้านให้ถูกต้อง');
+      return;
+    }
+    if (!canEditHandoverDate || inFlight.current || savingHandoverDate) return;
+
+    inFlight.current = true;
+    setSavingHandoverDate(true);
+    setError('');
+    try {
+      const handoverStamp = new Date(chosenDate + 'T12:00:00+07:00').toISOString();
+      const nowIso = new Date().toISOString();
+      const actorLabel = currentUser?.username || currentUser?.displayName || 'ฝ่ายขาย';
+      const targetPlotId = resolved?.plotId || modalPlotId || null;
+
+      // 1. Update sales.crm_handover_at if saleId exists
+      if (resolved?.saleId) {
+        const { error: saleErr } = await supabase
+          .from('sales')
+          .update({ crm_handover_at: handoverStamp, updated_at: nowIso })
+          .eq('id', resolved.saleId);
+        if (saleErr) throw saleErr;
+      }
+
+      // 2. Sync plots.handover_completed_at
+      if (targetPlotId) {
+        try {
+          await supabase
+            .from('plots')
+            .update({ handover_completed_at: handoverStamp, handover_status: 'completed' })
+            .eq('id', targetPlotId);
+        } catch {
+          // non-blocking plot sync
+        }
+      }
+
+      // 3. Upsert status_history for handover stage
+      if (resolved?.leadId || resolved?.saleId) {
+        try {
+          const entityType = resolved?.leadId ? 'lead' : 'sale';
+          const entityId = resolved?.leadId || resolved?.saleId;
+          const baseCheckQ = supabase
+            .from('status_history')
+            .select('id,created_at')
+            .eq('entity_type', entityType)
+            .eq('entity_id', entityId)
+            .eq('new_status', 'handover');
+          const checkQ = await ((baseCheckQ as any).order ? (baseCheckQ as any).order('created_at', { ascending: false }).limit(1) : baseCheckQ.limit(1));
+          if (checkQ?.data && Array.isArray(checkQ.data) && checkQ.data.length > 0) {
+            await supabase
+              .from('status_history')
+              .update({
+                created_at: handoverStamp,
+                changed_by: `${actorLabel} (อัปเดตวันที่รับมอบบ้าน: ${chosenDate})`,
+              })
+              .eq('id', checkQ.data[0].id);
+          } else {
+            await supabase.from('status_history').insert({
+              entity_type: entityType,
+              entity_id: entityId,
+              old_status: 'transferred',
+              new_status: 'handover',
+              changed_by: `${actorLabel} (บันทึกวันที่รับมอบบ้าน: ${chosenDate})`,
+              created_at: handoverStamp,
+            });
+          }
+        } catch {
+          // non-blocking history update
+        }
+      }
+
+      // 4. Append handover date note to leads without touching stage or transfer date
+      if (resolved?.leadId) {
+        try {
+          const leadRes = await supabase.from('leads').select('id,notes').eq('id', resolved.leadId).maybeSingle();
+          const prevNotes = str(leadRes?.data?.notes);
+          const noteLine = `[${nowIso} 🔑 บันทึกวันที่รับมอบบ้าน โดย ${actorLabel}]\n• วันที่รับมอบบ้าน: ${chosenDate}`;
+          await supabase
+            .from('leads')
+            .update({ notes: prevNotes ? `${noteLine}\n\n${prevNotes}` : noteLine, updated_at: nowIso })
+            .eq('id', resolved.leadId);
+        } catch {
+          // non-blocking lead note
+        }
+      }
+
+      if (typeof window !== 'undefined') {
+        broadcastSalesSync({ type: 'sales_deal_saved', saleId: resolved?.saleId || undefined, leadId: resolved?.leadId || undefined, timestamp: Date.now() });
+      }
+      setHandoverDateState(chosenDate);
+      initialHandoverDateRef.current = chosenDate;
+      isHandoverDateDirtyRef.current = false;
+      if (mounted.current) onSaved(`บันทึกวันที่รับมอบบ้าน (${chosenDate}) เรียบร้อยแล้ว`);
+    } catch (failure) {
+      if (mounted.current) {
+        setError(failure instanceof Error ? failure.message : (failure as { message?: string })?.message || 'บันทึกวันที่รับมอบบ้านไม่สำเร็จ');
+      }
+    } finally {
+      inFlight.current = false;
+      if (mounted.current) setSavingHandoverDate(false);
+    }
   }
   const locked = busy || loading || !resolved || Boolean(progress.current.payload);
   const field = (key: keyof Draft, label: string, disabled = false) => <label className="block text-sm font-semibold">{label}<input aria-label={label} value={draft[key]} disabled={locked || disabled} onChange={e => setDraft({ ...draft, [key]: e.target.value })} className="block w-full border rounded-xl p-2 mt-1 disabled:bg-slate-50" /></label>;
@@ -882,7 +1074,9 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
     : null;
   if (renderEditor) return renderEditor({ draft: protectedSale ? { ...draft, ...protectedSale.details } : draft, setDraft,
     initial: protectedSale?.stage || initial, target: protectedSale?.stage || target, setTarget,
-    note, setNote, reason, setReason, eventDate, setEventDate, choices: protectedSale ? [protectedSale.stage] : choices,
+    note, setNote, reason, setReason, eventDate, setEventDate,
+    handoverDate, setHandoverDate, canEditHandoverDate, saveHandoverDate, savingHandoverDate,
+    choices: protectedSale ? [protectedSale.stage] : choices,
     busy, loading, locked: locked || !editable || Boolean(protectedSale), editable: editable && !protectedSale,
     error, resolved, canSave, save, conflictNotice, resolveConflict,
     protectedSale: protectedSummary, lockReason, changed });
@@ -1109,7 +1303,31 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
               </div>
             </div>
           )}
-          <label className="block text-sm font-semibold">วันที่ทำรายการ<input aria-label="วันที่ทำรายการ" type="date" value={eventDate} disabled={locked} onChange={e => { setEventDate(e.target.value); setConfirmed(false); }} className="block w-full border rounded-xl p-2 mt-1" /></label>
+          {target === 'handover' ? (
+            <label className="block text-sm font-semibold text-sky-900">
+              🔑 วันที่รับมอบบ้าน (ระบุย้อนหลังได้)
+              <input
+                aria-label="วันที่รับมอบบ้าน"
+                type="date"
+                value={handoverDate}
+                disabled={locked}
+                onChange={e => { setHandoverDate(e.target.value); setConfirmed(false); }}
+                className="block w-full border border-sky-300 bg-white rounded-xl p-2 mt-1"
+              />
+            </label>
+          ) : (
+            <label className="block text-sm font-semibold">
+              {target === 'transferred' ? '🗓️ วันที่โอนกรรมสิทธิ์ (ระบุย้อนหลังได้)' : 'วันที่ทำรายการ'}
+              <input
+                aria-label="วันที่ทำรายการ"
+                type="date"
+                value={eventDate}
+                disabled={locked}
+                onChange={e => { setEventDate(e.target.value); setConfirmed(false); }}
+                className="block w-full border rounded-xl p-2 mt-1"
+              />
+            </label>
+          )}
           <label className="flex gap-2 text-sm"><input type="checkbox" aria-label="ยืนยันรายการ" checked={confirmed} disabled={locked} onChange={e => setConfirmed(e.target.checked)} />ยืนยัน{stages.find(stage => stage.id === target)?.label} สำหรับลูกค้าและแปลงนี้</label>
           {!resolved?.saleId && (resolved?.plotId || modalPlotId) && (
             <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg flex items-center gap-1.5 font-medium">
@@ -1125,7 +1343,39 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
         <p className="text-xs text-slate-500">แสดงเฉพาะขั้นถัดไปที่ทำได้ เงินสดข้ามสินเชื่อ หลังโอนทำได้เฉพาะส่งมอบ ไม่บันทึกการจองใหม่</p>
       </> : rentalBlockedMessage ? (
         <p role="alert" className="text-sm font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded-xl p-3">{rentalBlockedMessage}</p>
-      ) : <p className="text-sm text-slate-600">รายการนี้ดูรายละเอียดได้ตามสิทธิ์เดิม รายการส่งมอบแล้วหรือยกเลิกแล้วไม่เปิดแก้ขั้นตอนจากฟอร์มนี้</p>}
+      ) : (
+        <div className="space-y-3">
+          {canEditHandoverDate && (
+            <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3.5 space-y-2.5">
+              {eventDate && (
+                <p className="text-xs font-semibold text-slate-600">
+                  🗓️ วันที่โอนกรรมสิทธิ์: <span className="text-slate-900 font-bold">{eventDate}</span>
+                </p>
+              )}
+              <label className="block text-sm font-semibold text-sky-900">
+                🔑 วันที่รับมอบบ้าน (ระบุย้อนหลังได้)
+                <input
+                  aria-label="วันที่รับมอบบ้าน"
+                  type="date"
+                  value={handoverDate}
+                  disabled={savingHandoverDate}
+                  onChange={e => setHandoverDate(e.target.value)}
+                  className="block w-full border border-sky-300 bg-white rounded-xl p-2 mt-1 text-slate-800"
+                />
+              </label>
+              <button
+                type="button"
+                disabled={savingHandoverDate || !handoverDate}
+                onClick={() => void saveHandoverDate()}
+                className="bg-sky-600 hover:bg-sky-700 text-white rounded-xl px-4 py-2 text-xs font-bold disabled:opacity-50 cursor-pointer"
+              >
+                {savingHandoverDate ? 'กำลังบันทึกวันที่รับมอบบ้าน…' : 'บันทึกวันที่รับมอบบ้าน'}
+              </button>
+            </div>
+          )}
+          <p className="text-sm text-slate-600">รายการนี้ดูรายละเอียดได้ตามสิทธิ์เดิม รายการส่งมอบแล้วหรือยกเลิกแล้วไม่เปิดแก้ขั้นตอนจากฟอร์มนี้</p>
+        </div>
+      )}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {editable && !protectedSale && <button type="button" disabled={!canSave} onClick={() => void save()} className="bg-amber-500 rounded-xl px-4 py-2 text-sm font-bold disabled:opacity-50">{busy ? 'กำลังบันทึก…' : 'บันทึกข้อมูล'}</button>}
     </div>

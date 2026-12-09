@@ -269,6 +269,7 @@ export default function MySalesWorkspace({
         recordedAt: s.created_at || null,
         updatedAt: s.updated_at || null,
         transferredAt: s.transferred_at,
+        handoverAt: s.crm_handover_at || s.crm_handover_date || s.plots?.handover_completed_at || null,
         cancelledAt: s.cancelled_at,
         ownerName: s.agent_name || s.owner_name,
         salePrice: s.sale_price ?? s.plots?.selling_price,
@@ -362,6 +363,9 @@ export default function MySalesWorkspace({
           if (matchedSale.transferredAt && !lead.transferred_date) {
             lead.transferred_date = matchedSale.transferredAt;
           }
+          if (matchedSale.handoverAt && !lead.handover_date) {
+            lead.handover_date = matchedSale.handoverAt;
+          }
           if (matchedSale.importedHistory?.transferredDate && !lead.transferred_date) {
             lead.transferred_date = matchedSale.importedHistory.transferredDate;
           }
@@ -444,6 +448,7 @@ export default function MySalesWorkspace({
               sale_price: s.salePrice,
               booking_date: s.bookedAt || s.importedHistory?.bookedDate || null,
               transferred_date: s.transferredAt || s.importedHistory?.transferredDate || null,
+              handover_date: s.handoverAt || null,
               expectedTransferDate: s.expectedTransferDate || null,
               created_at: s.recordedAt,
               updated_at: s.updatedAt,
@@ -1955,6 +1960,11 @@ export default function MySalesWorkspace({
                                 <CheckCircle size={10} /> โอน: {String(lead.transferred_date).split('T')[0]}
                               </span>
                             )}
+                            {lead.handover_date && (
+                              <span className="text-[10px] text-sky-700 font-bold block flex items-center gap-1">
+                                <Key size={10} /> รับมอบ: {String(lead.handover_date).split('T')[0]}
+                              </span>
+                            )}
                             {lead.actual_visit_date && stage !== 'transferred' && (
                               <span className="text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md font-bold inline-flex items-center gap-1 shadow-2xs">
                                 <Check size={11} className="text-emerald-600 shrink-0" />
@@ -3108,10 +3118,19 @@ function LeadKanbanCard({
         <span className="bg-slate-100 px-1.5 py-0.5 rounded font-medium">
           {lead.channel || 'Walk in'}
         </span>
-        {stage === 'transferred' && lead.transferred_date ? (
-          <span className="font-bold text-emerald-700 flex items-center gap-1">
-            <CheckCircle size={10} /> โอน: {String(lead.transferred_date).split('T')[0]}
-          </span>
+        {stage === 'transferred' && (lead.transferred_date || lead.handover_date) ? (
+          <div className="flex flex-col items-end gap-0.5">
+            {lead.transferred_date && (
+              <span className="font-bold text-emerald-700 flex items-center gap-1">
+                <CheckCircle size={10} /> โอน: {String(lead.transferred_date).split('T')[0]}
+              </span>
+            )}
+            {lead.handover_date && (
+              <span className="font-bold text-sky-700 flex items-center gap-1">
+                <Key size={10} /> รับมอบ: {String(lead.handover_date).split('T')[0]}
+              </span>
+            )}
+          </div>
         ) : lead.actual_visit_date ? (
           <span className="font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 flex items-center gap-1">
             <Check size={10} className="text-emerald-600 shrink-0" /> เข้าชมแล้ว: {formatAppointmentDate(lead.actual_visit_date)}

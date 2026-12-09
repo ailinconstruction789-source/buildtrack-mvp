@@ -3148,3 +3148,225 @@ export function getForemanDailyActivities(options: GetForemanActivitiesOptions):
     items,
   };
 }
+
+export interface ForemanDayOffPlanItem {
+  id: string;
+  kind: 'out_of_plan' | 'adhoc_chat';
+  categoryLabel: string;
+  plot_id: string;
+  plot_name: string;
+  project_name: string;
+  foreman_name: string;
+  task_name: string;
+  text_content?: string;
+  progress?: number;
+  created_at?: string;
+}
+
+export interface ForemanDayOffPlanSummary {
+  total: number;
+  byForeman: Record<string, number>;
+  displayNames: Record<string, string>;
+  items: ForemanDayOffPlanItem[];
+}
+
+export interface GetForemanDayOffPlanOptions {
+  targetDate: string;
+  plots: any[];
+  taskTemplates: any[];
+  schedules: Record<string, any>;
+  assignments?: any[];
+  allUpdatesRecord?: any[];
+  scheduledTasks?: ForemanDailyTask[];
+  foremenList?: any[];
+  projectName?: string;
+  foremanName?: string;
+}
+
+/**
+ * Counts and lists off-plan work for a specific date, combining:
+ * 1) Task progress updates outside the date's planned schedule (advance/catch-up/excluded/holiday)
+ * 2) Ad-hoc chat reports (รายงานนอกแผน / ADHOC_REPORT)
+ */
+export function getForemanDayOffPlanSummary(options: GetForemanDayOffPlanOptions): ForemanDayOffPlanSummary {
+  const {
+    targetDate,
+    plots = [],
+    taskTemplates = [],
+    schedules = {},
+    assignments = [],
+    allUpdatesRecord = [],
+    scheduledTasks = [],
+    foremenList = [],
+    projectName,
+    foremanName,
+  } = options;
+
+  const normTargetDate = normalizeDateStr(targetDate);
+  if (!normTargetDate || !Array.isArray(allUpdatesRecord) || allUpdatesRecord.length === 0) {
+    return { total: 0, byForeman: {}, displayNames: {}, items: [] };
+  }
+
+  const targetProj = projectName && projectName !== 'all' ? projectName.trim() : null;
+  const targetFmFilter = foremanName && foremanName !== 'all' ? foremanName.trim().toLowerCase() : null;
+  const isWeeklyHolidayTarget = isForemanWeeklyHoliday(normTargetDate);
+
+  const plotMap = new Map<string, any>();
+  plots.forEach(p => {
+    if (p?.id != null) plotMap.set(String(p.id), p);
+  });
+
+  const taskMap = new Map<string, any>();
+  taskTemplates.forEach(t => {
+    if (t?.id != null) taskMap.set(String(t.id), t);
+  });
+
+  const assignmentMap = new Map<string, any>();
+  assignments.forEach(a => {
+    if (a?.plot_id != null && a?.task_template_id != null) {
+      assignmentMap.set(`${a.plot_id}-${a.task_template_id}`, a);
+      assignmentMap.set(`${a.plot_id}_${a.task_template_id}`, a);
+    }
+  });
+
+  const activeScheduledKeys = new Set<string>();
+  scheduledTasks.forEach(t => {
+    if (!t.is_handover && t.plot_id && t.task_template_id) {
+      activeScheduledKeys.add(`${t.plot_id}::${t.task_template_id}`);
+    }
+  });
+
+  const resolveForemanDisplay = (rawName: string): string => {
+    const trimmed = String(rawName || '').trim();
+    if (!trimmed || isUnassignedForemanName(trimmed)) return 'ยังไม่ระบุ';
+    return canonicalizeForemanName(trimmed, foremenList);
+  };
+
+  const items: ForemanDayOffPlanItem[] = [];
+  const dedupOutOfPlanMap = new Map<string, ForemanDayOffPlanItem>();
+
+  allUpdatesRecord.forEach((u, idx) => {
+    if (!u || u.is_silent === true) return;
+    const uDate = normalizeDateStr(u.created_at || u.date);
+    if (uDate !== normTargetDate) return;
+
+    const plotIdStr = u.plot_id != null ? String(u.plot_id) : '';
+    const plot = plotIdStr ? plotMap.get(plotIdStr) : null;
+
+    if (targetProj) {
+      if (plot) {
+        if (plot.project_name !== targetProj) return;
+      } else if (u.project_name !== targetProj) {
+        return;
+      }
+    }
+
+    const actionStr = String(u.action || '');
+    const isAdhocChat =
+      actionStr === 'รายงานนอกแผน' ||
+      actionStr === 'ADHOC_REPORT' ||
+      actionStr === 'รายงานนอกแผน (Chat)' ||
+      (!u.task_template_id && (
+        actionStr.includes('นอกแผน') ||
+        actionStr.includes('ADHOC') ||
+        actionStr.includes('แชท') ||
+        actionStr === 'อัปเดตหน้างานพิเศษ'
+      ));
+
+    if (isAdhocChat) {
+      const fmDisplay = resolveForemanDisplay(
+        u.user_name || u.userName || (plot ? getPlotForemanName(plot) : '')
+      );
+      if (targetFmFilter && fmDisplay.toLowerCase() !== targetFmFilter) return;
+
+      items.push({
+        id: `adhoc-${u.id || idx}`,
+        kind: 'adhoc_chat',
+        categoryLabel: 'แชทรายงานนอกแผน',
+        plot_id: plotIdStr,
+        plot_name: plot ? (plot.plot_name || plot.name || plot.plot_number || `แปลง ${plot.id}`) : 'งานทั่วไปหน้างาน',
+        project_name: plot?.project_name || u.project_name || targetProj || 'ทั่วไป',
+        foreman_name: fmDisplay,
+        task_name: u.text_content || u.text || actionStr || 'รายงานงานนอกแผน',
+        text_content: u.text_content || u.text || '',
+        created_at: u.created_at || u.date,
+      });
+      return;
+    }
+
+    // Regular task progress update outside planned schedule
+    if (!plot || !u.task_template_id || u.is_defect === true) return;
+
+    const isRoadblockUpdate = Boolean(
+      actionStr.includes('ติดปัญหา') ||
+      actionStr.startsWith('แจ้งติดปัญหา') ||
+      String(u.text_content || '').startsWith('เหตุผล:')
+    );
+    if (isRoadblockUpdate) return;
+
+    const taskKey = `${plot.id}::${u.task_template_id}`;
+    if (activeScheduledKeys.has(taskKey)) return;
+
+    const task = taskMap.get(String(u.task_template_id));
+    const scheduleKey = `${plot.id}-${u.task_template_id}`;
+    const altScheduleKey = `${plot.id}_${u.task_template_id}`;
+    const assign = assignmentMap.get(scheduleKey) || assignmentMap.get(altScheduleKey);
+    const taskExcluded = isTaskExcludedFromPlan(task, assign, plot);
+    const plan = schedules[scheduleKey] || schedules[altScheduleKey];
+    const pStart = normalizeDateStr(plan?.planned_start);
+    const pEnd = normalizeDateStr(plan?.planned_end);
+
+    if (!taskExcluded && !isWeeklyHolidayTarget && pStart && pEnd && normTargetDate >= pStart && normTargetDate <= pEnd) {
+      return; // Scheduled in-plan for this date
+    }
+
+    const rawPlotFm = getPlotForemanName(plot);
+    const fmDisplay = resolveForemanDisplay(
+      rawPlotFm && !isUnassignedForemanName(rawPlotFm) ? rawPlotFm : (u.user_name || u.userName || '')
+    );
+    if (targetFmFilter && fmDisplay.toLowerCase() !== targetFmFilter) return;
+
+    let categoryLabel = 'งานนอกแผน / ล่วงหน้า';
+    if (taskExcluded) categoryLabel = 'งานนอกแผน';
+    else if (isWeeklyHolidayTarget) categoryLabel = 'งานวันหยุด';
+    else if (pStart && normTargetDate < pStart) categoryLabel = 'ทำล่วงหน้าก่อนแผน';
+    else if (pEnd && normTargetDate > pEnd) categoryLabel = 'เก็บตกหลังแผน';
+
+    const dedupKey = `${fmDisplay.toLowerCase()}::${plot.id}::${u.task_template_id}`;
+    const nextItem: ForemanDayOffPlanItem = {
+      id: `offplan-${u.id || dedupKey}`,
+      kind: 'out_of_plan',
+      categoryLabel,
+      plot_id: String(plot.id),
+      plot_name: plot.plot_name || plot.name || plot.plot_number || `แปลง ${plot.id}`,
+      project_name: plot.project_name || 'ไอลิน',
+      foreman_name: fmDisplay,
+      task_name: task?.task_name || u.task_name || 'งานก่อสร้าง',
+      text_content: u.text_content || u.text || '',
+      progress: typeof u.progress === 'number' ? u.progress : undefined,
+      created_at: u.created_at || u.date,
+    };
+
+    const existing = dedupOutOfPlanMap.get(dedupKey);
+    if (!existing || String(nextItem.created_at || '') >= String(existing.created_at || '')) {
+      dedupOutOfPlanMap.set(dedupKey, nextItem);
+    }
+  });
+
+  dedupOutOfPlanMap.forEach(item => items.push(item));
+
+  const byForeman: Record<string, number> = {};
+  const displayNames: Record<string, string> = {};
+  items.forEach(item => {
+    const key = item.foreman_name.toLowerCase();
+    byForeman[key] = (byForeman[key] || 0) + 1;
+    if (!displayNames[key]) displayNames[key] = item.foreman_name;
+  });
+
+  return {
+    total: items.length,
+    byForeman,
+    displayNames,
+    items,
+  };
+}
