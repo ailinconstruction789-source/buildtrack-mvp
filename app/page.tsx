@@ -5084,6 +5084,24 @@ export default function ConstructionApp() {
                         weatherInfo={weatherInfo}
                         defectUpdates={defectUpdates}
                         qcSePerformance={qcSePerformance}
+                        onSelectPlot={(plot: any) => {
+                          setSelectedPlot(plot);
+                          setView('house-detail');
+                        }}
+                        onNavigateToTaskChat={(plot: any, task: any) => {
+                          setSelectedPlot(plot);
+                          setSelectedTask(task);
+                          setTaskReturnView('reports');
+                          setView('task-progress');
+                        }}
+                        onNavigateToDefectChat={(plot: any, defect: any) => {
+                          setUpdates([]);
+                          setProgressValue(Number(defect?.progress || 0));
+                          setSelectedPlot(plot);
+                          setSelectedDefect(defect);
+                          setDefectReturnView('reports');
+                          setView('defect-progress');
+                        }}
                       />
                       {(isAdmin || isOwner || isProjectPlanner || isSiteEngineer) && (
                         <ExecutiveAnalytics

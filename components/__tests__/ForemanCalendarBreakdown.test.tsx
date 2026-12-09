@@ -138,4 +138,119 @@ describe('ForemanInspectionCalendar per-foreman progress, roadblock, and off-pla
     expect(screen.getByText('[เคลียร์พื้นที่] เก็บเศษวัสดุหน้าแปลง 1')).toBeInTheDocument();
     expect(screen.queryByText('[ตรวจน้ำไฟ] ตรวจท่อระบายน้ำแปลง 2')).not.toBeInTheDocument();
   });
+
+  it('opens the corresponding task chat or ad-hoc chat when clicking cards in รายการงานในวันนี้', async () => {
+    const onOpenTaskChat = vi.fn();
+    const onOpenAdhocChat = vi.fn();
+
+    render(
+      <ForemanInspectionCalendar
+        plots={plots}
+        taskTemplates={taskTemplates}
+        schedules={schedules}
+        assignments={assignments}
+        allUpdatesRecord={allUpdatesRecord}
+        foremenList={[{ username: 'LEAB' }, { username: 'VIEW' }]}
+        projectName="ไอลิน6"
+        onOpenTaskChat={onOpenTaskChat}
+        onOpenAdhocChat={onOpenAdhocChat}
+      />
+    );
+
+    const openToday = async () => {
+      const todayBadge = await screen.findByText('วันนี้');
+      fireEvent.click(todayBadge.closest('div[class*="cursor-pointer"]') || todayBadge);
+      await screen.findByText('ผลการตรวจงานแยกตามโฟร์แมนในวันนี้:');
+    };
+
+    // 1. Click an in-plan task card -> navigates to its TaskProgressView chat
+    await openToday();
+    const inPlanCard = screen.getAllByText('งานก่ออิฐ')[0].closest('[role="button"]') as HTMLElement;
+    expect(inPlanCard).not.toBeNull();
+    fireEvent.click(inPlanCard);
+    expect(onOpenTaskChat).toHaveBeenCalledWith(
+      expect.objectContaining({ id: expect.stringMatching(/^P[12]$/) }),
+      expect.objectContaining({ id: 'T1', task_name: 'งานก่ออิฐ' })
+    );
+
+    // 2. Re-open today, switch to นอกแผน -> click out-of-plan task card -> navigates to its TaskProgressView chat
+    await openToday();
+    fireEvent.click(screen.getByRole('button', { name: 'นอกแผน (3)' }));
+    const offPlanTaskCard = screen.getByText('งานทาสีล่วงหน้า').closest('[role="button"]') as HTMLElement;
+    expect(offPlanTaskCard).not.toBeNull();
+    fireEvent.click(offPlanTaskCard);
+    expect(onOpenTaskChat).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'P1' }),
+      expect.objectContaining({ id: 'T3', task_name: 'งานทาสีล่วงหน้า' })
+    );
+
+    // 3. Re-open today, switch to นอกแผน -> click ad-hoc chat card -> calls onOpenAdhocChat
+    await openToday();
+    fireEvent.click(screen.getByRole('button', { name: 'นอกแผน (3)' }));
+    const adhocCard = screen.getByText('[เคลียร์พื้นที่] เก็บเศษวัสดุหน้าแปลง 1').closest('[role="button"]') as HTMLElement;
+    expect(adhocCard).not.toBeNull();
+    fireEvent.click(adhocCard);
+    expect(onOpenAdhocChat).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'adhoc_chat', plot_id: 'P1' }),
+      expect.objectContaining({ id: 'P1' })
+    );
+  });
+
+  it('counts worker-absent chat updates (is_worker_present: false / ไม่มีช่างเข้างาน) as ติดปัญหา instead of คืบหน้า while keeping 100% inspected', async () => {
+    const denPlots = [
+      { id: 'P99', plot_name: 'บ้านคุณโอ-แปลง 99', project_name: 'บ้านคุณโอ', house_type_id: 'HT99', foreman: 'DEN' },
+    ];
+    const denTasks = [
+      { id: 'T10', house_type_id: 'HT99', task_name: 'งานประปาระบบสระพระพิฆเนศ', task_order: 1 },
+      { id: 'T11', house_type_id: 'HT99', task_name: 'งานประปาระบบสระว่ายน้ำ', task_order: 2 },
+      { id: 'T12', house_type_id: 'HT99', task_name: 'งานระบบไฟฟ้า (ช่างเข้าตอนบ่าย)', task_order: 3 },
+    ];
+    const denSchedules = {
+      'P99-T10': { plot_id: 'P99', task_template_id: 'T10', planned_start: '2026-12-09', planned_end: '2026-12-09' },
+      'P99-T11': { plot_id: 'P99', task_template_id: 'T11', planned_start: '2026-12-09', planned_end: '2026-12-09' },
+      'P99-T12': { plot_id: 'P99', task_template_id: 'T12', planned_start: '2026-12-09', planned_end: '2026-12-09' },
+    };
+    const denAssignments = [
+      { plot_id: 'P99', task_template_id: 'T10', current_progress: 0 },
+      { plot_id: 'P99', task_template_id: 'T11', current_progress: 40 },
+      { plot_id: 'P99', task_template_id: 'T12', current_progress: 25 },
+    ];
+    const denUpdates = [
+      // T10: 0% and worker absent
+      { id: 'u10', plot_id: 'P99', task_template_id: 'T10', action: 'ไม่มีช่างเข้างาน', text_content: 'วันนี้ช่างประปาไม่เข้า', progress: 0, is_worker_present: false, user_name: 'DEN', created_at: '2026-12-09T09:00:00+07:00' },
+      // T11: 40% existing progress, worker absent today
+      { id: 'u11', plot_id: 'P99', task_template_id: 'T11', action: 'ไม่มีช่างเข้างาน', text_content: 'ไม่มีช่างเข้างาน', progress: 40, is_worker_present: false, user_name: 'DEN', created_at: '2026-12-09T09:05:00+07:00' },
+      // T12: worker absent in morning, but arrived in afternoon -> latest update is progress!
+      { id: 'u12a', plot_id: 'P99', task_template_id: 'T12', action: 'ไม่มีช่างเข้างาน', text_content: 'เช้ายังไม่เข้า', progress: 0, is_worker_present: false, user_name: 'DEN', created_at: '2026-12-09T09:10:00+07:00' },
+      { id: 'u12b', plot_id: 'P99', task_template_id: 'T12', action: 'อัปเดตงาน', text_content: 'ช่างเข้าเดินท่อบ่ายแล้ว', progress: 25, is_worker_present: true, user_name: 'DEN', created_at: '2026-12-09T14:00:00+07:00' },
+    ];
+
+    render(
+      <ForemanInspectionCalendar
+        plots={denPlots}
+        taskTemplates={denTasks}
+        schedules={denSchedules}
+        assignments={denAssignments}
+        allUpdatesRecord={denUpdates}
+        foremenList={[{ username: 'DEN' }]}
+        projectName="บ้านคุณโอ"
+      />
+    );
+
+    const todayBadge = await screen.findByText('วันนี้');
+    fireEvent.click(todayBadge.closest('div[class*="cursor-pointer"]') || todayBadge);
+    await screen.findByText('ผลการตรวจงานแยกตามโฟร์แมนในวันนี้:');
+
+    const denCard = screen.getByText('โฟร์แมน: DEN', { selector: 'p' }).closest('div[class*="rounded-xl"]') as HTMLElement;
+    expect(within(denCard).getByText('100%')).toBeInTheDocument();
+    expect(within(denCard).getByText('คืบหน้า 1')).toBeInTheDocument();
+    expect(within(denCard).getByText('ติดปัญหา 2')).toBeInTheDocument();
+
+    // Filter to ติดปัญหา (2) -> shows both T10 (0%) and T11 (40%) with worker-absent notes, NOT T12
+    fireEvent.click(screen.getByRole('button', { name: 'ติดปัญหา (2)' }));
+    expect(screen.getByText('งานประปาระบบสระพระพิฆเนศ')).toBeInTheDocument();
+    expect(screen.getByText('งานประปาระบบสระว่ายน้ำ')).toBeInTheDocument();
+    expect(screen.getByText('วันนี้ช่างประปาไม่เข้า')).toBeInTheDocument();
+    expect(screen.queryByText('งานระบบไฟฟ้า (ช่างเข้าตอนบ่าย)')).not.toBeInTheDocument();
+  });
 });

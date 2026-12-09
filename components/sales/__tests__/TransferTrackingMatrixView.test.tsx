@@ -310,6 +310,14 @@ describe('TransferTrackingMatrixView Component', () => {
     expect(screen.getByText('รอทำสัญญา')).toBeDefined();
     expect(screen.getByText(`คาดเริ่มเช่า: ${expectedDMY}`)).toBeDefined();
 
+    // Contracted rental shows lease_start_date in วันที่รับมอบ; pending rental stays '-'
+    const row42 = screen.getByText('42').closest('tr')!;
+    const row43 = screen.getByText('43').closest('tr')!;
+    const row42Cells = Array.from(row42.querySelectorAll('td')).map(td => td.textContent?.trim());
+    const row43Cells = Array.from(row43.querySelectorAll('td')).map(td => td.textContent?.trim());
+    expect(row42Cells[8]).toBe(expectedDMY);
+    expect(row43Cells[8]).toBe('-');
+
     // Rental plots must be counted under บ้านเช่า (2) and NOT under โอนสำเร็จแล้ว (0) or รอโอนกรรมสิทธิ์ (0)
     expect(screen.getByText(/บ้านเช่า \(2\)/i)).toBeDefined();
     expect(screen.getByText(/โอนสำเร็จแล้ว \(0\)/i)).toBeDefined();

@@ -68,6 +68,12 @@ export interface RoadblockReasonMeta {
   description: string;
 }
 
+export function isWorkerAbsentUpdate(u: any): boolean {
+  if (!u) return false;
+  const actionStr = String(u.action || '').trim();
+  return u.is_worker_present === false || actionStr === 'ไม่มีช่างเข้างาน';
+}
+
 export function getRoadblockReason(reasonId?: string | null): RoadblockReasonMeta | null {
   if (!reasonId) return null;
   const match = ROADBLOCK_REASONS.find(r => r.id === reasonId || r.label === reasonId || reasonId.includes(r.label));
@@ -686,17 +692,31 @@ export function getForemanScheduledTasksForDate(options: GetForemanTasksOptions)
       });
       const latestUpdateToday = sortedUpdatesToday[0] || null;
 
-      // Check whether latest update or snapshot indicates a roadblock
-      const isLatestUpdateRoadblock = Boolean(
-        latestUpdateToday &&
-        (String(latestUpdateToday.action || '').includes('ติดปัญหา') ||
-         String(latestUpdateToday.action || '').startsWith('แจ้งติดปัญหา') ||
-         String(latestUpdateToday.text_content || '').startsWith('เหตุผล:'))
+      const isTaskUpdateRoadblock = (u: any): boolean => Boolean(
+        u &&
+        (isWorkerAbsentUpdate(u) ||
+         String(u.action || '').includes('ติดปัญหา') ||
+         String(u.action || '').startsWith('แจ้งติดปัญหา') ||
+         String(u.text_content || '').startsWith('เหตุผล:'))
       );
+
+      // Check whether latest update or snapshot indicates a roadblock
+      const isLatestUpdateRoadblock = Boolean(latestUpdateToday && isTaskUpdateRoadblock(latestUpdateToday));
 
       // Determine roadblock reason and note
       let statusReason = snapshot?.status_reason || null;
       let statusNote = snapshot?.status_note || null;
+
+      // If today has a newer non-roadblock progress update than snapshot roadblock, clear stale roadblock
+      if (isViewingToday && statusReason && sortedUpdatesToday.length > 0 && !isLatestUpdateRoadblock) {
+        const latestNonRb = sortedUpdatesToday.find(u => !isTaskUpdateRoadblock(u));
+        const snapTime = new Date(snapshot?.last_updated_at || snapshot?.updated_at || 0).getTime();
+        const updTime = new Date(latestNonRb?.created_at || latestNonRb?.date || 0).getTime();
+        if (!snapTime || updTime >= snapTime) {
+          statusReason = null;
+          statusNote = null;
+        }
+      }
 
       if (!statusReason && isLatestUpdateRoadblock && latestUpdateToday) {
         const actStr = String(latestUpdateToday.action || '');
@@ -709,11 +729,13 @@ export function getForemanScheduledTasksForDate(options: GetForemanTasksOptions)
           statusReason = matchedReason.id;
         } else if (actStr.startsWith('แจ้งติดปัญหา:')) {
           statusReason = actStr.replace('แจ้งติดปัญหา:', '').trim();
+        } else if (isWorkerAbsentUpdate(latestUpdateToday)) {
+          statusReason = 'worker_issue';
         } else {
           statusReason = 'other';
         }
-        if (!statusNote && parsed?.note) {
-          statusNote = parsed.note;
+        if (!statusNote) {
+          statusNote = parsed?.note || (isWorkerAbsentUpdate(latestUpdateToday) ? (stripInternalRefMarkers(textStr).trim() || 'ไม่มีช่างเข้างาน') : null);
         }
       }
 
@@ -725,11 +747,7 @@ export function getForemanScheduledTasksForDate(options: GetForemanTasksOptions)
       } else if (snapshot?.is_updated_today) {
         isUpdatedToday = true;
       } else if (sortedUpdatesToday.length > 0) {
-        const hasProgressUpdateToday = sortedUpdatesToday.some(u => {
-          const act = String(u.action || '');
-          const text = String(u.text_content || '');
-          return !act.includes('ติดปัญหา') && !text.startsWith('เหตุผล:');
-        });
+        const hasProgressUpdateToday = sortedUpdatesToday.some(u => !isTaskUpdateRoadblock(u));
         isUpdatedToday = hasProgressUpdateToday;
       }
 
@@ -876,6 +894,7 @@ export function getForemanScheduledTasksForDate(options: GetForemanTasksOptions)
       const actStr = String(u.action || '');
       const noteStr = String(u.note || '');
       return Boolean(
+        isWorkerAbsentUpdate(u) ||
         parseRoadblockDisplay(noteStr, actStr) ||
         actStr.includes('ติดปัญหา') ||
         actStr.startsWith('แจ้งติดปัญหา') ||
@@ -958,10 +977,12 @@ export function getForemanScheduledTasksForDate(options: GetForemanTasksOptions)
           statusReason = matchedReason.id;
         } else if (actStr.startsWith('แจ้งติดปัญหา:')) {
           statusReason = actStr.replace('แจ้งติดปัญหา:', '').trim();
+        } else if (isWorkerAbsentUpdate(latestUpdateToday)) {
+          statusReason = 'worker_issue';
         } else {
           statusReason = 'other';
         }
-        statusNote = parsed?.note || statusNote || null;
+        statusNote = parsed?.note || (isWorkerAbsentUpdate(latestUpdateToday) ? (stripInternalRefMarkers(textStr).trim() || 'ไม่มีช่างเข้างาน') : null) || statusNote || null;
       }
 
       let isUpdatedToday = false;
@@ -2794,6 +2815,7 @@ export function getForemanDailyActivities(options: GetForemanActivitiesOptions):
       const pEnd = normalizeDateStr(plan?.planned_end);
 
       const isRoadblockUpdate = Boolean(
+        isWorkerAbsentUpdate(u) ||
         String(u.action || '').includes('ติดปัญหา') ||
         String(u.action || '').startsWith('แจ้งติดปัญหา') ||
         String(u.text_content || '').startsWith('เหตุผล:')
@@ -2906,6 +2928,7 @@ export function getForemanDailyActivities(options: GetForemanActivitiesOptions):
 
       const parsedRb = parseRoadblockDisplay(du.note || '', du.action || '');
       const isRoadblockUpdate = Boolean(
+        isWorkerAbsentUpdate(du) ||
         parsedRb ||
         String(du.action || '').includes('ติดปัญหา') ||
         String(du.note || '').startsWith('เหตุผล:')
@@ -3157,6 +3180,7 @@ export interface ForemanDayOffPlanItem {
   plot_name: string;
   project_name: string;
   foreman_name: string;
+  task_template_id?: string | number | null;
   task_name: string;
   text_content?: string;
   progress?: number;
@@ -3298,6 +3322,7 @@ export function getForemanDayOffPlanSummary(options: GetForemanDayOffPlanOptions
     if (!plot || !u.task_template_id || u.is_defect === true) return;
 
     const isRoadblockUpdate = Boolean(
+      isWorkerAbsentUpdate(u) ||
       actionStr.includes('ติดปัญหา') ||
       actionStr.startsWith('แจ้งติดปัญหา') ||
       String(u.text_content || '').startsWith('เหตุผล:')
@@ -3341,6 +3366,7 @@ export function getForemanDayOffPlanSummary(options: GetForemanDayOffPlanOptions
       plot_name: plot.plot_name || plot.name || plot.plot_number || `แปลง ${plot.id}`,
       project_name: plot.project_name || 'ไอลิน',
       foreman_name: fmDisplay,
+      task_template_id: u.task_template_id,
       task_name: task?.task_name || u.task_name || 'งานก่อสร้าง',
       text_content: u.text_content || u.text || '',
       progress: typeof u.progress === 'number' ? u.progress : undefined,

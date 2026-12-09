@@ -1977,6 +1977,10 @@ export default function ForemanWorkspaceView({
             setSelectedDate(dateStr);
             setMainTab('activity');
           }}
+          onOpenTaskChat={onNavigateToTaskChat}
+          onOpenDefectChat={onNavigateToDefectChat}
+          onOpenAdhocChat={() => setMainTab('adhoc_chat')}
+          onSelectPlot={onSelectPlot}
         />
       )}
 

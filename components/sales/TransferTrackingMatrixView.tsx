@@ -951,7 +951,11 @@ export default function TransferTrackingMatrixView({
         isConstructionFinished,
         expectedFinishDate,
         inspectionDate: formatDateDMY(plot.inspection_round1_date),
-        handoverDate: formatDateDMY(effectiveHandoverAt),
+        handoverDate: formatDateDMY(
+          isRental
+            ? (plot.handover_completed_at || (isRentalContracted ? rentalLeaseStartDate : null))
+            : effectiveHandoverAt
+        ),
         isTransferred,
         transferDate: isRental
           ? (isRentalContracted

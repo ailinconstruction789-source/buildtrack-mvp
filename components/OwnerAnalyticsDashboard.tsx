@@ -9,7 +9,7 @@ import BillingCycleHeatmap from './Analytics/BillingCycleHeatmap';
 import ForemanInspectionCalendar from './ForemanInspectionCalendar';
 
 export default function OwnerAnalyticsDashboard({
-  projects, plots, taskTemplates, schedules: rawSchedules, defects, defectUpdates, allUpdatesRecord: rawAllUpdatesRecord, foremenList, latestUpdatesMap: rawLatestUpdatesMap, contractors, assignments, weatherInfo, qcSePerformance
+  projects, plots, taskTemplates, schedules: rawSchedules, defects, defectUpdates, allUpdatesRecord: rawAllUpdatesRecord, foremenList, latestUpdatesMap: rawLatestUpdatesMap, contractors, assignments, weatherInfo, qcSePerformance, onNavigateToTaskChat, onNavigateToDefectChat, onSelectPlot
 }: any) {
 
   const [selectedProjectId, setSelectedProjectId] = useState<string>('all');
@@ -1513,6 +1513,9 @@ export default function OwnerAnalyticsDashboard({
             defects={defects}
             defectUpdates={defectUpdates}
             contractors={contractors}
+            onOpenTaskChat={onNavigateToTaskChat}
+            onOpenDefectChat={onNavigateToDefectChat}
+            onSelectPlot={onSelectPlot}
             title="ปฏิทินตรวจสอบการเข้างานของโฟร์แมนประจำเดือน (Foreman Inspection Audit)"
           />
         </div>

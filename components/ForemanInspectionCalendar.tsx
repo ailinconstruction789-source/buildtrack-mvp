@@ -24,6 +24,7 @@ import {
   ListFilter,
   Layers,
   Lock,
+  MessageSquare,
 } from 'lucide-react';
 import {
   getMonthlyForemanInspectionCompliance,
@@ -56,6 +57,10 @@ interface ForemanInspectionCalendarProps {
   onSelectForeman?: (foreman: string) => void;
   onSelectDate?: (dateStr: string) => void;
   onViewDayActivity?: (dateStr: string) => void;
+  onOpenTaskChat?: (plot: any, task: any) => void;
+  onOpenDefectChat?: (plot: any, defect: any) => void;
+  onOpenAdhocChat?: (item: ForemanDayOffPlanItem, plot?: any) => void;
+  onSelectPlot?: (plot: any) => void;
   snapshots?: any[];
   title?: string;
   compact?: boolean;
@@ -81,6 +86,10 @@ export default function ForemanInspectionCalendar({
   onSelectForeman,
   onSelectDate,
   onViewDayActivity,
+  onOpenTaskChat,
+  onOpenDefectChat,
+  onOpenAdhocChat,
+  onSelectPlot,
   snapshots = EMPTY_SNAPSHOTS,
   projectName,
   title = 'ปฏิทินตรวจสอบการเข้างานของโฟร์แมน (Owner Audit Calendar)',
@@ -643,6 +652,81 @@ export default function ForemanInspectionCalendar({
   const firstDayOfWeek = useMemo(() => {
     return new Date(currentYear, currentMonth - 1, 1).getDay();
   }, [currentYear, currentMonth]);
+
+  const findPlotById = (plotId?: string | number | null) => {
+    if (plotId == null) return undefined;
+    const key = String(plotId);
+    return (plots || []).find((p: any) => String(p.id) === key);
+  };
+
+  const canOpenDailyTaskChat = (task: ForemanDailyTask): boolean => {
+    const plot = findPlotById(task.plot_id);
+    if (!plot) return false;
+    if (task.is_handover && onOpenDefectChat) {
+      const defectId = task.defect_id || String(task.task_template_id || '').replace(/^handover:/, '');
+      const defect = task.defectObj || (defects || []).find((d: any) => String(d.id) === String(defectId));
+      if (defect) return true;
+    }
+    return Boolean(onOpenTaskChat && task.task_template_id != null && !String(task.task_template_id).startsWith('handover:'));
+  };
+
+  const handleOpenDailyTaskChat = (task: ForemanDailyTask) => {
+    const plot = findPlotById(task.plot_id);
+    if (!plot) return;
+    if (task.is_handover && onOpenDefectChat) {
+      const defectId = task.defect_id || String(task.task_template_id || '').replace(/^handover:/, '');
+      const targetDefect = task.defectObj || (defects || []).find((d: any) => String(d.id) === String(defectId));
+      if (targetDefect) {
+        setSelectedDayDetail(null);
+        onOpenDefectChat(plot, targetDefect);
+        return;
+      }
+    }
+    if (!onOpenTaskChat || task.task_template_id == null || String(task.task_template_id).startsWith('handover:')) return;
+    const targetTaskTemplate =
+      (taskTemplates || []).find((t: any) => String(t.id) === String(task.task_template_id)) || {
+        id: task.task_template_id,
+        task_name: task.task_name,
+        task_order: task.task_order || 1,
+        house_type_id: task.house_type_id,
+      };
+    setSelectedDayDetail(null);
+    onOpenTaskChat(plot, targetTaskTemplate);
+  };
+
+  const canOpenOffPlanItemChat = (item: ForemanDayOffPlanItem): boolean => {
+    const plot = findPlotById(item.plot_id);
+    if (item.kind === 'out_of_plan' && item.task_template_id != null && plot && onOpenTaskChat) {
+      return true;
+    }
+    if (onOpenAdhocChat) return true;
+    return Boolean(plot && onSelectPlot);
+  };
+
+  const handleOpenOffPlanItemChat = (item: ForemanDayOffPlanItem) => {
+    const plot = findPlotById(item.plot_id);
+    if (item.kind === 'out_of_plan' && item.task_template_id != null && plot && onOpenTaskChat) {
+      const targetTaskTemplate =
+        (taskTemplates || []).find((t: any) => String(t.id) === String(item.task_template_id)) || {
+          id: item.task_template_id,
+          task_name: item.task_name,
+          task_order: 1,
+          house_type_id: plot.house_type_id,
+        };
+      setSelectedDayDetail(null);
+      onOpenTaskChat(plot, targetTaskTemplate);
+      return;
+    }
+    if (onOpenAdhocChat) {
+      setSelectedDayDetail(null);
+      onOpenAdhocChat(item, plot);
+      return;
+    }
+    if (plot && onSelectPlot) {
+      setSelectedDayDetail(null);
+      onSelectPlot(plot);
+    }
+  };
 
   return (
     <div className="bg-white rounded-3xl p-5 sm:p-7 border border-slate-200/80 shadow-sm space-y-6 animate-in fade-in duration-200">
@@ -1372,10 +1456,22 @@ export default function ForemanInspectionCalendar({
                         <p className="text-[11px] text-slate-400">งานนอกแผน/ล่วงหน้าและแชทรายงานพิเศษจะแสดงในหน้านี้</p>
                       </div>
                     ) : (
-                      filteredOffPlanItems.map(item => (
+                      filteredOffPlanItems.map(item => {
+                        const clickable = canOpenOffPlanItemChat(item);
+                        return (
                         <div
                           key={item.id}
-                          className="p-3 bg-purple-50/40 hover:bg-white rounded-xl border border-purple-200/80 hover:border-purple-300 hover:shadow-xs transition-all space-y-2"
+                          role={clickable ? 'button' : undefined}
+                          tabIndex={clickable ? 0 : undefined}
+                          onClick={clickable ? () => handleOpenOffPlanItemChat(item) : undefined}
+                          onKeyDown={clickable ? (e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              handleOpenOffPlanItemChat(item);
+                            }
+                          } : undefined}
+                          title={clickable ? (item.kind === 'out_of_plan' ? 'คลิกเพื่อเข้าห้องแชทงานนี้' : 'คลิกเพื่อเปิดแชทงานนอกแผน') : undefined}
+                          className={`p-3 bg-purple-50/40 hover:bg-white rounded-xl border border-purple-200/80 hover:border-purple-300 hover:shadow-xs transition-all space-y-2 ${clickable ? 'cursor-pointer active:scale-[0.99] group' : ''}`}
                         >
                           <div className="flex items-start justify-between gap-2 flex-wrap">
                             <div className="flex items-center gap-1.5 flex-wrap">
@@ -1399,14 +1495,23 @@ export default function ForemanInspectionCalendar({
                               {typeof item.progress === 'number' && item.kind === 'out_of_plan' ? ` (${item.progress}%)` : ''}
                             </span>
                           </div>
-                          <div>
-                            <p className="text-xs font-black text-slate-900">{item.task_name}</p>
-                            {item.text_content && item.text_content !== item.task_name && (
-                              <p className="text-[11px] text-slate-600 mt-0.5">{item.text_content}</p>
+                          <div className="flex items-end justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-xs font-black text-slate-900">{item.task_name}</p>
+                              {item.text_content && item.text_content !== item.task_name && (
+                                <p className="text-[11px] text-slate-600 mt-0.5">{item.text_content}</p>
+                              )}
+                            </div>
+                            {clickable && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-black text-purple-700 group-hover:text-purple-900 bg-white/90 border border-purple-200 px-2 py-0.5 rounded-lg shrink-0">
+                                <MessageSquare size={11} />
+                                <span>{item.kind === 'out_of_plan' ? 'เข้าห้องแชท' : 'เปิดแชทนอกแผน'}</span>
+                              </span>
                             )}
                           </div>
                         </div>
-                      ))
+                        );
+                      })
                     )
                   ) : filteredDayTasks.length === 0 ? (
                     <div className="py-8 text-center text-xs text-slate-400 space-y-1">
@@ -1416,10 +1521,21 @@ export default function ForemanInspectionCalendar({
                   ) : (
                     filteredDayTasks.map(task => {
                       const reasonMeta = getRoadblockReason(task.status_reason);
+                      const clickable = canOpenDailyTaskChat(task);
                       return (
                         <div
                           key={task.id}
-                          className="p-3 bg-slate-50/80 hover:bg-white rounded-xl border border-slate-200/80 hover:border-blue-200 hover:shadow-xs transition-all space-y-2"
+                          role={clickable ? 'button' : undefined}
+                          tabIndex={clickable ? 0 : undefined}
+                          onClick={clickable ? () => handleOpenDailyTaskChat(task) : undefined}
+                          onKeyDown={clickable ? (e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              handleOpenDailyTaskChat(task);
+                            }
+                          } : undefined}
+                          title={clickable ? 'คลิกเพื่อเข้าห้องแชทงานนี้' : undefined}
+                          className={`p-3 bg-slate-50/80 hover:bg-white rounded-xl border border-slate-200/80 hover:border-blue-300 hover:shadow-xs transition-all space-y-2 ${clickable ? 'cursor-pointer active:scale-[0.99] group' : ''}`}
                         >
                           {/* Row 1: Badges & Status */}
                           <div className="flex items-start justify-between gap-2 flex-wrap">
@@ -1467,14 +1583,22 @@ export default function ForemanInspectionCalendar({
                           </div>
 
                           {/* Row 2: Task Name */}
-                          <div>
-                            <p className="text-xs font-black text-slate-900">
-                              {task.task_name}
-                            </p>
-                            {task.contractor_name && (
-                              <p className="text-[10px] text-slate-500 font-medium mt-0.5">
-                                👷 ผู้รับเหมา: {task.contractor_name}
+                          <div className="flex items-end justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-xs font-black text-slate-900">
+                                {task.task_name}
                               </p>
+                              {task.contractor_name && (
+                                <p className="text-[10px] text-slate-500 font-medium mt-0.5">
+                                  👷 ผู้รับเหมา: {task.contractor_name}
+                                </p>
+                              )}
+                            </div>
+                            {clickable && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-black text-blue-700 group-hover:text-blue-900 bg-blue-50/80 border border-blue-200 px-2 py-0.5 rounded-lg shrink-0">
+                                <MessageSquare size={11} />
+                                <span>เข้าห้องแชท</span>
+                              </span>
                             )}
                           </div>
 
