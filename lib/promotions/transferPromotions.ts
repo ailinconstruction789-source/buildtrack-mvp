@@ -58,6 +58,7 @@ export interface EvaluatedTransferPromotion {
   isCashOrDiscount: boolean;
   anchorMissingLabel: string | null;
   isAlreadyDecided: boolean;
+  isDiscountAlreadyDeducted: boolean;
   decidedMode: 'approved' | 'override' | 'forfeited' | null;
 }
 
@@ -172,6 +173,11 @@ export function isApprovedTransferPromoRow(row: TransferPromoRowLike): boolean {
   );
 }
 
+export function isTransferDiscountDeductedRow(row: TransferPromoRowLike): boolean {
+  const remarks = String(row.remarks || '');
+  return remarks.includes('[หักจากราคาขายแล้ว');
+}
+
 export function extractConditionTextFromPromoRow(row: TransferPromoRowLike): string {
   if (row.condition_label && row.condition_label.trim()) {
     return row.condition_label.trim();
@@ -232,7 +238,15 @@ export function isTransferConditionedPromoRow(row: TransferPromoRowLike): boolea
 export function isBookingDayDiscountPromoRow(row: TransferPromoRowLike): boolean {
   if (isLegacyFullCashPromoRow(row)) return false;
   if (isTransferConditionedPromoRow(row)) return false;
-  return isPartialPromoDiscountRow(row);
+  if (isPartialPromoDiscountRow(row)) return true;
+  const cat = String(row.category || '').trim();
+  const remarks = String(row.remarks || '');
+  return (
+    cat.includes('ส่วนลด') ||
+    remarks.includes('[ส่วนลดพิเศษวันโอน]') ||
+    remarks.includes('[ส่วนลดวันจอง]') ||
+    row.claim_mode === 'cash'
+  );
 }
 
 /**
@@ -347,6 +361,7 @@ export function evaluateTransferPromotionDeadline(
     isCashOrDiscount,
     anchorMissingLabel,
     isAlreadyDecided: decidedMode !== null,
+    isDiscountAlreadyDeducted: isTransferDiscountDeductedRow(row) && !isForfeited,
     decidedMode,
   };
 }
@@ -434,6 +449,7 @@ export function buildTransferPromoDecisionPatch(
     transferDateStr: string;
     actorLabel?: string;
     overrideReason?: string;
+    discountDeducted?: boolean;
   }
 ): {
   status: string;
@@ -445,12 +461,22 @@ export function buildTransferPromoDecisionPatch(
   const thaiTransferDate = formatShortThaiDate(options.transferDateStr) || options.transferDateStr;
   const actor = (options.actorLabel || 'ฝ่ายขาย').trim();
 
-  // Strip any previous decision tag cleanly before appending the latest decision tag
+  // Strip any previous decision/deduction tag cleanly before appending the latest tag
   const cleanBaseRemarks = String(evaluated.row.remarks || '')
-    .replace(/\s*\[(อนุมัติสิทธิ์วันโอน|อนุมัติส่งมอบวันโอน|อนุโลมสิทธิ์วันโอน|ตัดสิทธิ์วันโอน)[^\]]*\]/g, '')
+    .replace(/\s*\[(อนุมัติสิทธิ์วันโอน|อนุมัติส่งมอบวันโอน|อนุโลมสิทธิ์วันโอน|ตัดสิทธิ์วันโอน|หักจากราคาขายแล้ว)[^\]]*\]/g, '')
     .trim();
 
-  const appendTag = (tag: string) => (cleanBaseRemarks ? `${cleanBaseRemarks} ${tag}` : tag);
+  const shouldTagDeducted = Boolean(
+    options.discountDeducted &&
+    (decision === 'approve' || decision === 'override') &&
+    evaluated.isCashOrDiscount &&
+    evaluated.cashValue > 0
+  );
+  const deductedTag = shouldTagDeducted
+    ? ` [หักจากราคาขายแล้ว -฿${evaluated.cashValue.toLocaleString('th-TH')}]`
+    : '';
+  const appendTag = (tag: string) =>
+    `${cleanBaseRemarks ? `${cleanBaseRemarks} ${tag}` : tag}${deductedTag}`;
 
   if (decision === 'forfeit') {
     return {

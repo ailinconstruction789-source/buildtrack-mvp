@@ -41,6 +41,7 @@ import {
 } from '@/lib/sales/dealClassification';
 import CancelRentalBookingModal from './CancelRentalBookingModal';
 import SalesDefectTrackerModal, { EMPTY_PLOT_DEFECT_DATA, fetchPlotDefectTrackerData, type PlotDefectTrackerData } from './SalesDefectTrackerModal';
+import TransferPromotionPricingPanel from './TransferPromotionPricingPanel';
 import { loadSalesStatusHistory, mergeSalesTimeline, type SalesStatusHistoryRow } from '@/lib/sales/salesStatusHistory';
 import { broadcastSalesSync, subscribeToSalesSync } from '@/lib/sales/salesSyncBroadcast';
 import { adminUpdateBookingDate, isStrictAdminRole } from '@/lib/sales/adminBookingDate';
@@ -3968,8 +3969,8 @@ export default function SalesKanban({
                                 <label className="block text-xs font-semibold text-emerald-700 mb-1">ราคาขายที่ตกลงกัน (บาท)</label>
                                 <input 
                                   type="number"
-                                  className="w-full border border-emerald-200 rounded-xl px-4 py-2.5 focus:outline-none focus:border-emerald-500 font-medium text-slate-700 bg-emerald-50 text-sm"
-                                  aria-label="ราคาขายสุทธิ" disabled={editor?.locked}
+                                  className="w-full border border-emerald-200 rounded-xl px-4 py-2.5 focus:outline-none focus:border-emerald-500 font-medium text-slate-700 bg-emerald-50 text-sm disabled:bg-slate-100"
+                                  aria-label="ราคาขายสุทธิ" disabled={Boolean(editor?.locked && !editor?.canEditTransferPricing) || Boolean(editor?.savingTransferPricing)}
                                   value={editCustomerForm.salePrice || ''}
                                   onChange={e => setEditCustomerForm({...editCustomerForm, salePrice: e.target.value})}
                                   placeholder="เช่น 3500000"
@@ -3980,8 +3981,8 @@ export default function SalesKanban({
                                   <label className="block text-xs font-semibold text-blue-700 mb-1">ราคาประเมิน ท.ด. (บาท)</label>
                                   <input 
                                     type="number"
-                                    className="w-full border border-blue-200 rounded-xl px-4 py-2.5 focus:outline-none focus:border-blue-500 font-medium text-slate-700 bg-blue-50 text-sm"
-                                    aria-label="ราคาประเมิน" disabled={editor?.locked}
+                                    className="w-full border border-blue-200 rounded-xl px-4 py-2.5 focus:outline-none focus:border-blue-500 font-medium text-slate-700 bg-blue-50 text-sm disabled:bg-slate-100"
+                                    aria-label="ราคาประเมิน" disabled={Boolean(editor?.locked && !editor?.canEditTransferPricing) || Boolean(editor?.savingTransferPricing)}
                                     value={editCustomerForm.landOfficePrice || ''}
                                     onChange={e => setEditCustomerForm({...editCustomerForm, landOfficePrice: e.target.value})}
                                     placeholder="เช่น 3500000"
@@ -3989,6 +3990,37 @@ export default function SalesKanban({
                                   />
                                 </div>
                               )}
+                            </div>
+                          )}
+
+                          {['Transferred', 'Handover'].includes(editCustomerForm.status) && editor && !editor.protectedSale && (
+                            <div className="mb-3 animate-in slide-in-from-top-2 duration-200">
+                              <TransferPromotionPricingPanel
+                                compact={true}
+                                price={editCustomerForm.salePrice || ''}
+                                landOfficePrice={editCustomerForm.landOfficePrice || ''}
+                                plotSellingPrice={editor.plotSellingPrice}
+                                eventDate={editCustomerForm.transactionDate}
+                                partitionedPromos={editor.partitionedPromos}
+                                transferPromoDecisions={editor.transferPromoDecisions}
+                                onDecisionChange={editor.onTransferPromoDecisionChange}
+                                transferPromoOverrideReasons={editor.transferPromoOverrideReasons}
+                                onOverrideReasonChange={editor.onTransferPromoOverrideReasonChange}
+                                appliedTransferDiscountIds={editor.appliedTransferDiscountIds}
+                                onToggleApplyTransferDiscount={editor.onToggleApplyTransferDiscount}
+                                extraTransferDiscount={editor.extraTransferDiscount}
+                                onExtraTransferDiscountChange={editor.onExtraTransferDiscountChange}
+                                extraTransferDiscountNote={editor.extraTransferDiscountNote}
+                                onExtraTransferDiscountNoteChange={editor.onExtraTransferDiscountNoteChange}
+                                appliedTransferDiscountTotal={editor.appliedTransferDiscountTotal}
+                                appliedExtraDiscount={editor.appliedExtraDiscount}
+                                locked={!canWritePanel || (editor.locked && !editor.canEditTransferPricing)}
+                                isHandoverStage={editCustomerForm.status === 'Handover'}
+                                canSaveStandalone={Boolean(editor.canEditTransferPricing && canWritePanel)}
+                                savingStandalone={editor.savingTransferPricing}
+                                onSaveStandalone={() => void editor.saveTransferPricing()}
+                                errorMessage={editor.error || undefined}
+                              />
                             </div>
                           )}
 
@@ -4068,6 +4100,11 @@ export default function SalesKanban({
                             เลือกสถานะใหม่ (เช่น รอโอน / โอนกรรมสิทธิ์) หรือแก้ไขข้อมูลก่อนกดบันทึก
                           </p>
                         ) : null
+                      )}
+                      {editor?.error && (
+                        <p role="alert" className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                          ⚠️ {editor.error}
+                        </p>
                       )}
                       {!isUnsupportedLegacyPurchaseFallback && (
                         <button type="submit" disabled={editor ? !editor.canSave : (!canEditPreBookingProfile || !canWritePanel || isSubmitting)} className={`w-full text-white font-bold py-3 rounded-xl transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 ${editCustomerForm.status === 'Cancelled' ? 'bg-red-600 hover:bg-red-700' : 'bg-[#0f172a] hover:bg-[#1e293b]'}`}>

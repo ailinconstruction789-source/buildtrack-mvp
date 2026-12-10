@@ -22,9 +22,12 @@ import {
   formatShortThaiDate,
   getDefaultTransferPromoDecision,
   partitionPlotPromotions,
+  type PartitionedPlotPromotions,
   type TransferPromoDecision,
   type TransferPromoRowLike,
 } from '@/lib/promotions/transferPromotions';
+import { insertPlotPromotionsResilient } from '@/lib/promotions/promotionSetsService';
+import TransferPromotionPricingPanel from './TransferPromotionPricingPanel';
 const CustomerDealDetailsEditor = dynamic(() => import('./CustomerDealDetailsEditor'), {
   loading: () => <p role="status">กำลังเปิดฟอร์มแก้ข้อมูล…</p>,
 });
@@ -50,6 +53,23 @@ export interface SalesDealEditorModel {
   canEditHandoverDate: boolean;
   saveHandoverDate: (dateOverride?: string) => Promise<void>;
   savingHandoverDate: boolean;
+  canEditTransferPricing: boolean;
+  saveTransferPricing: () => Promise<void>;
+  savingTransferPricing: boolean;
+  plotSellingPrice: number | null;
+  partitionedPromos: PartitionedPlotPromotions;
+  transferPromoDecisions: Record<string, TransferPromoDecision>;
+  onTransferPromoDecisionChange: (key: string, decision: TransferPromoDecision, autoUndoAmount?: number) => void;
+  transferPromoOverrideReasons: Record<string, string>;
+  onTransferPromoOverrideReasonChange: (key: string, reason: string) => void;
+  appliedTransferDiscountIds: string[];
+  onToggleApplyTransferDiscount: (key: string, amount: number) => void;
+  extraTransferDiscount: string;
+  onExtraTransferDiscountChange: (val: string) => void;
+  extraTransferDiscountNote: string;
+  onExtraTransferDiscountNoteChange: (val: string) => void;
+  appliedTransferDiscountTotal: number;
+  appliedExtraDiscount: number;
   choices: string[]; busy: boolean; loading: boolean; locked: boolean; editable: boolean; canSave: boolean;
   error: string; resolved: { leadId: string | null; saleId: string | null; plotId?: string | null } | null;
   save: (options?: { confirmedBySubmit?: boolean }) => Promise<void>;
@@ -146,11 +166,16 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
   const [protectedSale, setProtectedSale] = useState<{ id: string; stage: string; details: Draft; method: unknown; history?: CustomerHistoryDate[]; editingAvailable?: boolean } | null>(null);
   const [resolved, setResolved] = useState<{ leadId: string | null; saleId: string | null; plotId?: string | null } | null>(null);
 
-  // 🎯 Transfer-Day Conditioned Promotions Verification State (lazy-loaded ONLY when target === 'transferred')
+  // 🎯 Transfer-Day Promotions & Net Price Calculation State (loaded for transferred / handover stages)
   const [transferPromoRows, setTransferPromoRows] = useState<TransferPromoRowLike[]>([]);
+  const [plotSellingPrice, setPlotSellingPrice] = useState<number | null>(null);
   const [transferPromoDecisions, setTransferPromoDecisions] = useState<Record<string, TransferPromoDecision>>({});
   const [transferPromoOverrideReasons, setTransferPromoOverrideReasons] = useState<Record<string, string>>({});
   const [appliedTransferDiscountIds, setAppliedTransferDiscountIds] = useState<string[]>([]);
+  const [extraTransferDiscount, setExtraTransferDiscount] = useState('');
+  const [extraTransferDiscountNote, setExtraTransferDiscountNote] = useState('');
+  const [savingTransferPricing, setSavingTransferPricing] = useState(false);
+  const appliedExtraDiscountRef = useRef<number>(0);
   const manualDecisionKeysRef = useRef<Set<string>>(new Set());
   const progress = useRef<{
     lead: boolean;
@@ -221,37 +246,67 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
   const editable = canEditSalesRole(currentUser?.role) && !terminal && Boolean(leadId || suppliedSaleId);
   const effectiveTransferPlotId = str(resolved?.plotId || modalPlotId);
 
-  // Lazy-load plot's transfer-conditioned promotions ONLY when the user selects stage = 'transferred'
+  const shouldLoadTransferPromos = Boolean(
+    (target === 'transferred' || initial === 'transferred' || initial === 'handover') &&
+    !protectedSale &&
+    canEditSalesRole(currentUser?.role)
+  );
+
+  // Lazy-load plot's promotions & catalog selling price when entering or viewing transferred / handover stages
   useEffect(() => {
-    if (target !== 'transferred' || loading || !editable || !effectiveTransferPlotId) {
+    if (!shouldLoadTransferPromos || loading || !effectiveTransferPlotId) {
       return;
     }
     let cancelled = false;
     (async () => {
       try {
         const table = supabase.from('plot_promotions') as any;
-        if (!table || typeof table.select !== 'function') return;
-        const res = await table.select('*').eq('plot_id', effectiveTransferPlotId);
-        if (cancelled) return;
-        const rows = Array.isArray(res?.data) ? (res.data as TransferPromoRowLike[]) : [];
-        setTransferPromoRows(rows);
+        if (table && typeof table.select === 'function') {
+          const res = await table.select('*').eq('plot_id', effectiveTransferPlotId);
+          if (!cancelled) {
+            const rows = Array.isArray(res?.data) ? (res.data as TransferPromoRowLike[]) : [];
+            setTransferPromoRows(rows);
+          }
+        }
       } catch {
         if (!cancelled) setTransferPromoRows([]);
       }
+      try {
+        const pTable = supabase.from('plots') as any;
+        if (pTable && typeof pTable.select === 'function') {
+          const pRes = await pTable.select('selling_price').eq('id', effectiveTransferPlotId).maybeSingle();
+          const sp = Number(pRes?.data?.selling_price);
+          if (!cancelled && Number.isFinite(sp) && sp > 0) {
+            setPlotSellingPrice(sp);
+          }
+        }
+      } catch {
+        // Optional reference price when mock doesn't expose selling_price
+      }
     })();
     return () => { cancelled = true; };
-  }, [target, loading, editable, effectiveTransferPlotId]);
+  }, [shouldLoadTransferPromos, loading, effectiveTransferPlotId]);
 
-  const evaluatedTransferPromos = useMemo(() => {
-    if (target !== 'transferred' || transferPromoRows.length === 0) return [];
+  const partitionedPromos = useMemo<PartitionedPlotPromotions>(() => {
+    if (!shouldLoadTransferPromos || transferPromoRows.length === 0) {
+      return {
+        regularFreebies: [],
+        bookingDayDiscounts: [],
+        transferConditioned: [],
+        legacyFullCashRow: null,
+        forfeitedRows: [],
+      };
+    }
     const anchors = {
       bookingDate: str((lead as any)?.bookingDate || (lead as any)?.bookedAt || (lead as any)?.createdDate || (lead as any)?.created_at) || null,
       contractDate: str((lead as any)?.contractDate || (lead as any)?.contractedAt || (lead as any)?.contracted_at) || null,
       loanApprovedDate: str((lead as any)?.loanApprovedDate || (lead as any)?.loanApprovedAt || (lead as any)?.loan_approved_at) || null,
       referenceDate: eventDate || null,
     };
-    return partitionPlotPromotions(transferPromoRows, anchors).transferConditioned;
-  }, [target, transferPromoRows, lead, eventDate]);
+    return partitionPlotPromotions(transferPromoRows, anchors);
+  }, [shouldLoadTransferPromos, transferPromoRows, lead, eventDate]);
+
+  const evaluatedTransferPromos = partitionedPromos.transferConditioned;
 
   // Keep auto-suggested decisions synced with actual transfer date unless user manually chose one
   useEffect(() => {
@@ -271,13 +326,77 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
   const handleToggleApplyTransferDiscount = (key: string, amount: number) => {
     if (amount <= 0) return;
     const isApplied = appliedTransferDiscountIds.includes(key);
-    const currentNum = Number(String(draft.price || '').replace(/,/g, '')) || 0;
+    const currentNum = Number(String(draftRef.current.price || '').replace(/,/g, '')) || 0;
     const nextPrice = isApplied ? currentNum + amount : Math.max(0, currentNum - amount);
-    setDraft({ ...draft, price: String(nextPrice) });
+    setDraft({ ...draftRef.current, price: String(nextPrice) });
     setAppliedTransferDiscountIds((prev) =>
       isApplied ? prev.filter((id) => id !== key) : [...prev, key]
     );
   };
+
+  const handleTransferPromoDecisionChange = (
+    key: string,
+    decision: TransferPromoDecision,
+    autoUndoAmount = 0
+  ) => {
+    manualDecisionKeysRef.current.add(key);
+    setTransferPromoDecisions((prev) => ({ ...prev, [key]: decision }));
+    const matched = evaluatedTransferPromos.find((tp, idx) => String(tp.row.id || idx) === key);
+    if (decision === 'forfeit') {
+      const undoAmt = autoUndoAmount || matched?.cashValue || 0;
+      if (undoAmt > 0 && appliedTransferDiscountIds.includes(key)) {
+        handleToggleApplyTransferDiscount(key, undoAmt);
+      }
+      return;
+    }
+    // Option 1: approving or overriding a cash/discount transfer promo automatically deducts its discount from sale price
+    // unless already deducted earlier (prevents double-deduction)
+    if (
+      (decision === 'approve' || decision === 'override') &&
+      matched &&
+      matched.isCashOrDiscount &&
+      matched.cashValue > 0 &&
+      !matched.isDiscountAlreadyDeducted &&
+      !appliedTransferDiscountIds.includes(key)
+    ) {
+      handleToggleApplyTransferDiscount(key, matched.cashValue);
+    }
+  };
+
+  const handleTransferPromoOverrideReasonChange = (key: string, nextReason: string) => {
+    setTransferPromoOverrideReasons((prev) => ({ ...prev, [key]: nextReason }));
+  };
+
+  const handleExtraTransferDiscountChange = (rawVal: string) => {
+    setExtraTransferDiscount(rawVal);
+    const cleaned = rawVal.replace(/,/g, '').trim();
+    const parsed = cleaned === '' ? 0 : Number(cleaned);
+    const nextExtra = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+    const prevExtra = appliedExtraDiscountRef.current;
+    const delta = nextExtra - prevExtra;
+    if (delta !== 0) {
+      const currentNum = Number(String(draftRef.current.price || '').replace(/,/g, '')) || 0;
+      const nextPrice = Math.max(0, currentNum - delta);
+      appliedExtraDiscountRef.current = nextExtra;
+      setDraft({ ...draftRef.current, price: String(nextPrice) });
+    }
+  };
+
+  const appliedTransferDiscountTotal = useMemo(() => {
+    return evaluatedTransferPromos.reduce((sum, tp, idx) => {
+      const key = String(tp.row.id || idx);
+      if (appliedTransferDiscountIds.includes(key) && tp.cashValue > 0) {
+        return sum + tp.cashValue;
+      }
+      return sum;
+    }, 0);
+  }, [evaluatedTransferPromos, appliedTransferDiscountIds]);
+
+  const appliedExtraDiscount = useMemo(() => {
+    const cleaned = extraTransferDiscount.replace(/,/g, '').trim();
+    const parsed = cleaned === '' ? 0 : Number(cleaned);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }, [extraTransferDiscount]);
 
   // Subscribe to cross-tab / in-window sync events to keep open editor updated
   useEffect(() => {
@@ -294,7 +413,7 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
 
   const eventDateChanged = Boolean(initialEventDateRef.current && eventDate && eventDate !== initialEventDateRef.current);
   const needsStatusSync = Boolean((leadInitial.current && leadInitial.current !== target) || (lead && (lead as any).status !== salesDealLeadStatus(target)));
-  const changed = Boolean((originalBaseline.current || baseline) && (target !== initial || needsStatusSync || eventDateChanged || note.trim() || reason.trim() || dirtyFieldsRef.current.size > 0));
+  const changed = Boolean((originalBaseline.current || baseline) && (target !== initial || needsStatusSync || eventDateChanged || appliedExtraDiscount > 0 || note.trim() || reason.trim() || dirtyFieldsRef.current.size > 0));
   const isDirtyRef = useRef(changed);
   isDirtyRef.current = changed;
   const initialRef = useRef(initial);
@@ -755,20 +874,125 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
         if ((stageChanged || saleNeedsStatusSync || eventDateChanged) && submitted.target === 'contracted') patch.contracted_at = stamp;
         if ((stageChanged || saleNeedsStatusSync || eventDateChanged || submitted.target === 'transferred') && submitted.target === 'transferred') patch.transferred_at = stamp;
         if ((stageChanged || saleNeedsStatusSync || isHandoverDateDirtyRef.current || submitted.target === 'handover') && submitted.target === 'handover') patch.crm_handover_at = stamp;
-        if (dirtyFieldsRef.current.has('price') && submitted.draft.price !== originalBaseline.current?.price) patch.sale_price = submitted.draft.price.trim() ? Number(submitted.draft.price.replace(/,/g, '')) : null;
+        const priceChanged = (dirtyFieldsRef.current.has('price') || appliedTransferDiscountIds.length > 0 || appliedExtraDiscount > 0)
+          && submitted.draft.price !== originalBaseline.current?.price;
+        if (priceChanged) patch.sale_price = submitted.draft.price.trim() ? Number(submitted.draft.price.replace(/,/g, '')) : null;
         if (dirtyFieldsRef.current.has('landOfficePrice') && submitted.draft.landOfficePrice !== originalBaseline.current?.landOfficePrice) patch.land_office_price = submitted.draft.landOfficePrice?.trim() ? Number(submitted.draft.landOfficePrice.replace(/,/g, '')) : null;
         if (dirtyFieldsRef.current.has('bank') && submitted.draft.bank !== originalBaseline.current?.bank) patch.bank_name = submitted.draft.bank.trim() || null;
         if (Object.keys(patch).length) {
+          let salePersisted = false;
+          let directFailure: unknown = null;
+
           let query = supabase.from('sales').update(patch).eq('id', activeSaleId);
           for (const key of ['crm_stage', 'contract_status', 'updated_at'] as const) query = currentSale?.[key] == null ? query.is(key, null) : query.eq(key, currentSale[key]);
           if (currentSale?.payment_method != null) query = query.eq('payment_method', currentSale.payment_method);
+
           if (isLegacySale || currentSale?.booking_route === 'legacy_import') {
-            const { error: failure } = await query;
-            if (failure) throw failure;
+            const selectBuilder = typeof (query as any).select === 'function' ? (query as any).select('id') : null;
+            const useSelect = Boolean(selectBuilder && typeof selectBuilder.then === 'function');
+            const res = useSelect ? await selectBuilder : await query;
+            if (res?.error) {
+              directFailure = res.error;
+            } else if (useSelect && (res?.data == null || (Array.isArray(res.data) && res.data.length === 0))) {
+              directFailure = new Error('ไม่พบรายการขายหรือไม่มีสิทธิ์อัปเดตข้อมูลในตาราง sales');
+            } else {
+              salePersisted = true;
+            }
           } else {
             const { data, error: failure } = await query.select('id').single();
-            if (failure) throw failure;
-            if (!data?.id) throw new Error('ไม่พบรายการขายที่สามารถอัปเดตได้');
+            if (failure) {
+              directFailure = failure;
+            } else if (!data?.id) {
+              directFailure = new Error('ไม่พบรายการขายที่สามารถอัปเดตได้');
+            } else {
+              salePersisted = true;
+            }
+          }
+
+          // Fallback to SECURITY DEFINER RPCs when direct sales.update returns 0 rows or is blocked by RLS/cutover seal
+          const directErrMsg = directFailure instanceof Error ? directFailure.message : String((directFailure as any)?.message || '');
+          const isCutoverOrPermissionBlocked = /EXTERNAL_CUTOVER_SALES_SEALED|permission denied|42501|RLS|ไม่มีสิทธิ์อัปเดต/i.test(directErrMsg);
+          const canTryRpcFallback =
+            !salePersisted &&
+            typeof (supabase as any).rpc === 'function' &&
+            (isLegacySale ||
+              currentSale?.booking_route === 'legacy_import' ||
+              isCutoverOrPermissionBlocked ||
+              submitted.target === 'transferred' ||
+              submitted.target === 'handover');
+
+          if (canTryRpcFallback) {
+            const hasPricingPatch = 'sale_price' in patch || 'land_office_price' in patch;
+            const hasNonPricingUserEdit = 'bank_name' in patch || 'payment_method' in patch;
+            let rpcFailureMsg: string | null = null;
+            let ensureFailureMsg: string | null = null;
+
+            // 1. Try update_sale_transfer_pricing RPC (handles unlinked legacy_import & sealed sales cleanly)
+            if (!salePersisted && hasPricingPatch && !stageChanged && !hasNonPricingUserEdit) {
+              try {
+                const rpcRes = await supabase.rpc('update_sale_transfer_pricing', {
+                  p_sale_id: activeSaleId,
+                  p_sale_price: 'sale_price' in patch ? (patch.sale_price as number | null) : (currentSale?.sale_price ?? null),
+                  p_land_office_price: 'land_office_price' in patch ? (patch.land_office_price as number | null) : (currentSale?.land_office_price ?? null),
+                });
+                if (!rpcRes?.error && rpcRes?.data) {
+                  salePersisted = true;
+                } else if (rpcRes?.error) {
+                  const code = String((rpcRes.error as any).code || '');
+                  const msg = String(rpcRes.error.message || '');
+                  const isMissing = code === '42883' || code === 'PGRST202' || /could not find the function|does not exist/i.test(msg);
+                  rpcFailureMsg = isMissing
+                    ? 'ยังไม่ได้ติดตั้งหรือรีโหลด RPC update_sale_transfer_pricing ใน Supabase'
+                    : (msg || code || 'RPC update_sale_transfer_pricing ล้มเหลว');
+                }
+              } catch (rpcErr) {
+                rpcFailureMsg = rpcErr instanceof Error ? rpcErr.message : String(rpcErr);
+              }
+            }
+
+            // 2. Try ensure_lead_sale_record RPC (already deployed in Supabase; works for linked sales with scoped permits)
+            if (!salePersisted && resolved.leadId && targetPlotId && currentSale?.lead_id && currentSale.lead_id === resolved.leadId) {
+              try {
+                const ensureRes = await supabase.rpc('ensure_lead_sale_record', {
+                  p_lead_id: resolved.leadId,
+                  p_plot_id: targetPlotId,
+                  p_sale_price: 'sale_price' in patch ? (patch.sale_price as number | null) : effectivePrice,
+                  p_land_office_price: 'land_office_price' in patch ? (patch.land_office_price as number | null) : effectiveLandOfficePrice,
+                  p_bank_name: 'bank_name' in patch ? (patch.bank_name as string | null) : (effectiveBank || null),
+                  p_payment_method: 'payment_method' in patch ? (patch.payment_method as string) : (effectiveMethod || 'mortgage'),
+                  p_stage: submitted.target,
+                  p_event_date: ['transferred', 'handover', 'cancelled'].includes(submitted.target) ? stamp : null,
+                });
+                if (!ensureRes?.error && ensureRes?.data) {
+                  salePersisted = true;
+                } else if (ensureRes?.error) {
+                  ensureFailureMsg = String(ensureRes.error.message || (ensureRes.error as any).code || 'ensure_lead_sale_record ล้มเหลว');
+                }
+              } catch (ensureErr) {
+                ensureFailureMsg = ensureErr instanceof Error ? ensureErr.message : String(ensureErr);
+              }
+            }
+
+            if (!salePersisted && (rpcFailureMsg || ensureFailureMsg)) {
+              const extraDetails = [
+                rpcFailureMsg ? `RPC ราคาโอน: ${rpcFailureMsg}` : '',
+                ensureFailureMsg ? `RPC ผูกรายการขาย: ${ensureFailureMsg}` : '',
+              ].filter(Boolean).join(' | ');
+              console.warn('[SalesDealStatusModal] sales update fallback failed:', {
+                activeSaleId,
+                bookingRoute: currentSale?.booking_route,
+                hasSaleLeadId: Boolean(currentSale?.lead_id),
+                patchKeys: Object.keys(patch),
+                directErrMsg,
+                rpcFailureMsg,
+                ensureFailureMsg,
+              });
+              directFailure = new Error(`${directErrMsg || 'ไม่สามารถอัปเดตตาราง sales ได้'} (${extraDetails})`);
+            }
+          }
+
+          if (!salePersisted) {
+            throw directFailure || new Error('ไม่พบรายการขายที่สามารถอัปเดตได้');
           }
           progress.current.sale = true;
         }
@@ -796,12 +1020,16 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
                 return `• โปรเงื่อนไขวันโอน [${tp.row.item_name}]: ${label}`;
               })
             : [];
+        const extraDiscountNoteLine =
+          submitted.target === 'transferred' && appliedExtraDiscount > 0
+            ? `\n• ส่วนลดพิเศษเพิ่มเติม ณ วันโอน: -฿${appliedExtraDiscount.toLocaleString('th-TH')} บาท${extraTransferDiscountNote.trim() ? ` (${extraTransferDiscountNote.trim()})` : ''}`
+            : '';
         const dateNoteLine = submitted.target === 'handover'
           ? `\n• วันที่รับมอบบ้าน: ${submitted.handoverDate}`
           : lifecycle
             ? `\n• วันที่ทำรายการ: ${submitted.eventDate}`
             : '';
-        const added = `[${stamp} อัปเดตข้อมูลการขาย โดย ${currentUser?.username || currentUser?.displayName || 'ฝ่ายขาย'}] ${option.label}\n${customerDealSummary(dealPrice, dealBank, effectiveLandOfficePrice)}\n• วิธีชำระเงิน: ${dealMethod === 'cash' ? 'เงินสด' : 'กู้ธนาคาร'}${submitted.reason ? '\n• เหตุผล: ' + submitted.reason : ''}${dateNoteLine}${transferPromoNoteLines.length > 0 ? '\n' + transferPromoNoteLines.join('\n') : ''}${submitted.note ? '\n' + submitted.note : ''}`;
+        const added = `[${stamp} อัปเดตข้อมูลการขาย โดย ${currentUser?.username || currentUser?.displayName || 'ฝ่ายขาย'}] ${option.label}\n${customerDealSummary(dealPrice, dealBank, effectiveLandOfficePrice)}\n• วิธีชำระเงิน: ${dealMethod === 'cash' ? 'เงินสด' : 'กู้ธนาคาร'}${submitted.reason ? '\n• เหตุผล: ' + submitted.reason : ''}${dateNoteLine}${extraDiscountNoteLine}${transferPromoNoteLines.length > 0 ? '\n' + transferPromoNoteLines.join('\n') : ''}${submitted.note ? '\n' + submitted.note : ''}`;
         const patch: Row = { notes: `${added}\n\n${str(currentLead?.notes)}`, updated_at: stamp };
         if (stageChanged || leadInitial.current !== submitted.target || leadNeedsStatusSync) Object.assign(patch, { status: targetLeadStatus, crm_status: option.label });
         if ((stageChanged || leadNeedsStatusSync || eventDateChanged || !currentLead?.transferred_date || submitted.target === 'transferred') && submitted.target === 'transferred') patch.transferred_date = new Date(submitted.eventDate + 'T12:00:00+07:00').toISOString();
@@ -877,12 +1105,38 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
                 transferDateStr: submitted.eventDate,
                 actorLabel,
                 overrideReason: transferPromoOverrideReasons[key],
+                discountDeducted: Boolean(tp.isDiscountAlreadyDeducted || appliedTransferDiscountIds.includes(key)),
               });
               try {
                 await supabase.from('plot_promotions').update(promoPatch).eq('id', tp.row.id);
               } catch (promoErr) {
                 console.warn('Transfer promo status update notice:', promoErr);
               }
+            }
+          }
+          // Record extra transfer-day discount in plot_promotions (non-blocking)
+          if (appliedExtraDiscount > 0) {
+            try {
+              const nowStamp = new Date().toISOString();
+              const discLabel = extraTransferDiscountNote.trim() || 'ส่วนลดพิเศษเพิ่มเติม ณ วันโอน';
+              await insertPlotPromotionsResilient([
+                {
+                  plot_id: String(targetPlotId),
+                  category: 'ส่วนลดวันโอน',
+                  item_name: discLabel,
+                  quantity: 1,
+                  status: 'installed',
+                  delivery_date: submitted.eventDate || null,
+                  remarks: `[ส่วนลดพิเศษวันโอน] หักส่วนลดเพิ่มเติม ฿${appliedExtraDiscount.toLocaleString('th-TH')} บาท`,
+                  cash_value: appliedExtraDiscount,
+                  claim_mode: 'discount',
+                  section: 'discount',
+                  created_at: nowStamp,
+                  updated_at: nowStamp,
+                },
+              ]);
+            } catch (discErr) {
+              console.warn('Extra transfer discount promo insert notice:', discErr);
             }
           }
         } else if (submitted.target === 'handover') {
@@ -907,6 +1161,10 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
       if (submitted.target === 'handover') {
         setSavedHandoverDate(submitted.handoverDate);
       }
+      setExtraTransferDiscount('');
+      setExtraTransferDiscountNote('');
+      appliedExtraDiscountRef.current = 0;
+      setAppliedTransferDiscountIds([]);
       if (mounted.current) onSaved(`อัปเดตข้อมูลลูกค้าและการขายแล้ว${stageChanged ? ` — ${option.label}` : ''}`);
     } catch (failure) {
       if (!mounted.current) return;
@@ -1133,6 +1391,220 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
       if (mounted.current) setSavingHandoverDate(false);
     }
   }
+
+  const canEditTransferPricing = Boolean(
+    canEditSalesRole(currentUser?.role) &&
+    !protectedSale &&
+    !loading &&
+    initial === 'handover' &&
+    Boolean(resolved?.saleId || resolved?.leadId)
+  );
+
+  async function saveTransferPricing() {
+    if (!canEditTransferPricing || inFlight.current || savingTransferPricing) return;
+    const rawPrice = str(draftRef.current.price).trim();
+    const parsedPrice = rawPrice ? Number(rawPrice.replace(/,/g, '')) : null;
+    if (parsedPrice !== null && (!Number.isFinite(parsedPrice) || parsedPrice < 0)) {
+      setError('กรุณาระบุราคาขายสุทธิเป็นตัวเลขที่ไม่ติดลบ');
+      return;
+    }
+    const rawAppraisal = str(draftRef.current.landOfficePrice).trim();
+    const parsedAppraisal = rawAppraisal ? Number(rawAppraisal.replace(/,/g, '')) : null;
+    if (parsedAppraisal !== null && (!Number.isFinite(parsedAppraisal) || parsedAppraisal < 0)) {
+      setError('กรุณาระบุราคา ทด.13 เป็นตัวเลขที่ไม่ติดลบ');
+      return;
+    }
+
+    inFlight.current = true;
+    setSavingTransferPricing(true);
+    setError('');
+    try {
+      const nowIso = new Date().toISOString();
+      const actorLabel = currentUser?.username || currentUser?.displayName || 'ฝ่ายขาย';
+      const targetPlotId = resolved?.plotId || modalPlotId || null;
+
+      let saleSaved = false;
+      let leadSaved = false;
+      let saleErrorMessage: string | null = null;
+
+      if (resolved?.saleId) {
+        // 1a. Try SECURITY DEFINER RPC first (handles sealed/legacy-import sales cleanly)
+        if (typeof (supabase as any).rpc === 'function') {
+          try {
+            const rpcRes = await supabase.rpc('update_sale_transfer_pricing', {
+              p_sale_id: resolved.saleId,
+              p_sale_price: parsedPrice,
+              p_land_office_price: parsedAppraisal,
+            });
+            if (!rpcRes?.error) {
+              saleSaved = true;
+            } else {
+              const msg = String(rpcRes.error.message || '');
+              const code = String((rpcRes.error as any).code || '');
+              const isMissingRpc =
+                code === '42883' ||
+                code === 'PGRST202' ||
+                /could not find the function|does not exist/i.test(msg);
+              if (!isMissingRpc) {
+                saleErrorMessage = msg || saleErrorMessage;
+              }
+            }
+          } catch {
+            // Fallback below when RPC is not installed
+          }
+        }
+
+        // 1b. Direct sales update (Native Sidebar path)
+        if (!saleSaved) {
+          try {
+            const patch: Record<string, unknown> = {
+              sale_price: parsedPrice,
+              land_office_price: parsedAppraisal,
+              updated_at: nowIso,
+            };
+            const builder = supabase.from('sales').update(patch).eq('id', resolved.saleId) as any;
+            const selectBuilder = builder && typeof builder.select === 'function' ? builder.select('id') : null;
+            const useSelect = Boolean(selectBuilder && typeof selectBuilder.then === 'function');
+            const res = useSelect ? await selectBuilder : await builder;
+            if (res?.error) {
+              saleErrorMessage = res.error.message || 'อัปเดตราคาในตาราง sales ไม่สำเร็จ';
+            } else if (useSelect && Array.isArray(res?.data) && res.data.length === 0) {
+              saleErrorMessage = 'ไม่พบรายการหรือไม่มีสิทธิ์อัปเดตตาราง sales';
+            } else {
+              saleSaved = true;
+            }
+          } catch (err) {
+            saleErrorMessage = err instanceof Error ? err.message : 'อัปเดตราคาในตาราง sales ไม่สำเร็จ';
+          }
+        }
+
+        // 1c. Fallback via ensure_lead_sale_record RPC (for linked sales blocked by direct guard)
+        if (!saleSaved && resolved?.leadId && targetPlotId && typeof (supabase as any).rpc === 'function') {
+          try {
+            const ensureRes = await supabase.rpc('ensure_lead_sale_record', {
+              p_lead_id: resolved.leadId,
+              p_plot_id: targetPlotId,
+              p_sale_price: parsedPrice,
+              p_land_office_price: parsedAppraisal,
+              p_bank_name: null,
+              p_payment_method: null,
+              p_stage: 'handover',
+              p_event_date: null,
+            });
+            if (!ensureRes?.error) {
+              saleSaved = true;
+            } else if (!saleErrorMessage && ensureRes.error.message) {
+              saleErrorMessage = ensureRes.error.message;
+            }
+          } catch {
+            // handled by final check below
+          }
+        }
+      }
+
+      if (resolved?.saleId && !saleSaved) {
+        throw new Error(
+          saleErrorMessage ||
+            'ไม่สามารถบันทึกราคาโอนลงตาราง sales ได้ กรุณาตรวจสอบสิทธิ์หรือลองใหม่อีกครั้ง'
+        );
+      }
+
+      // 2. Persist transfer-day promotion decisions & optional extra discount row (only after sales write succeeded)
+      if (targetPlotId) {
+        if (evaluatedTransferPromos.length > 0) {
+          for (let idx = 0; idx < evaluatedTransferPromos.length; idx++) {
+            const tp = evaluatedTransferPromos[idx];
+            if (!tp.row.id) continue;
+            const key = String(tp.row.id);
+            const decision = transferPromoDecisions[key] || getDefaultTransferPromoDecision(tp);
+            const promoPatch = buildTransferPromoDecisionPatch(tp, decision, {
+              transferDateStr: eventDate || bangkokToday(new Date()),
+              actorLabel,
+              overrideReason: transferPromoOverrideReasons[key],
+              discountDeducted: Boolean(tp.isDiscountAlreadyDeducted || appliedTransferDiscountIds.includes(key)),
+            });
+            try {
+              await supabase.from('plot_promotions').update(promoPatch).eq('id', tp.row.id);
+            } catch {
+              // non-blocking promo update
+            }
+          }
+        }
+
+        if (appliedExtraDiscount > 0) {
+          try {
+            const discLabel = extraTransferDiscountNote.trim() || 'ส่วนลดพิเศษเพิ่มเติม ณ วันโอน';
+            await insertPlotPromotionsResilient([
+              {
+                plot_id: String(targetPlotId),
+                category: 'ส่วนลดวันโอน',
+                item_name: discLabel,
+                quantity: 1,
+                status: 'installed',
+                delivery_date: eventDate || null,
+                remarks: `[ส่วนลดพิเศษวันโอน] หักส่วนลดเพิ่มเติม ฿${appliedExtraDiscount.toLocaleString('th-TH')} บาท`,
+                cash_value: appliedExtraDiscount,
+                claim_mode: 'cash',
+                section: 'special',
+                created_at: nowIso,
+                updated_at: nowIso,
+              },
+            ]);
+          } catch {
+            // non-blocking extra discount insert
+          }
+        }
+      }
+
+      // 3. Append pricing / discount audit trail to leads.notes without touching stage or dates
+      if (resolved?.leadId) {
+        try {
+          const leadRes = await supabase.from('leads').select('id,notes').eq('id', resolved.leadId).maybeSingle();
+          const prevNotes = str(leadRes?.data?.notes);
+          const extraLine = appliedExtraDiscount > 0
+            ? `\n• ส่วนลดพิเศษเพิ่มเติม ณ วันโอน: -฿${appliedExtraDiscount.toLocaleString('th-TH')} บาท${extraTransferDiscountNote.trim() ? ` (${extraTransferDiscountNote.trim()})` : ''}`
+            : '';
+          const noteLine = `[${nowIso} 💰 ปรับราคาโอน/ส่วนลด โดย ${actorLabel}]\n${customerDealSummary(parsedPrice, draftRef.current.bank, parsedAppraisal)}${extraLine}`;
+          const leadUpd = await supabase
+            .from('leads')
+            .update({ notes: prevNotes ? `${noteLine}\n\n${prevNotes}` : noteLine, updated_at: nowIso })
+            .eq('id', resolved.leadId);
+          if (!leadUpd?.error) {
+            leadSaved = true;
+          }
+        } catch {
+          // non-blocking lead note
+        }
+      }
+
+      if (!resolved?.saleId && !leadSaved) {
+        throw new Error('ไม่สามารถบันทึกราคาโอน/ส่วนลดลงฐานข้อมูลได้ กรุณาลองใหม่อีกครั้ง');
+      }
+
+      if (typeof window !== 'undefined') {
+        broadcastSalesSync({ type: 'sales_deal_saved', saleId: resolved?.saleId || undefined, leadId: resolved?.leadId || undefined, timestamp: Date.now() });
+      }
+      setExtraTransferDiscount('');
+      setExtraTransferDiscountNote('');
+      appliedExtraDiscountRef.current = 0;
+      setAppliedTransferDiscountIds([]);
+      dirtyFieldsRef.current.delete('price');
+      dirtyFieldsRef.current.delete('landOfficePrice');
+      if (originalBaseline.current) {
+        originalBaseline.current = { ...originalBaseline.current, price: str(draftRef.current.price), landOfficePrice: str(draftRef.current.landOfficePrice) };
+        setBaselineState({ ...originalBaseline.current });
+      }
+      const priceLabel = parsedPrice !== null ? `฿${parsedPrice.toLocaleString('th-TH')} บาท` : 'อัปเดตแล้ว';
+      if (mounted.current) onSaved(`บันทึกราคาโอนและส่วนลด (${priceLabel}) เรียบร้อยแล้ว`);
+    } catch (failure) {
+      if (mounted.current) {
+        setError(failure instanceof Error ? failure.message : (failure as { message?: string })?.message || 'บันทึกราคาโอน/ส่วนลดไม่สำเร็จ');
+      }
+    } finally {
+      inFlight.current = false;
+      if (mounted.current) setSavingTransferPricing(false);
+    }
+  }
   const locked = busy || loading || !resolved || Boolean(progress.current.payload);
   const field = (key: keyof Draft, label: string, disabled = false) => <label className="block text-sm font-semibold">{label}<input aria-label={label} value={draft[key]} disabled={locked || disabled} onChange={e => setDraft({ ...draft, [key]: e.target.value })} className="block w-full border rounded-xl p-2 mt-1 disabled:bg-slate-50" /></label>;
   const resolveConflict = () => {
@@ -1184,6 +1656,14 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
     initial: protectedSale?.stage || initial, target: protectedSale?.stage || target, setTarget,
     note, setNote, reason, setReason, eventDate, setEventDate,
     handoverDate, setHandoverDate, savedHandoverDate, canEditHandoverDate, saveHandoverDate, savingHandoverDate,
+    canEditTransferPricing, saveTransferPricing, savingTransferPricing,
+    plotSellingPrice, partitionedPromos,
+    transferPromoDecisions, onTransferPromoDecisionChange: handleTransferPromoDecisionChange,
+    transferPromoOverrideReasons, onTransferPromoOverrideReasonChange: handleTransferPromoOverrideReasonChange,
+    appliedTransferDiscountIds, onToggleApplyTransferDiscount: handleToggleApplyTransferDiscount,
+    extraTransferDiscount, onExtraTransferDiscountChange: handleExtraTransferDiscountChange,
+    extraTransferDiscountNote, onExtraTransferDiscountNoteChange: setExtraTransferDiscountNote,
+    appliedTransferDiscountTotal, appliedExtraDiscount,
     choices: protectedSale ? [protectedSale.stage] : choices,
     busy, loading, locked: locked || !editable || Boolean(protectedSale), editable: editable && !protectedSale,
     error, resolved, canSave, save, conflictNotice, resolveConflict,
@@ -1239,177 +1719,26 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
         {target !== initial && target === 'cancelled' && <label className="block text-sm font-semibold">ประเภทการยกเลิก<select aria-label="ประเภทการยกเลิก" value={cancelCategory} disabled={locked} onChange={e => { setCancelCategory(e.target.value); setConfirmed(false); }} className="block w-full border rounded-xl p-2 mt-1"><option value="booking_cancelled">ยกเลิกจอง</option><option value="downpayment_abandoned">ยุติการผ่อนดาวน์</option><option value="final_loan_rejection">สินเชื่อไม่ผ่านและยุติการซื้อ</option><option value="other">เหตุผลอื่น</option></select></label>}
         {lifecycle && <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
           {target === 'transferred' && (
-            <div className="bg-white/95 rounded-xl p-3 border border-amber-300 shadow-sm text-xs space-y-1.5">
-              <div className="font-bold text-slate-800 text-sm mb-1 flex items-center justify-between">
-                <span>ข้อมูลราคาในการโอนกรรมสิทธิ์</span>
-                <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full">ขั้นตอนโอน</span>
-              </div>
-              <div className="flex justify-between items-center text-slate-700 py-0.5 border-b border-slate-100">
-                <span>ราคาขายสุทธิ (ตกลง):</span>
-                <span className="font-bold text-slate-900">{draft.price ? `฿${Number(draft.price.replace(/,/g, '')).toLocaleString('th-TH')} บาท` : 'ยังไม่ระบุ'}</span>
-              </div>
-              <div className="flex justify-between items-center text-slate-700 py-0.5">
-                <span>📑 ยอด ทด.13 (ราคาจดทะเบียนที่ดิน):</span>
-                <span className="font-bold text-blue-700">{draft.landOfficePrice ? `฿${Number(draft.landOfficePrice.replace(/,/g, '')).toLocaleString('th-TH')} บาท` : <span className="text-amber-700 font-medium">ยังไม่ระบุ (สามารถระบุด้านบนได้)</span>}</span>
-              </div>
-            </div>
-          )}
-
-          {/* 🎯 Transfer-Day Conditioned Promotions Verification Panel */}
-          {target === 'transferred' && evaluatedTransferPromos.length > 0 && (
-            <div className="bg-white rounded-xl p-3 border-2 border-indigo-200 shadow-xs space-y-2.5">
-              <div className="flex items-center justify-between flex-wrap gap-1 border-b border-indigo-100 pb-2">
-                <span className="text-xs font-black text-indigo-950">
-                  🎯 ตรวจสิทธิ์โปรเงื่อนไขวันโอน ({evaluatedTransferPromos.length} รายการ)
-                </span>
-                <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-200">
-                  เทียบกับวันโอน: {formatShortThaiDate(eventDate) || eventDate}
-                </span>
-              </div>
-
-              <div className="space-y-2">
-                {evaluatedTransferPromos.map((tp, idx) => {
-                  const key = String(tp.row.id || idx);
-                  const decision = transferPromoDecisions[key] || getDefaultTransferPromoDecision(tp);
-                  const isDiscountApplied = appliedTransferDiscountIds.includes(key);
-                  const statusTone =
-                    tp.eligibility === 'expired'
-                      ? 'bg-rose-100 text-rose-900 border-rose-300'
-                      : tp.eligibility === 'on_track' || tp.eligibility === 'urgent' || tp.eligibility === 'approved'
-                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                      : tp.eligibility === 'forfeited'
-                      ? 'bg-slate-200 text-slate-600 border-slate-300'
-                      : 'bg-indigo-50 text-indigo-800 border-indigo-200';
-
-                  return (
-                    <div
-                      key={key}
-                      className={`p-2.5 rounded-xl border space-y-2 ${
-                        decision === 'forfeit'
-                          ? 'bg-slate-50 border-slate-200'
-                          : decision === 'override'
-                          ? 'bg-amber-50/60 border-amber-300'
-                          : 'bg-emerald-50/40 border-emerald-200'
-                      }`}
-                    >
-                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-1.5">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-xs font-black text-slate-900">
-                              {tp.isCashOrDiscount ? '💵' : '🎁'} {tp.row.item_name}
-                            </span>
-                            {tp.cashValue > 0 && (
-                              <span className="text-[10px] font-black text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
-                                ฿{tp.cashValue.toLocaleString('th-TH')}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[10px] font-semibold text-slate-600 mt-0.5">
-                            เงื่อนไข: {tp.conditionText}
-                          </p>
-                        </div>
-
-                        <span className={`text-[10px] font-black px-2 py-0.5 rounded-lg border shrink-0 w-fit ${statusTone}`}>
-                          {tp.eligibility === 'expired'
-                            ? `🔴 เลยกำหนด ${Math.abs(tp.daysRemaining || 0)} วัน`
-                            : tp.eligibility === 'on_track' || tp.eligibility === 'urgent'
-                            ? `🟢 โอนทันกำหนด (${tp.deadlineThaiLabel})`
-                            : tp.statusBadgeText}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={locked}
-                          onClick={() => {
-                            manualDecisionKeysRef.current.add(key);
-                            setTransferPromoDecisions((prev) => ({ ...prev, [key]: 'approve' }));
-                          }}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-black border cursor-pointer transition-all ${
-                            decision === 'approve'
-                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                              : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50'
-                          }`}
-                        >
-                          ✅ อนุมัติสิทธิ์
-                        </button>
-                        <button
-                          type="button"
-                          disabled={locked}
-                          onClick={() => {
-                            manualDecisionKeysRef.current.add(key);
-                            setTransferPromoDecisions((prev) => ({ ...prev, [key]: 'forfeit' }));
-                            if (isDiscountApplied) {
-                              handleToggleApplyTransferDiscount(key, tp.cashValue);
-                            }
-                          }}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-black border cursor-pointer transition-all ${
-                            decision === 'forfeit'
-                              ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
-                              : 'bg-white text-slate-600 border-slate-200 hover:bg-rose-50'
-                          }`}
-                        >
-                          ❌ ตัดสิทธิ์
-                        </button>
-                        <button
-                          type="button"
-                          disabled={locked}
-                          onClick={() => {
-                            manualDecisionKeysRef.current.add(key);
-                            setTransferPromoDecisions((prev) => ({ ...prev, [key]: 'override' }));
-                          }}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-black border cursor-pointer transition-all ${
-                            decision === 'override'
-                              ? 'bg-amber-500 text-white border-amber-500 shadow-2xs'
-                              : 'bg-white text-slate-600 border-slate-200 hover:bg-amber-50'
-                          }`}
-                        >
-                          🟡 อนุโลม
-                        </button>
-
-                        {tp.isCashOrDiscount &&
-                          tp.cashValue > 0 &&
-                          (decision === 'approve' || decision === 'override') &&
-                          !tp.isAlreadyDecided && (
-                            <button
-                              type="button"
-                              disabled={locked}
-                              onClick={() => handleToggleApplyTransferDiscount(key, tp.cashValue)}
-                              className={`ml-auto px-2.5 py-1 rounded-lg text-[11px] font-black border cursor-pointer transition-all ${
-                                isDiscountApplied
-                                  ? 'bg-indigo-600 text-white border-indigo-600'
-                                  : 'bg-indigo-50 text-indigo-800 border-indigo-300 hover:bg-indigo-100'
-                              }`}
-                            >
-                              {isDiscountApplied
-                                ? `✓ หัก ฿${tp.cashValue.toLocaleString('th-TH')} จากราคาขายแล้ว (กดเพื่อยกเลิก)`
-                                : `💰 หักส่วนลด ฿${tp.cashValue.toLocaleString('th-TH')} จากราคาขาย`}
-                            </button>
-                          )}
-                      </div>
-
-                      {decision === 'override' && (
-                        <input
-                          type="text"
-                          disabled={locked}
-                          aria-label={`เหตุผลอนุโลม ${tp.row.item_name}`}
-                          value={transferPromoOverrideReasons[key] || ''}
-                          onChange={(e) =>
-                            setTransferPromoOverrideReasons((prev) => ({
-                              ...prev,
-                              [key]: e.target.value,
-                            }))
-                          }
-                          placeholder="ระบุเหตุผลการอนุโลม เช่น ธนาคารอนุมัติช้า / ผู้บริหารอนุมัติ..."
-                          className="w-full px-2.5 py-1.5 text-xs font-medium bg-white border border-amber-300 rounded-lg"
-                        />
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+            <TransferPromotionPricingPanel
+              price={draft.price}
+              landOfficePrice={draft.landOfficePrice || ''}
+              plotSellingPrice={plotSellingPrice}
+              eventDate={eventDate}
+              partitionedPromos={partitionedPromos}
+              transferPromoDecisions={transferPromoDecisions}
+              onDecisionChange={handleTransferPromoDecisionChange}
+              transferPromoOverrideReasons={transferPromoOverrideReasons}
+              onOverrideReasonChange={handleTransferPromoOverrideReasonChange}
+              appliedTransferDiscountIds={appliedTransferDiscountIds}
+              onToggleApplyTransferDiscount={handleToggleApplyTransferDiscount}
+              extraTransferDiscount={extraTransferDiscount}
+              onExtraTransferDiscountChange={handleExtraTransferDiscountChange}
+              extraTransferDiscountNote={extraTransferDiscountNote}
+              onExtraTransferDiscountNoteChange={setExtraTransferDiscountNote}
+              appliedTransferDiscountTotal={appliedTransferDiscountTotal}
+              appliedExtraDiscount={appliedExtraDiscount}
+              locked={locked}
+            />
           )}
           {target === 'handover' ? (
             <label className="block text-sm font-semibold text-sky-900">
@@ -1480,6 +1809,35 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
                 {savingHandoverDate ? 'กำลังบันทึกวันที่รับมอบบ้าน…' : 'บันทึกวันที่รับมอบบ้าน'}
               </button>
             </div>
+          )}
+          {canEditTransferPricing && (
+            <TransferPromotionPricingPanel
+              price={draft.price}
+              landOfficePrice={draft.landOfficePrice || ''}
+              plotSellingPrice={plotSellingPrice}
+              eventDate={eventDate}
+              partitionedPromos={partitionedPromos}
+              transferPromoDecisions={transferPromoDecisions}
+              onDecisionChange={handleTransferPromoDecisionChange}
+              transferPromoOverrideReasons={transferPromoOverrideReasons}
+              onOverrideReasonChange={handleTransferPromoOverrideReasonChange}
+              appliedTransferDiscountIds={appliedTransferDiscountIds}
+              onToggleApplyTransferDiscount={handleToggleApplyTransferDiscount}
+              extraTransferDiscount={extraTransferDiscount}
+              onExtraTransferDiscountChange={handleExtraTransferDiscountChange}
+              extraTransferDiscountNote={extraTransferDiscountNote}
+              onExtraTransferDiscountNoteChange={setExtraTransferDiscountNote}
+              appliedTransferDiscountTotal={appliedTransferDiscountTotal}
+              appliedExtraDiscount={appliedExtraDiscount}
+              locked={false}
+              isHandoverStage={true}
+              showPriceInputs={true}
+              onPriceChange={(val) => setDraft({ ...draft, price: val })}
+              onLandOfficePriceChange={(val) => setDraft({ ...draft, landOfficePrice: val })}
+              canSaveStandalone={true}
+              savingStandalone={savingTransferPricing}
+              onSaveStandalone={() => void saveTransferPricing()}
+            />
           )}
           <p className="text-sm text-slate-600">รายการนี้ดูรายละเอียดได้ตามสิทธิ์เดิม รายการส่งมอบแล้วหรือยกเลิกแล้วไม่เปิดแก้ขั้นตอนจากฟอร์มนี้</p>
         </div>
