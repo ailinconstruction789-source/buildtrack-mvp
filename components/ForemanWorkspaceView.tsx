@@ -57,7 +57,7 @@ import {
   type ForemanDailyActivitySummary,
   type RoadblockReasonId,
 } from '@/lib/foremanDuty';
-import ForemanInspectionCalendar from './ForemanInspectionCalendar';
+import ForemanInspectionCalendar, { ForemanCalendarPopupReturnState } from './ForemanInspectionCalendar';
 import ForemanDailyActivityView from './ForemanDailyActivityView';
 import ForemanAdhocChatView from './ForemanAdhocChatView';
 import MeterStatusBadges from './MeterStatusBadges';
@@ -87,6 +87,9 @@ interface ForemanWorkspaceViewProps {
   fetchAllData?: () => Promise<void>;
   inspectionQueue?: any[];
   setSelectedGlobalProject?: (p: any) => void;
+  initialCalendarPopupReturnState?: ForemanCalendarPopupReturnState | null;
+  onSaveCalendarPopupReturnState?: (state: ForemanCalendarPopupReturnState) => void;
+  onConsumeCalendarPopupReturnState?: () => void;
 }
 
 export default function ForemanWorkspaceView({
@@ -114,18 +117,22 @@ export default function ForemanWorkspaceView({
   defectUpdates = [],
   contractors = [],
   setSelectedGlobalProject,
+  initialCalendarPopupReturnState = null,
+  onSaveCalendarPopupReturnState,
+  onConsumeCalendarPopupReturnState,
 }: ForemanWorkspaceViewProps) {
   // Check if current user has Owner role
   const isOwnerUser = isOwner || currentUserRole?.toLowerCase() === 'owner';
 
   // Main view mode: 'schedule' (งานตามแผน) | 'rework' (งานที่ต้องแก้ไข & Defect) | 'calendar' (ปฏิทินตรวจงานรายเดือน)
-  // 🌟 For Owner, default to 'calendar' as requested; for others, default to 'schedule'
+  // 🌟 If returning from calendar popup chat, restore 'calendar' tab directly; otherwise Owner defaults to 'calendar' and others to 'schedule'
   const [mainTab, setMainTab] = useState<'schedule' | 'activity' | 'rework' | 'calendar' | 'adhoc_chat'>(() => {
+    if (initialCalendarPopupReturnState?.mainTab) return initialCalendarPopupReturnState.mainTab;
     return isOwnerUser ? 'calendar' : 'schedule';
   });
 
   // Keep in sync if isOwnerUser resolves after initial mount
-  const hasInitializedTabRef = useRef(false);
+  const hasInitializedTabRef = useRef(Boolean(initialCalendarPopupReturnState?.mainTab));
   useEffect(() => {
     if (!hasInitializedTabRef.current && isOwnerUser) {
       setMainTab('calendar');
@@ -176,12 +183,20 @@ export default function ForemanWorkspaceView({
 
   // Selected foreman for filtering
   const [selectedForeman, setSelectedForeman] = useState<string>(() => {
+    if (
+      initialCalendarPopupReturnState?.selectedForeman &&
+      (!isForeman || initialCalendarPopupReturnState.selectedForeman === currentForemanName)
+    ) {
+      return initialCalendarPopupReturnState.selectedForeman;
+    }
     if (isForeman && currentForemanName) return currentForemanName;
     return 'all';
   });
 
   // Project filter
-  const [selectedProject, setSelectedProject] = useState<string>('all');
+  const [selectedProject, setSelectedProject] = useState<string>(
+    () => initialCalendarPopupReturnState?.projectFilter || 'all'
+  );
 
   // Schedule status tab filter: 'all' | 'pending' | 'updated' | 'roadblock'
   const [activeTab, setActiveTab] = useState<'all' | 'pending' | 'updated' | 'roadblock' | 'completed_early' | 'out_of_plan'>('all');
@@ -1981,6 +1996,16 @@ export default function ForemanWorkspaceView({
           onOpenDefectChat={onNavigateToDefectChat}
           onOpenAdhocChat={() => setMainTab('adhoc_chat')}
           onSelectPlot={onSelectPlot}
+          initialPopupReturnState={initialCalendarPopupReturnState}
+          onSavePopupReturnState={onSaveCalendarPopupReturnState ? (calState) => {
+            onSaveCalendarPopupReturnState({
+              ...calState,
+              sourceView: 'foreman-workspace',
+              projectFilter: selectedProject,
+              mainTab: 'calendar',
+            });
+          } : undefined}
+          onConsumePopupReturnState={onConsumeCalendarPopupReturnState}
         />
       )}
 

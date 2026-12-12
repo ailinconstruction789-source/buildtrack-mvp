@@ -9,10 +9,12 @@ import BillingCycleHeatmap from './Analytics/BillingCycleHeatmap';
 import ForemanInspectionCalendar from './ForemanInspectionCalendar';
 
 export default function OwnerAnalyticsDashboard({
-  projects, plots, taskTemplates, schedules: rawSchedules, defects, defectUpdates, allUpdatesRecord: rawAllUpdatesRecord, foremenList, latestUpdatesMap: rawLatestUpdatesMap, contractors, assignments, weatherInfo, qcSePerformance, onNavigateToTaskChat, onNavigateToDefectChat, onSelectPlot
+  projects, plots, taskTemplates, schedules: rawSchedules, defects, defectUpdates, allUpdatesRecord: rawAllUpdatesRecord, foremenList, latestUpdatesMap: rawLatestUpdatesMap, contractors, assignments, weatherInfo, qcSePerformance, onNavigateToTaskChat, onNavigateToDefectChat, onSelectPlot, initialCalendarPopupReturnState, onSaveCalendarPopupReturnState, onConsumeCalendarPopupReturnState
 }: any) {
 
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('all');
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(
+    () => initialCalendarPopupReturnState?.projectFilter || 'all'
+  );
 
   const activeProjectsList = useMemo(() => {
     return (projects || [])
@@ -1516,6 +1518,15 @@ export default function OwnerAnalyticsDashboard({
             onOpenTaskChat={onNavigateToTaskChat}
             onOpenDefectChat={onNavigateToDefectChat}
             onSelectPlot={onSelectPlot}
+            initialPopupReturnState={initialCalendarPopupReturnState}
+            onSavePopupReturnState={onSaveCalendarPopupReturnState ? (calState) => {
+              onSaveCalendarPopupReturnState({
+                ...calState,
+                sourceView: 'reports',
+                projectFilter: selectedProjectId,
+              });
+            } : undefined}
+            onConsumePopupReturnState={onConsumeCalendarPopupReturnState}
             title="ปฏิทินตรวจสอบการเข้างานของโฟร์แมนประจำเดือน (Foreman Inspection Audit)"
           />
         </div>

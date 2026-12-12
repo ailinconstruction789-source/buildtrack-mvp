@@ -55,6 +55,7 @@ const ExecutiveAnalytics = dynamic(() => import('@/components/ExecutiveAnalytics
 const MasterGanttChart = dynamic(() => import('@/components/MasterGanttChart'));
 const PlannerScoringDashboard = dynamic(() => import('@/components/PlannerScoringDashboard'));
 const ForemanWorkspaceView = dynamic(() => import('@/components/ForemanWorkspaceView'));
+import type { ForemanCalendarPopupReturnState } from '@/components/ForemanInspectionCalendar';
 const SalesKanban = dynamic(() => import('@/components/sales/SalesKanban'));
 const SalesDashboardExcelStyle = dynamic(() => import('@/components/sales/SalesDashboardExcelStyle'));
 const DailyVisitsScheduleView = dynamic(() => import('@/components/sales/DailyVisitsScheduleView'));
@@ -294,6 +295,28 @@ export default function ConstructionApp() {
   }, []);
   const [taskReturnView, setTaskReturnView] = useState('house-detail');
   const [defectReturnView, setDefectReturnView] = useState('dashboard');
+  const [calendarPopupReturnState, setCalendarPopupReturnState] = useState<ForemanCalendarPopupReturnState | null>(null);
+
+  const handleSaveCalendarPopupReturnState = useCallback((state: ForemanCalendarPopupReturnState) => {
+    setCalendarPopupReturnState({ ...state, readyToRestore: false });
+  }, []);
+
+  const handleConsumeCalendarPopupReturnState = useCallback(() => {
+    setCalendarPopupReturnState(null);
+  }, []);
+
+  useEffect(() => {
+    if (!calendarPopupReturnState) return;
+    if (view === 'task-progress' || view === 'defect-progress') {
+      if (!calendarPopupReturnState.readyToRestore) {
+        setCalendarPopupReturnState(prev => (prev ? { ...prev, readyToRestore: true } : null));
+      }
+      return;
+    }
+    if (view !== calendarPopupReturnState.sourceView) {
+      setCalendarPopupReturnState(null);
+    }
+  }, [view, calendarPopupReturnState]);
   const [activeHouseTab, setActiveHouseTab] = useState('construction');
   const [selectedDefect, setSelectedDefect] = useState<any>(null);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(true);
@@ -3730,12 +3753,12 @@ export default function ConstructionApp() {
                  )}
                  {view === 'task-progress' && (
                     <button onClick={() => setView(taskReturnView)} className="text-sm font-bold text-slate-500 hover:text-blue-600 flex items-center gap-1.5 hover:-translate-x-1 transition-transform">
-                       <ArrowLeft size={16}/> BACK TO {taskReturnView === 'foreman-workspace' ? 'FOREMAN WORKSPACE' : taskReturnView === 'daily-activities' ? 'DAILY ACTIVITIES' : taskReturnView === 'global-feed' ? 'LIVE FEED' : taskReturnView === 'dashboard' ? 'DASHBOARD' : 'PLOT'}
+                       <ArrowLeft size={16}/> BACK TO {taskReturnView === 'foreman-workspace' ? 'FOREMAN WORKSPACE' : taskReturnView === 'reports' ? 'REPORTS' : taskReturnView === 'daily-activities' ? 'DAILY ACTIVITIES' : taskReturnView === 'global-feed' ? 'LIVE FEED' : taskReturnView === 'dashboard' ? 'DASHBOARD' : 'PLOT'}
                     </button>
                  )}
                  {view === 'defect-progress' && (
                     <button onClick={() => setView(defectReturnView || 'house-detail')} className="text-sm font-bold text-slate-500 hover:text-blue-600 flex items-center gap-1.5 hover:-translate-x-1 transition-transform">
-                       <ArrowLeft size={16}/> BACK TO {defectReturnView === 'foreman-workspace' ? 'FOREMAN WORKSPACE' : defectReturnView === 'daily-activities' ? 'DAILY ACTIVITIES' : defectReturnView === 'global-feed' ? 'LIVE FEED' : defectReturnView === 'dashboard' ? 'DASHBOARD' : 'PLOT'}
+                       <ArrowLeft size={16}/> BACK TO {defectReturnView === 'foreman-workspace' ? 'FOREMAN WORKSPACE' : defectReturnView === 'reports' ? 'REPORTS' : defectReturnView === 'daily-activities' ? 'DAILY ACTIVITIES' : defectReturnView === 'global-feed' ? 'LIVE FEED' : defectReturnView === 'dashboard' ? 'DASHBOARD' : 'PLOT'}
                     </button>
                  )}
               </div>
@@ -4471,6 +4494,13 @@ export default function ConstructionApp() {
                     setTaskReturnView('foreman-workspace');
                     setView('task-progress');
                   }}
+                  initialCalendarPopupReturnState={
+                    calendarPopupReturnState?.readyToRestore && calendarPopupReturnState.sourceView === 'foreman-workspace'
+                      ? calendarPopupReturnState
+                      : null
+                  }
+                  onSaveCalendarPopupReturnState={handleSaveCalendarPopupReturnState}
+                  onConsumeCalendarPopupReturnState={handleConsumeCalendarPopupReturnState}
                 />
               )}
               {/* 🏢 View: Dashboard */}
@@ -5102,6 +5132,13 @@ export default function ConstructionApp() {
                           setDefectReturnView('reports');
                           setView('defect-progress');
                         }}
+                        initialCalendarPopupReturnState={
+                          calendarPopupReturnState?.readyToRestore && calendarPopupReturnState.sourceView === 'reports'
+                            ? calendarPopupReturnState
+                            : null
+                        }
+                        onSaveCalendarPopupReturnState={handleSaveCalendarPopupReturnState}
+                        onConsumeCalendarPopupReturnState={handleConsumeCalendarPopupReturnState}
                       />
                       {(isAdmin || isOwner || isProjectPlanner || isSiteEngineer) && (
                         <ExecutiveAnalytics

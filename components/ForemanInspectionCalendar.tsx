@@ -43,6 +43,26 @@ import {
   type ForemanDayOffPlanItem,
 } from '@/lib/foremanDuty';
 
+export interface ForemanCalendarPopupReturnState {
+  sourceView: 'foreman-workspace' | 'reports';
+  year: number;
+  month: number;
+  dateStr: string;
+  selectedForeman: string;
+  selectedDayForeman: string;
+  dayTaskStatusFilter: 'all' | 'updated' | 'roadblock' | 'pending' | 'completed_early' | 'off_plan';
+  dayTaskSearch: string;
+  scrollTop?: number;
+  projectFilter?: string;
+  mainTab?: 'schedule' | 'activity' | 'rework' | 'calendar' | 'adhoc_chat';
+  readyToRestore?: boolean;
+}
+
+export type ForemanCalendarPopupSnapshot = Omit<
+  ForemanCalendarPopupReturnState,
+  'sourceView' | 'projectFilter' | 'mainTab' | 'readyToRestore'
+>;
+
 interface ForemanInspectionCalendarProps {
   plots: any[];
   taskTemplates: any[];
@@ -61,6 +81,9 @@ interface ForemanInspectionCalendarProps {
   onOpenDefectChat?: (plot: any, defect: any) => void;
   onOpenAdhocChat?: (item: ForemanDayOffPlanItem, plot?: any) => void;
   onSelectPlot?: (plot: any) => void;
+  initialPopupReturnState?: ForemanCalendarPopupReturnState | null;
+  onSavePopupReturnState?: (state: ForemanCalendarPopupSnapshot) => void;
+  onConsumePopupReturnState?: () => void;
   snapshots?: any[];
   title?: string;
   compact?: boolean;
@@ -90,6 +113,9 @@ export default function ForemanInspectionCalendar({
   onOpenDefectChat,
   onOpenAdhocChat,
   onSelectPlot,
+  initialPopupReturnState = null,
+  onSavePopupReturnState,
+  onConsumePopupReturnState,
   snapshots = EMPTY_SNAPSHOTS,
   projectName,
   title = 'ปฏิทินตรวจสอบการเข้างานของโฟร์แมน (Owner Audit Calendar)',
@@ -104,12 +130,12 @@ export default function ForemanInspectionCalendar({
     return `${y}-${m}-${d}`;
   }, [now]);
 
-  // Year & Month state
-  const [currentYear, setCurrentYear] = useState<number>(now.getFullYear());
-  const [currentMonth, setCurrentMonth] = useState<number>(now.getMonth() + 1); // 1-12
+  // Year & Month state (restores month/year if returning from task/defect chat)
+  const [currentYear, setCurrentYear] = useState<number>(() => initialPopupReturnState?.year ?? now.getFullYear());
+  const [currentMonth, setCurrentMonth] = useState<number>(() => initialPopupReturnState?.month ?? (now.getMonth() + 1)); // 1-12
 
   // Internal foreman filter with React 18/19 useTransition (prevents blocking Main Thread during selection)
-  const [internalForeman, setInternalForeman] = useState<string>(propForeman || 'all');
+  const [internalForeman, setInternalForeman] = useState<string>(() => propForeman || initialPopupReturnState?.selectedForeman || 'all');
   const activeForeman = propForeman !== undefined ? propForeman : internalForeman;
   const [isPendingForeman, startTransition] = useTransition();
 
@@ -120,17 +146,30 @@ export default function ForemanInspectionCalendar({
     });
   };
 
-  // Selected Day Modal for Drill-down
-  const [selectedDayDetail, setSelectedDayDetail] = useState<DayInspectionCompliance | null>(null);
-  const [selectedDayForeman, setSelectedDayForeman] = useState<string>('all');
-  const [dayTaskSearch, setDayTaskSearch] = useState<string>('');
-  const [dayTaskStatusFilter, setDayTaskStatusFilter] = useState<'all' | 'updated' | 'roadblock' | 'pending' | 'completed_early' | 'off_plan'>('all');
+  // Selected Day Modal for Drill-down (keyed by dateStr so reopened popup always shows live fresh data)
+  const [selectedDayDate, setSelectedDayDate] = useState<string | null>(() => initialPopupReturnState?.dateStr || null);
+  const [selectedDayForeman, setSelectedDayForeman] = useState<string>(() => initialPopupReturnState?.selectedDayForeman || 'all');
+  const [dayTaskSearch, setDayTaskSearch] = useState<string>(() => initialPopupReturnState?.dayTaskSearch || '');
+  const [dayTaskStatusFilter, setDayTaskStatusFilter] = useState<'all' | 'updated' | 'roadblock' | 'pending' | 'completed_early' | 'off_plan'>(
+    () => initialPopupReturnState?.dayTaskStatusFilter || 'all'
+  );
+  const modalScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const pendingScrollTopRef = React.useRef<number | null>(
+    typeof initialPopupReturnState?.scrollTop === 'number' ? initialPopupReturnState.scrollTop : null
+  );
+  const hasConsumedInitialReturnRef = React.useRef<boolean>(false);
 
   const handleOpenDayDetail = (day: DayInspectionCompliance) => {
+    pendingScrollTopRef.current = null;
     setSelectedDayForeman('all');
     setDayTaskSearch('');
     setDayTaskStatusFilter('all');
-    setSelectedDayDetail(day);
+    setSelectedDayDate(day.date);
+  };
+
+  const handleCloseDayDetail = () => {
+    pendingScrollTopRef.current = null;
+    setSelectedDayDate(null);
   };
 
   // Loaded monthly snapshots and fetch state
@@ -504,6 +543,50 @@ export default function ForemanInspectionCalendar({
     setCurrentMonth(now.getMonth() + 1);
   };
 
+  // Derive live day detail for the open popup so returning from chat immediately reflects fresh updates
+  const selectedDayDetail = useMemo<DayInspectionCompliance | null>(() => {
+    if (!selectedDayDate) return null;
+    return monthlyData.days.find(d => d.date === selectedDayDate) || null;
+  }, [selectedDayDate, monthlyData.days]);
+
+  // Restore scroll position & mark initialPopupReturnState consumed once popup renders
+  useEffect(() => {
+    if (!initialPopupReturnState || hasConsumedInitialReturnRef.current) return;
+    if (!selectedDayDetail) return;
+
+    hasConsumedInitialReturnRef.current = true;
+    const savedScrollTop = pendingScrollTopRef.current;
+    if (typeof savedScrollTop === 'number' && savedScrollTop > 0) {
+      const raf = typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame(() => {
+            if (modalScrollRef.current) {
+              modalScrollRef.current.scrollTop = savedScrollTop;
+            }
+            pendingScrollTopRef.current = null;
+          })
+        : null;
+      if (raf === null && modalScrollRef.current) {
+        modalScrollRef.current.scrollTop = savedScrollTop;
+        pendingScrollTopRef.current = null;
+      }
+    }
+    onConsumePopupReturnState?.();
+  }, [initialPopupReturnState, selectedDayDetail, onConsumePopupReturnState]);
+
+  const capturePopupReturnState = () => {
+    if (!onSavePopupReturnState || !selectedDayDate) return;
+    onSavePopupReturnState({
+      year: currentYear,
+      month: currentMonth,
+      dateStr: selectedDayDate,
+      selectedForeman: activeForeman,
+      selectedDayForeman,
+      dayTaskStatusFilter,
+      dayTaskSearch,
+      scrollTop: modalScrollRef.current?.scrollTop || 0,
+    });
+  };
+
   // Tasks for selected day detail drill-down
   const dayTasks: ForemanDailyTask[] = selectedDayDetail?.tasks || [];
 
@@ -677,7 +760,8 @@ export default function ForemanInspectionCalendar({
       const defectId = task.defect_id || String(task.task_template_id || '').replace(/^handover:/, '');
       const targetDefect = task.defectObj || (defects || []).find((d: any) => String(d.id) === String(defectId));
       if (targetDefect) {
-        setSelectedDayDetail(null);
+        capturePopupReturnState();
+        handleCloseDayDetail();
         onOpenDefectChat(plot, targetDefect);
         return;
       }
@@ -690,7 +774,8 @@ export default function ForemanInspectionCalendar({
         task_order: task.task_order || 1,
         house_type_id: task.house_type_id,
       };
-    setSelectedDayDetail(null);
+    capturePopupReturnState();
+    handleCloseDayDetail();
     onOpenTaskChat(plot, targetTaskTemplate);
   };
 
@@ -713,17 +798,18 @@ export default function ForemanInspectionCalendar({
           task_order: 1,
           house_type_id: plot.house_type_id,
         };
-      setSelectedDayDetail(null);
+      capturePopupReturnState();
+      handleCloseDayDetail();
       onOpenTaskChat(plot, targetTaskTemplate);
       return;
     }
     if (onOpenAdhocChat) {
-      setSelectedDayDetail(null);
+      handleCloseDayDetail();
       onOpenAdhocChat(item, plot);
       return;
     }
     if (plot && onSelectPlot) {
-      setSelectedDayDetail(null);
+      handleCloseDayDetail();
       onSelectPlot(plot);
     }
   };
@@ -1201,7 +1287,7 @@ export default function ForemanInspectionCalendar({
                 </p>
               </div>
               <button
-                onClick={() => setSelectedDayDetail(null)}
+                onClick={handleCloseDayDetail}
                 className="p-1.5 text-slate-400 hover:text-slate-600 rounded-xl hover:bg-slate-100 transition-all cursor-pointer shrink-0"
               >
                 <X size={20} />
@@ -1209,7 +1295,7 @@ export default function ForemanInspectionCalendar({
             </div>
 
             {/* Scrollable Body */}
-            <div className="overflow-y-auto custom-scrollbar pr-1 py-3 space-y-4 flex-1">
+            <div ref={modalScrollRef} className="overflow-y-auto custom-scrollbar pr-1 py-3 space-y-4 flex-1">
               {/* Day Stats Cards */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
                 <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200">
@@ -1621,7 +1707,7 @@ export default function ForemanInspectionCalendar({
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 shrink-0 bg-white flex-wrap">
               <button
                 type="button"
-                onClick={() => setSelectedDayDetail(null)}
+                onClick={handleCloseDayDetail}
                 className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition-all cursor-pointer"
               >
                 ปิด
@@ -1632,7 +1718,7 @@ export default function ForemanInspectionCalendar({
                   type="button"
                   onClick={() => {
                     const d = selectedDayDetail.date;
-                    setSelectedDayDetail(null);
+                    handleCloseDayDetail();
                     onViewDayActivity(d);
                   }}
                   className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white text-xs font-black rounded-xl shadow-xs transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
@@ -1647,7 +1733,7 @@ export default function ForemanInspectionCalendar({
                   type="button"
                   onClick={() => {
                     const d = selectedDayDetail.date;
-                    setSelectedDayDetail(null);
+                    handleCloseDayDetail();
                     onSelectDate(d);
                   }}
                   className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-black rounded-xl shadow-xs transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"

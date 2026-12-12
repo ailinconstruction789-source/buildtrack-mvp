@@ -253,4 +253,80 @@ describe('ForemanInspectionCalendar per-foreman progress, roadblock, and off-pla
     expect(screen.getByText('วันนี้ช่างประปาไม่เข้า')).toBeInTheDocument();
     expect(screen.queryByText('งานระบบไฟฟ้า (ช่างเข้าตอนบ่าย)')).not.toBeInTheDocument();
   });
+
+  it('saves popup state when opening task chat and restores the exact popup and filters on return', async () => {
+    let savedSnapshot: any = null;
+    const onOpenTaskChat = vi.fn();
+    const onSavePopupReturnState = vi.fn((snap) => {
+      savedSnapshot = snap;
+    });
+    const onConsumePopupReturnState = vi.fn();
+
+    const { unmount } = render(
+      <ForemanInspectionCalendar
+        plots={plots}
+        taskTemplates={taskTemplates}
+        schedules={schedules}
+        assignments={assignments}
+        allUpdatesRecord={allUpdatesRecord}
+        foremenList={[{ username: 'LEAB' }, { username: 'VIEW' }]}
+        projectName="ไอลิน6"
+        onOpenTaskChat={onOpenTaskChat}
+        onSavePopupReturnState={onSavePopupReturnState}
+      />
+    );
+
+    // 1. Open today's popup and select foreman LEAB + status filter "ติดปัญหา"
+    const todayBadge = await screen.findByText('วันนี้');
+    fireEvent.click(todayBadge.closest('div[class*="cursor-pointer"]') || todayBadge);
+    await screen.findByText('ผลการตรวจงานแยกตามโฟร์แมนในวันนี้:');
+
+    const leabCard = screen.getByText('โฟร์แมน: LEAB', { selector: 'p' }).closest('div[class*="rounded-xl"]') as HTMLElement;
+    fireEvent.click(leabCard);
+    fireEvent.click(screen.getByRole('button', { name: 'ติดปัญหา (1)' }));
+
+    // 2. Click into the task chat
+    fireEvent.click(screen.getByText('งานฉาบปูน'));
+
+    expect(onOpenTaskChat).toHaveBeenCalledTimes(1);
+    expect(onSavePopupReturnState).toHaveBeenCalledTimes(1);
+    expect(savedSnapshot).toMatchObject({
+      year: 2026,
+      month: 12,
+      dateStr: '2026-12-09',
+      selectedDayForeman: 'LEAB',
+      dayTaskStatusFilter: 'roadblock',
+      dayTaskSearch: '',
+    });
+
+    // 3. Simulate unmounting while in task chat, then returning with saved return state
+    unmount();
+
+    render(
+      <ForemanInspectionCalendar
+        plots={plots}
+        taskTemplates={taskTemplates}
+        schedules={schedules}
+        assignments={assignments}
+        allUpdatesRecord={allUpdatesRecord}
+        foremenList={[{ username: 'LEAB' }, { username: 'VIEW' }]}
+        projectName="ไอลิน6"
+        onOpenTaskChat={onOpenTaskChat}
+        initialPopupReturnState={{
+          ...savedSnapshot,
+          sourceView: 'foreman-workspace',
+          mainTab: 'calendar',
+          readyToRestore: true,
+        }}
+        onConsumePopupReturnState={onConsumePopupReturnState}
+      />
+    );
+
+    // Popup should immediately reopen on the same date with LEAB + roadblock filter active
+    expect(await screen.findByText('วันที่ 2026-12-09')).toBeInTheDocument();
+    expect(screen.getByText('[โฟร์แมน: LEAB]')).toBeInTheDocument();
+    expect(screen.getByText('งานฉาบปูน')).toBeInTheDocument();
+    expect(screen.queryByText('งานก่ออิฐ')).not.toBeInTheDocument();
+    expect(onConsumePopupReturnState).toHaveBeenCalledTimes(1);
+  });
 });
