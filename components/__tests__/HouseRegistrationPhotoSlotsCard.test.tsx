@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import HouseRegistrationPhotoSlotsCard from '@/components/HouseRegistrationPhotoSlotsCard';
 import { checkForemanHouseReg100Gate } from '@/lib/houseRegistration/houseRegistrationReadiness';
 
@@ -9,7 +9,7 @@ afterEach(() => {
 });
 
 describe('HouseRegistrationPhotoSlotsCard', () => {
-  it('renders 4 direction slots for aluminum task and displays Foreman 100% gate warning when missing', () => {
+  it('renders compact bar by default and opens 4-direction modal on click', () => {
     const gate = checkForemanHouseReg100Gate({
       isForeman: true,
       taskKind: 'aluminum_4_sides',
@@ -33,14 +33,24 @@ describe('HouseRegistrationPhotoSlotsCard', () => {
       />,
     );
 
+    // Compact bar shows warning immediately, modal is closed by default
+    expect(screen.getByRole('alert')).toHaveTextContent('กรุณาอัปโหลดรูปบ้านครบทั้ง 4 ทิศ');
+    expect(screen.queryByTestId('house-reg-photo-modal')).not.toBeInTheDocument();
+
+    // Clicking open button shows all 4 direction slots inside centered modal
+    fireEvent.click(screen.getByTestId('house-reg-open-modal-btn'));
+    expect(screen.getByTestId('house-reg-photo-modal')).toBeInTheDocument();
     expect(screen.getByTestId('house-reg-slot-front')).toBeInTheDocument();
     expect(screen.getByTestId('house-reg-slot-back')).toBeInTheDocument();
     expect(screen.getByTestId('house-reg-slot-left')).toBeInTheDocument();
     expect(screen.getByTestId('house-reg-slot-right')).toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent('กรุณาอัปโหลดรูปบ้านครบทั้ง 4 ทิศ');
+
+    // Closing modal hides it again
+    fireEvent.click(screen.getByRole('button', { name: 'เรียบร้อย' }));
+    expect(screen.queryByTestId('house-reg-photo-modal')).not.toBeInTheDocument();
   });
 
-  it('renders back_door slot for door installation task and shows completed-once notice', () => {
+  it('renders back_door slot inside modal and shows completed-once notice', () => {
     const existing = {
       plot_id: 'P1',
       project_name: 'ไอลิน 6',
@@ -80,12 +90,15 @@ describe('HouseRegistrationPhotoSlotsCard', () => {
         onPreviewImage={vi.fn()}
         isForeman={true}
         gateResult={gate}
-        isMobileLayout={false}
+        isMobileLayout={true}
       />,
     );
 
-    expect(screen.getByTestId('house-reg-slot-back_door')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByText('1/1 รูป')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('house-reg-open-modal-btn'));
+    expect(screen.getByTestId('house-reg-slot-back_door')).toBeInTheDocument();
     expect(screen.getByText(/หากงานถูกตีกลับ 95%/)).toBeInTheDocument();
   });
 });

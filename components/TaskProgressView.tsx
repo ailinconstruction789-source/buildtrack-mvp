@@ -221,9 +221,10 @@ const TaskProgressView = function TaskProgressView(props: TaskProgressViewProps)
 {view === 'task-progress' && selectedTask && selectedPlot && (
                    <div className="animate-in slide-in-from-right duration-300">
                        {/* 🌟 Header Section 🌟 */}
-                       <div className="bg-white rounded-2xl sm:rounded-[2.5rem] shadow-2xl border border-black/5 overflow-hidden flex flex-col h-[75vh] sm:h-[800px] relative border-b-8 border-b-blue-600">
-                            <header className={`${isMobileLayout ? 'p-4' : 'p-6 sm:p-10'} bg-slate-800 text-white flex justify-between items-center shrink-0`}>
-                                <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                       <div className={`bg-white rounded-2xl sm:rounded-[2.5rem] shadow-2xl border border-black/5 overflow-hidden flex flex-col ${isMobileLayout ? 'h-[75vh]' : 'h-[1400px]'} relative border-b-8 border-b-blue-600`}>
+                            <header className={`${isMobileLayout ? 'p-3.5 space-y-2.5' : 'p-5 sm:p-7 flex justify-between items-center gap-4'} bg-slate-800 text-white shrink-0`}>
+                                <div className="flex items-center justify-between gap-3 min-w-0">
+                                  <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
                                     <button 
                                       onClick={() => setView(taskReturnView || 'house-detail')}
                                       className="p-2 sm:px-4 sm:py-2.5 bg-white/10 hover:bg-white/20 active:scale-95 text-white rounded-xl sm:rounded-2xl flex items-center gap-1.5 transition-all text-xs sm:text-sm font-bold border border-white/10 shrink-0 shadow-sm"
@@ -233,26 +234,45 @@ const TaskProgressView = function TaskProgressView(props: TaskProgressViewProps)
                                        <span className="hidden sm:inline">ย้อนกลับ</span>
                                     </button>
                                     <div className="min-w-0">
-                                        <h1 className={`${isMobileLayout ? 'text-lg' : 'text-2xl sm:text-4xl'} font-bold text-white leading-tight mb-1 sm:mb-2 italic uppercase tracking-tight truncate`}>{selectedTask.task_name}</h1>
-                                        <p className="text-[10px] sm:text-sm text-slate-400 font-bold uppercase tracking-widest">Plot {selectedPlot.id} / Task {selectedTask.task_order}</p>
-                                        {qcResolution?.inspectionMethod === 'form_v2' && (
+                                        <h1 className={`${isMobileLayout ? 'text-sm leading-snug line-clamp-2' : 'text-2xl sm:text-3xl leading-tight truncate'} font-bold text-white mb-0.5 sm:mb-1 italic uppercase tracking-tight`}>{selectedTask.task_name}</h1>
+                                        <p className="text-[10px] sm:text-xs text-slate-400 font-bold uppercase tracking-widest">Plot {selectedPlot.id} / Task {selectedTask.task_order}</p>
+                                        {!isMobileLayout && qcResolution?.inspectionMethod === 'form_v2' && (
                                           <div className="flex items-center gap-2 mt-1">
                                             {qcResolution.state === 'form_v2_ready' ? (
-                                              <span className="bg-purple-500/20 text-purple-300 border border-purple-400/30 text-[9px] sm:text-[10px] px-2 py-0.5 rounded-full font-bold flex items-center gap-1">
+                                              <span className="bg-purple-500/20 text-purple-300 border border-purple-400/30 text-[10px] px-2.5 py-0.5 rounded-full font-bold inline-flex items-center gap-1">
                                                 <span>📋 QC ฟอร์มใหม่ {qcResolution.formTemplate ? `(${qcResolution.formTemplate.title})` : ''}</span>
                                                 {qcResolution.isLocked && <span title="ล็อกเวอร์ชันตรวจแล้ว">🔒</span>}
                                               </span>
                                             ) : qcResolution.state === 'incomplete_config' ? (
-                                              <span className="bg-amber-500/20 text-amber-300 border border-amber-400/30 text-[9px] sm:text-[10px] px-2 py-0.5 rounded-full font-bold flex items-center gap-1">
+                                              <span className="bg-amber-500/20 text-amber-300 border border-amber-400/30 text-[10px] px-2.5 py-0.5 rounded-full font-bold inline-flex items-center gap-1">
                                                 ⚠️ ยังตั้งค่าไม่ครบ
                                               </span>
                                             ) : null}
                                           </div>
                                         )}
                                     </div>
+                                  </div>
+
+                                  {isMobileLayout && (
+                                    <div className="text-2xl font-bold text-blue-400 italic tracking-tighter shrink-0">
+                                      {!hasCurrentHistory ? '—' : isTaskCompleted ? <CheckCircle size={26} className="text-green-400 inline-block"/> : `${progressValue}%`}
+                                    </div>
+                                  )}
                                 </div>
                                
-                               <div className="flex items-center gap-4">
+                               <div className={`flex items-center flex-wrap ${isMobileLayout ? 'gap-1.5' : 'gap-2.5 shrink-0'}`}>
+                                 {isMobileLayout && qcResolution?.inspectionMethod === 'form_v2' && (
+                                   qcResolution.state === 'form_v2_ready' ? (
+                                     <span className="bg-purple-500/20 text-purple-200 border border-purple-400/30 text-[10px] px-2 py-1 rounded-lg font-bold inline-flex items-center gap-1 max-w-full">
+                                       <span className="truncate">📋 QC ฟอร์มใหม่ {qcResolution.formTemplate ? `(${qcResolution.formTemplate.title})` : ''}</span>
+                                       {qcResolution.isLocked && <span title="ล็อกเวอร์ชันตรวจแล้ว">🔒</span>}
+                                     </span>
+                                   ) : qcResolution.state === 'incomplete_config' ? (
+                                     <span className="bg-amber-500/20 text-amber-300 border border-amber-400/30 text-[10px] px-2 py-1 rounded-lg font-bold inline-flex items-center gap-1">
+                                       ⚠️ ยังตั้งค่าไม่ครบ
+                                     </span>
+                                   ) : null
+                                 )}
                                  {qcResolution?.latestInspection && qcResolution.latestInspection.document_status !== 'draft' && (
                                      <button
                                        onClick={() => {
@@ -270,14 +290,16 @@ const TaskProgressView = function TaskProgressView(props: TaskProgressViewProps)
                                       <Printer size={16}/> ส่งออกรูปตั้งเบิก
                                     </button>
                                  )}
-                                 <div className={`${isMobileLayout ? 'text-3xl' : 'text-5xl sm:text-6xl'} font-bold text-blue-400 italic tracking-tighter`}>{!hasCurrentHistory ? '—' : isTaskCompleted ? <CheckCircle size={isMobileLayout?32:48} className="text-green-400 inline-block"/> : `${progressValue}%`}</div>
+                                 {!isMobileLayout && (
+                                   <div className="text-4xl sm:text-5xl font-bold text-blue-400 italic tracking-tighter mr-2">{!hasCurrentHistory ? '—' : isTaskCompleted ? <CheckCircle size={44} className="text-green-400 inline-block"/> : `${progressValue}%`}</div>
+                                 )}
                                  {/* 🌟 ปุ่ม Punch List / Defect แยกหน้าต่างแบบมีรูปภาพ */}
                                  {['QC', 'Foreman', 'Site Engineer', 'Admin', 'Owner'].includes(currentUserRole) && (
                                     <button 
                                        onClick={() => setDefectModal({ isOpen: true, task: selectedTask, plotId: selectedPlot.id })}
-                                       className={`ml-3 sm:ml-6 bg-rose-600 hover:bg-rose-700 text-white font-bold flex items-center gap-1.5 shadow-md border border-rose-500 transition-all ${isMobileLayout ? 'px-2.5 py-2 text-[10px] rounded-lg' : 'px-4 py-3 text-sm rounded-xl'}`}
+                                       className={`bg-rose-600 hover:bg-rose-700 text-white font-bold flex items-center gap-1.5 shadow-md border border-rose-500 transition-all ${isMobileLayout ? 'px-2.5 py-1.5 text-[10px] rounded-lg' : 'px-3.5 py-2.5 text-xs sm:text-sm rounded-xl'}`}
                                     >
-                                       <ShieldAlert size={isMobileLayout ? 14 : 18} />
+                                       <ShieldAlert size={isMobileLayout ? 13 : 16} />
                                        <span className="hidden sm:inline">แจ้งซ่อม (Defect)</span>
                                        <span className="inline sm:hidden">แจ้งซ่อม</span>
                                        {defects.filter(d => d.plot_id === selectedPlot.id && d.task_id === selectedTask.id && d.status === 'pending').length > 0 && (
@@ -291,7 +313,7 @@ const TaskProgressView = function TaskProgressView(props: TaskProgressViewProps)
                                  {historyReady && isAdmin && updates.length > 0 && handleAdminUndoLatest && (
                                     <button 
                                        onClick={() => handleAdminUndoLatest(selectedTask.id, selectedPlot.id)}
-                                       className={`bg-orange-500 hover:bg-orange-600 text-white font-bold flex items-center gap-1.5 shadow-md border border-orange-400 transition-all ${isMobileLayout ? 'ml-2 px-2.5 py-2 text-[10px] rounded-lg' : 'ml-3 px-4 py-3 text-sm rounded-xl'}`}
+                                       className={`bg-orange-500 hover:bg-orange-600 text-white font-bold flex items-center gap-1.5 shadow-md border border-orange-400 transition-all ${isMobileLayout ? 'px-2.5 py-1.5 text-[10px] rounded-lg' : 'px-3.5 py-2.5 text-xs sm:text-sm rounded-xl'}`}
                                     >
                                        <span className="hidden sm:inline">แอดมิน: ย้อนสถานะล่าสุด (Undo)</span>
                                        <span className="inline sm:hidden">Undo ล่าสุด</span>
@@ -300,7 +322,7 @@ const TaskProgressView = function TaskProgressView(props: TaskProgressViewProps)
                                  {historyReady && isAdmin && progressValue > 0 && handleAdminResetToZero && (
                                     <button 
                                        onClick={() => handleAdminResetToZero(selectedTask.id, selectedPlot.id)}
-                                       className={`bg-rose-500 hover:bg-rose-600 text-white font-bold flex items-center gap-1.5 shadow-md border border-rose-400 transition-all ${isMobileLayout ? 'ml-2 px-2.5 py-2 text-[10px] rounded-lg' : 'ml-2 px-4 py-3 text-sm rounded-xl'}`}
+                                       className={`bg-rose-500 hover:bg-rose-600 text-white font-bold flex items-center gap-1.5 shadow-md border border-rose-400 transition-all ${isMobileLayout ? 'px-2.5 py-1.5 text-[10px] rounded-lg' : 'px-3.5 py-2.5 text-xs sm:text-sm rounded-xl'}`}
                                     >
                                        <span className="hidden sm:inline">แอดมิน: รีเซ็ตงาน (0%)</span>
                                        <span className="inline sm:hidden">Reset 0%</span>
@@ -317,7 +339,7 @@ const TaskProgressView = function TaskProgressView(props: TaskProgressViewProps)
                               </div>
                            )}
 
-                           <main className={`flex-1 overflow-y-auto ${isMobileLayout ? 'p-3 pb-32 space-y-3' : 'p-4 sm:px-8 sm:pt-8 sm:pb-[280px] space-y-4 sm:space-y-6'} bg-slate-50/50`}>
+                           <main className={`flex-1 overflow-y-auto ${isMobileLayout ? 'p-3 pb-32 space-y-3' : 'p-4 sm:px-8 sm:py-8 space-y-4 sm:space-y-6'} bg-slate-50/50`}>
                                  {mergeTaskUpdatesWithQCInspections(
                                    hasCurrentHistory ? updates : [],
                                    qcResolution?.allInspections || (qcResolution?.latestInspection ? [qcResolution.latestInspection] : []),
@@ -428,7 +450,7 @@ const TaskProgressView = function TaskProgressView(props: TaskProgressViewProps)
                             </main>
                            
                            {/* 🏡 🌟 Chat Input 🌟 */}
-                           <footer className={`absolute bottom-0 left-0 right-0 bg-white/95 backdrop-blur-xl border-t border-black/5 ${isMobileLayout ? 'p-3' : 'p-4 sm:p-6'} shadow-[0_-10px_20px_rgba(0,0,0,0.05)] z-20`}>
+                           <footer className={`${isMobileLayout ? 'absolute bottom-0 left-0 right-0 p-3' : 'shrink-0 p-4 sm:p-6'} bg-white/95 backdrop-blur-xl border-t border-black/5 shadow-[0_-10px_20px_rgba(0,0,0,0.05)] z-20`}>
                                {!historyReady && (
                                  <div role={historyState.key === selectionKey && historyState.status === 'error' ? 'alert' : 'status'} className="mb-2 flex items-center justify-center gap-2 text-xs font-bold text-slate-600">
                                    {historyState.key === selectionKey && historyState.status === 'error' ? <>โหลดประวัติไม่สำเร็จ กรุณาลองอีกครั้ง <button onClick={() => setHistoryRetry(value => value + 1)} className="rounded-lg bg-blue-50 px-3 py-2 text-blue-700">ลองใหม่</button></> : <><Loader2 size={16} className="animate-spin" /> กำลังโหลดประวัติงาน</>}
