@@ -10,9 +10,17 @@ import { supabase } from '@/lib/supabase';
 import { fetchSalesWithoutLimit } from '@/lib/sales/fetchWithoutLimit';
 import { normalizeSalesOwner } from '@/lib/salesNames';
 import { getLeadStage } from '@/lib/sales/leadStage';
+import { getDeviceSwrMemory, readDeviceSwrCache, writeDeviceSwrCache } from '@/lib/cache/deviceSwrCache';
+
+interface SalesKpiCachePayload {
+  leads: any[];
+  sales: any[];
+}
 
 interface Props {
   currentUser?: {
+    id?: string | number;
+    authUserId?: string;
     username?: string;
     displayName?: string;
     role?: string;
@@ -96,10 +104,16 @@ export default function SalesKpiMasterDashboard({
   const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth() + 1); // 1-12
   const [activeTab, setActiveTab] = useState<string>('overview'); // 'overview' | 'BELL' | 'PIEW' | 'YING' | 'NOOK' | 'FIELD'
 
-  // 📦 Data state
-  const [leads, setLeads] = useState<any[]>([]);
-  const [sales, setSales] = useState<any[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  // 📦 Data state (hydrated immediately from per-device SWR cache if present)
+  const cacheUserScope = String(currentUser?.authUserId || currentUser?.id || currentUser?.username || 'default');
+  const initialKpiCache = useMemo(
+    () => getDeviceSwrMemory<SalesKpiCachePayload>('sales_kpi_master', cacheUserScope, 'all'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const [leads, setLeads] = useState<any[]>(() => initialKpiCache?.data.leads ?? []);
+  const [sales, setSales] = useState<any[]>(() => initialKpiCache?.data.sales ?? []);
+  const [isLoading, setIsLoading] = useState<boolean>(() => !initialKpiCache);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
@@ -164,7 +178,7 @@ export default function SalesKpiMasterDashboard({
     };
   }, [selectedYear, selectedMonth, storageKey]);
 
-  // Fetch real-time sales & leads
+  // Fetch real-time sales & leads (Stale-While-Revalidate with Memory + IndexedDB device cache)
   const fetchData = useCallback(async (fresh = false) => {
     if (fresh) setIsRefreshing(true);
     else setIsLoading(true);
@@ -174,19 +188,37 @@ export default function SalesKpiMasterDashboard({
         fetchSalesWithoutLimit('leads', { orderBy: 'created_at', ascending: false }),
         fetchSalesWithoutLimit('sales', { orderBy: 'created_at', ascending: false })
       ]);
-      setLeads(leadsData || []);
-      setSales(salesData || []);
+      const nextPayload: SalesKpiCachePayload = {
+        leads: leadsData || [],
+        sales: salesData || [],
+      };
+      setLeads(nextPayload.leads);
+      setSales(nextPayload.sales);
+      await writeDeviceSwrCache('sales_kpi_master', cacheUserScope, 'all', nextPayload);
     } catch (err) {
       console.error('Error fetching KPI data:', err);
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
     }
-  }, []);
+  }, [cacheUserScope]);
 
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    let cancelled = false;
+    void (async () => {
+      const cached = await readDeviceSwrCache<SalesKpiCachePayload>('sales_kpi_master', cacheUserScope, 'all');
+      if (cancelled) return;
+      if (cached) {
+        setLeads(cached.data.leads);
+        setSales(cached.data.sales);
+        setIsLoading(false);
+        void fetchData(true);
+      } else {
+        void fetchData(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [fetchData, cacheUserScope]);
 
   // 📊 Calculate KPI metrics for a staff member in the selected month & year
   const getAgentMetrics = useCallback((agentId: string) => {

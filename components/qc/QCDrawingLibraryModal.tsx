@@ -11,6 +11,7 @@ import {
 import { supabase } from '@/lib/supabase';
 import { QCReferenceDrawing, QCGarageOrientation } from '@/types/qc.types';
 import QCMasterPlanViewportModal from './QCMasterPlanViewportModal';
+import { appAlert, appConfirm } from '@/lib/ui/appDialog';
 
 export type DrawingUploadScope = 'house_type' | 'project_plan' | 'common' | 'plot';
 
@@ -170,12 +171,12 @@ export default function QCDrawingLibraryModal({
     const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
 
     if (!isPdf && !isImage) {
-      alert('รองรับเฉพาะไฟล์รูปภาพ (PNG, JPG, WebP) หรือเอกสาร PDF เท่านั้นครับ');
+      appAlert('รองรับเฉพาะไฟล์รูปภาพ (PNG, JPG, WebP) หรือเอกสาร PDF เท่านั้นครับ');
       return;
     }
 
     if (file.size > 25 * 1024 * 1024) {
-      alert('ไฟล์มีขนาดใหญ่เกิน 25 MB กรุณาลดขนาดไฟล์ก่อนอัปโหลด');
+      appAlert('ไฟล์มีขนาดใหญ่เกิน 25 MB กรุณาลดขนาดไฟล์ก่อนอัปโหลด');
       return;
     }
 
@@ -210,7 +211,7 @@ export default function QCDrawingLibraryModal({
       }
     } catch (err: any) {
       console.error('File upload error:', err);
-      alert(`อัปโหลดไฟล์ไม่สำเร็จ: ${err?.message || 'Unknown error'}`);
+      appAlert(`อัปโหลดไฟล์ไม่สำเร็จ: ${err?.message || 'Unknown error'}`);
     } finally {
       setUploadingFile(false);
     }
@@ -219,22 +220,22 @@ export default function QCDrawingLibraryModal({
   // Save Drawing to DB
   const handleSaveDrawing = async (continueOppositeSide: boolean = false) => {
     if (!drawingNumber.trim() || !drawingTitle.trim() || !fileUrl.trim()) {
-      alert('กรุณาอัปโหลดไฟล์แบบแปลน และระบุเลขที่แบบ + ชื่อแบบให้ครบถ้วนครับ');
+      appAlert('กรุณาอัปโหลดไฟล์แบบแปลน และระบุเลขที่แบบ + ชื่อแบบให้ครบถ้วนครับ');
       return;
     }
 
     if (associatedScope === 'house_type' && !houseTypeId) {
-      alert('กรุณาเลือกแบบบ้านที่ใช้งานกับแบบนี้ครับ');
+      appAlert('กรุณาเลือกแบบบ้านที่ใช้งานกับแบบนี้ครับ');
       return;
     }
 
     if (associatedScope === 'project_plan' && !selectedProjectName) {
-      alert('กรุณาเลือกโครงการสำหรับผังรวมนี้ครับ');
+      appAlert('กรุณาเลือกโครงการสำหรับผังรวมนี้ครับ');
       return;
     }
 
     if (associatedScope === 'plot' && !plotId) {
-      alert('กรุณาเลือกแปลงบ้านสำหรับแบบเฉพาะแปลงนี้ครับ');
+      appAlert('กรุณาเลือกแปลงบ้านสำหรับแบบเฉพาะแปลงนี้ครับ');
       return;
     }
 
@@ -313,14 +314,14 @@ export default function QCDrawingLibraryModal({
         setGarageOrientation('standard');
       }
     } catch (err: any) {
-      alert(err.message || 'บันทึกแบบอ้างอิงไม่สำเร็จ');
+      appAlert(err.message || 'บันทึกแบบอ้างอิงไม่สำเร็จ');
     } finally {
       setLoading(false);
     }
   };
 
   const handleRetireDrawing = async (draw: QCReferenceDrawing) => {
-    if (!confirm(`ต้องการลบ/ปิดใช้งานแบบ "${draw.title} (${draw.drawing_number})" ใช่หรือไม่?`)) return;
+    if (!(await appConfirm(`ต้องการลบ/ปิดใช้งานแบบ "${draw.title} (${draw.drawing_number})" ใช่หรือไม่?`))) return;
     setLoading(true);
     try {
       const { error } = await supabase
@@ -331,7 +332,7 @@ export default function QCDrawingLibraryModal({
       await fetchDrawings();
       if (onDrawingsChanged) onDrawingsChanged();
     } catch (err: any) {
-      alert(err.message || 'ลบแบบแปลนไม่สำเร็จ');
+      appAlert(err.message || 'ลบแบบแปลนไม่สำเร็จ');
     } finally {
       setLoading(false);
     }

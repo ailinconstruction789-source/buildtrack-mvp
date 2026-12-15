@@ -1,9 +1,684 @@
 import { supabase } from '@/lib/supabase';
 import { readTrustedActor } from '@/lib/auth/trustedActor';
 
-export type DemoCellKind = 'plot' | 'road' | 'earthwork' | 'fence' | 'drainage' | 'water' | 'electric' | 'pole' | 'walkway';
-export interface DemoCell { id: string; x: number; y: number; kind: DemoCellKind }
-export interface DemoLayout { version: 1; cols: 24; rows: 16; cells: DemoCell[] }
+export type DemoGridCellType =
+  | 'plot'
+  | 'road'
+  | 'park'
+  | 'fence-h'
+  | 'fence-v'
+  | 'infra-h'
+  | 'infra-v'
+  | 'sidewalk-h'
+  | 'sidewalk-v'
+  | 'drainage-h'
+  | 'drainage-v'
+  | 'manhole';
+export type SidewalkWidthM = 0.85 | 1.15;
+export type DrainagePipeSpec = 'rcp-40-std' | 'rcp-60-std' | 'rcp-60-tis3';
+export type ManholeSpec = 'mh-070' | 'mh-080' | 'wq-100';
+export type ManholeOutletType = 'none' | '1-way' | '2-way-straight' | '2-way-elbow' | '3-way' | '4-way';
+export type DrainageFlowDir = 'none' | 'forward' | 'reverse';
+export type PipeArrowDirection = 'up' | 'down' | 'left' | 'right';
+export type DemoPlotStatus = 'none' | 'on-track' | 'ahead' | 'delayed' | 'completed' | 'ready_for_sale' | 'transferred';
+
+export const SIDEWALK_WIDTH_OPTIONS: ReadonlyArray<{ widthM: SidewalkWidthM; label: string; shortLabel: string; description: string }> = [
+  { widthM: 0.85, label: '0.85 ม. (ปกติ)', shortLabel: '0.85 ม.', description: 'ทางเท้าปกติ (ฝั่งไม่มีเสาไฟฟ้า)' },
+  { widthM: 1.15, label: '1.15 ม. (ฝั่งเสาไฟ)', shortLabel: '1.15 ม. ⚡', description: 'ทางเท้าฝั่งเสาไฟฟ้า' },
+];
+
+export const DRAINAGE_PIPE_OPTIONS: ReadonlyArray<{
+  spec: DrainagePipeSpec;
+  label: string;
+  shortLabel: string;
+  diameterM: 0.4 | 0.6;
+}> = [
+  {
+    spec: 'rcp-40-std',
+    label: 'ท่อ คสล. ธรรมดา ขนาด 0.40x1.00 ม. อัดแรง',
+    shortLabel: 'Ø0.40 ธรรมดา',
+    diameterM: 0.4,
+  },
+  {
+    spec: 'rcp-60-std',
+    label: 'ท่อ คสล. ธรรมดา ขนาด 0.60x1.00 ม. อัดแรง',
+    shortLabel: 'Ø0.60 ธรรมดา',
+    diameterM: 0.6,
+  },
+  {
+    spec: 'rcp-60-tis3',
+    label: 'ท่อ คสล. มอก. ชั้น 3 ขนาด 0.60x1.00 ม.',
+    shortLabel: 'Ø0.60 มอก.ชั้น 3',
+    diameterM: 0.6,
+  },
+];
+
+export const MANHOLE_SPEC_OPTIONS: ReadonlyArray<{
+  spec: ManholeSpec;
+  label: string;
+  shortLabel: string;
+  sizeM: 0.7 | 0.8 | 1.0;
+}> = [
+  { spec: 'mh-070', label: 'บ่อพัก 0.70 เมตร', shortLabel: 'บ่อพัก 0.70 ม.', sizeM: 0.7 },
+  { spec: 'mh-080', label: 'บ่อพัก 0.80 เมตร', shortLabel: 'บ่อพัก 0.80 ม.', sizeM: 0.8 },
+  { spec: 'wq-100', label: 'บ่อตรวจคุณภาพน้ำ 1.00 เมตร', shortLabel: 'บ่อตรวจน้ำ 1.00 ม.', sizeM: 1.0 },
+];
+
+export const MANHOLE_OUTLET_LABELS: Record<ManholeOutletType, { label: string; shortLabel: string }> = {
+  none: { label: 'รอต่อท่อ (ยังไม่เชื่อมท่อ)', shortLabel: 'รอต่อท่อ' },
+  '1-way': { label: '1 ทาง', shortLabel: '1 ทาง' },
+  '2-way-straight': { label: '2 ทางตรง', shortLabel: '2 ทางตรง' },
+  '2-way-elbow': { label: '2 ทางฉาก', shortLabel: '2 ทางฉาก' },
+  '3-way': { label: '3 ทาง', shortLabel: '3 ทาง' },
+  '4-way': { label: '4 ทาง', shortLabel: '4 ทาง' },
+};
+
+export interface ManholeOutletAnalysis {
+  outletType: ManholeOutletType;
+  label: string;
+  shortLabel: string;
+  count: number;
+  connections: {
+    top: boolean;
+    bottom: boolean;
+    left: boolean;
+    right: boolean;
+  };
+  connectedPipeSpecs: DrainagePipeSpec[];
+}
+
+export interface ManholeSpecOutletCounts {
+  total: number;
+  none: number;
+  '1-way': number;
+  '2-way-straight': number;
+  '2-way-elbow': number;
+  '3-way': number;
+  '4-way': number;
+}
+
+export interface ManholeNetworkAnalysis {
+  byCoord: Map<string, ManholeOutletAnalysis>;
+  summaryBySpec: Record<ManholeSpec, ManholeSpecOutletCounts>;
+}
+
+function emptyManholeSpecCounts(): ManholeSpecOutletCounts {
+  return { total: 0, none: 0, '1-way': 0, '2-way-straight': 0, '2-way-elbow': 0, '3-way': 0, '4-way': 0 };
+}
+
+/**
+ * Automatically classifies every manhole / water-quality inspection pit by inspecting
+ * the 4 adjacent drainage pipe edges (top, bottom, left, right) around vertex (x, y).
+ */
+export function analyzeManholeOutlets(
+  mapGrid: ReadonlyArray<{ type: string; x: number; y: number; pipeSpec?: string; manholeSpec?: string }>,
+): ManholeNetworkAnalysis {
+  const drainageEdges = new Map<string, DrainagePipeSpec>();
+  for (const cell of mapGrid) {
+    if (cell.type === 'drainage-h') {
+      const spec: DrainagePipeSpec =
+        cell.pipeSpec === 'rcp-60-tis3' || cell.pipeSpec === 'rcp-60-std' ? cell.pipeSpec : 'rcp-40-std';
+      drainageEdges.set(`h:${cell.x}:${cell.y}`, spec);
+    } else if (cell.type === 'drainage-v') {
+      const spec: DrainagePipeSpec =
+        cell.pipeSpec === 'rcp-60-tis3' || cell.pipeSpec === 'rcp-60-std' ? cell.pipeSpec : 'rcp-40-std';
+      drainageEdges.set(`v:${cell.x}:${cell.y}`, spec);
+    }
+  }
+
+  const byCoord = new Map<string, ManholeOutletAnalysis>();
+  const summaryBySpec: Record<ManholeSpec, ManholeSpecOutletCounts> = {
+    'mh-070': emptyManholeSpecCounts(),
+    'mh-080': emptyManholeSpecCounts(),
+    'wq-100': emptyManholeSpecCounts(),
+  };
+
+  for (const cell of mapGrid) {
+    if (cell.type !== 'manhole') continue;
+    const topSpec = drainageEdges.get(`v:${cell.x}:${cell.y - 1}`);
+    const bottomSpec = drainageEdges.get(`v:${cell.x}:${cell.y}`);
+    const leftSpec = drainageEdges.get(`h:${cell.x - 1}:${cell.y}`);
+    const rightSpec = drainageEdges.get(`h:${cell.x}:${cell.y}`);
+
+    const top = Boolean(topSpec);
+    const bottom = Boolean(bottomSpec);
+    const left = Boolean(leftSpec);
+    const right = Boolean(rightSpec);
+    const count = (top ? 1 : 0) + (bottom ? 1 : 0) + (left ? 1 : 0) + (right ? 1 : 0);
+
+    let outletType: ManholeOutletType;
+    if (count === 0) outletType = 'none';
+    else if (count === 1) outletType = '1-way';
+    else if (count === 2) outletType = (top && bottom) || (left && right) ? '2-way-straight' : '2-way-elbow';
+    else if (count === 3) outletType = '3-way';
+    else outletType = '4-way';
+
+    const connectedPipeSpecs = Array.from(
+      new Set([topSpec, bottomSpec, leftSpec, rightSpec].filter((s): s is DrainagePipeSpec => Boolean(s))),
+    );
+    const meta = MANHOLE_OUTLET_LABELS[outletType];
+
+    byCoord.set(`${cell.x}:${cell.y}`, {
+      outletType,
+      label: meta.label,
+      shortLabel: meta.shortLabel,
+      count,
+      connections: { top, bottom, left, right },
+      connectedPipeSpecs,
+    });
+
+    const specKey: ManholeSpec =
+      cell.manholeSpec === 'wq-100' || cell.manholeSpec === 'mh-080' ? cell.manholeSpec : 'mh-070';
+    summaryBySpec[specKey].total += 1;
+    summaryBySpec[specKey][outletType] += 1;
+  }
+
+  return { byCoord, summaryBySpec };
+}
+
+export const MANHOLE_HALF_WIDTH_M: Record<ManholeSpec, number> = {
+  'mh-070': 0.35,
+  'mh-080': 0.4,
+  'wq-100': 0.5,
+};
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/**
+ * Rule 1B (per-span rounding for 1.00 m RCP pipe sections):
+ * - Remainder === 0 -> whole sections
+ * - 0 < remainder <= 0.50 m -> +0.5 section (half-pipe cut)
+ * - remainder > 0.50 m -> +1 full section
+ */
+export function calculatePipeSections1B(netLengthM: number): number {
+  if (!Number.isFinite(netLengthM) || netLengthM <= 0) return 0;
+  const rounded = round2(netLengthM);
+  const whole = Math.floor(rounded);
+  const remainder = round2(rounded - whole);
+  if (remainder <= 0) return whole;
+  if (remainder <= 0.5) return whole + 0.5;
+  return whole + 1;
+}
+
+export interface DrainageSpanEndpoint {
+  x: number;
+  y: number;
+  coordKey: string;
+  manholeCode: string | null;
+  manholeSpec: ManholeSpec | null;
+  halfWidthDeductM: number;
+}
+
+export interface DrainagePipeSpan {
+  spanId: string;
+  anchorCellId: string;
+  pipeSpec: DrainagePipeSpec;
+  edgeCellIds: string[];
+  edgeCount: number;
+  start: DrainageSpanEndpoint;
+  end: DrainageSpanEndpoint;
+  label: string;
+  forwardLabel: string;
+  reverseLabel: string;
+  flowDir: DrainageFlowDir;
+  manualFlowDir: DrainageFlowDir;
+  flowSource: 'auto' | 'manual' | 'none';
+  midX: number;
+  midY: number;
+  distanceM: number | null;
+  deductionM: number;
+  netLengthM: number | null;
+  sections1B: number | null;
+}
+
+export interface DrainagePipeSpecSummary {
+  spec: DrainagePipeSpec;
+  spanCount: number;
+  measuredSpanCount: number;
+  totalCenterToCenterM: number;
+  totalDeductionM: number;
+  totalNetLengthM: number;
+  totalSections1B: number;
+  orderWholeSections: number;
+}
+
+export interface DrainageNetworkSummary {
+  manholeCodesByCoord: Map<string, string>;
+  edgeArrowByCellId: Map<string, PipeArrowDirection>;
+  spans: DrainagePipeSpan[];
+  summaryByPipeSpec: Record<DrainagePipeSpec, DrainagePipeSpecSummary>;
+  totalMeasuredSpans: number;
+  totalSpans: number;
+  grandTotalCenterToCenterM: number;
+  grandTotalDeductionM: number;
+  grandTotalNetLengthM: number;
+  grandTotalSections1B: number;
+}
+
+interface InternalDrainageEdge {
+  cellId: string;
+  dir: 'h' | 'v';
+  x: number;
+  y: number;
+  aKey: string;
+  bKey: string;
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
+  pipeSpec: DrainagePipeSpec;
+  spanDistanceM?: number;
+  flowDir?: 'forward' | 'reverse';
+}
+
+/**
+ * Extracts all drainage pipe spans between manholes (and open pipe ends),
+ * assigns stable MH-1 / WQ-1 codes, deducts half-manhole widths from C-C distances,
+ * computes per-span and per-spec 1B pipe section totals, and resolves flow arrows per edge.
+ */
+export function analyzeDrainageSpans(
+  mapGrid: ReadonlyArray<{
+    id?: string;
+    type: string;
+    x: number;
+    y: number;
+    pipeSpec?: string;
+    manholeSpec?: string;
+    spanDistanceM?: number;
+    flowDir?: string;
+  }>,
+): DrainageNetworkSummary {
+  // 1. Collect & sort manholes top-to-bottom, left-to-right for deterministic codes (MH-1.., WQ-1..)
+  const manholes = mapGrid
+    .filter(c => c.type === 'manhole')
+    .map(c => ({
+      x: c.x,
+      y: c.y,
+      coordKey: `${c.x}:${c.y}`,
+      spec: (c.manholeSpec === 'wq-100' || c.manholeSpec === 'mh-080' ? c.manholeSpec : 'mh-070') as ManholeSpec,
+    }))
+    .sort((a, b) => (a.y - b.y) || (a.x - b.x));
+
+  const manholeByCoord = new Map<string, { x: number; y: number; spec: ManholeSpec; code: string }>();
+  const manholeCodesByCoord = new Map<string, string>();
+  let mhIndex = 0;
+  let wqIndex = 0;
+  for (const mh of manholes) {
+    if (manholeByCoord.has(mh.coordKey)) continue;
+    const code = mh.spec === 'wq-100' ? `WQ-${++wqIndex}` : `MH-${++mhIndex}`;
+    manholeByCoord.set(mh.coordKey, { x: mh.x, y: mh.y, spec: mh.spec, code });
+    manholeCodesByCoord.set(mh.coordKey, code);
+  }
+
+  // 2. Build undirected edge list & adjacency map for drainage pipes
+  const edges: InternalDrainageEdge[] = [];
+  const adj = new Map<string, InternalDrainageEdge[]>();
+  const addAdj = (key: string, edge: InternalDrainageEdge) => {
+    const bucket = adj.get(key);
+    if (bucket) bucket.push(edge);
+    else adj.set(key, [edge]);
+  };
+
+  for (const c of mapGrid) {
+    if (c.type !== 'drainage-h' && c.type !== 'drainage-v') continue;
+    const dir = c.type === 'drainage-h' ? 'h' : 'v';
+    const ax = c.x;
+    const ay = c.y;
+    const bx = dir === 'h' ? c.x + 1 : c.x;
+    const by = dir === 'v' ? c.y + 1 : c.y;
+    const aKey = `${ax}:${ay}`;
+    const bKey = `${bx}:${by}`;
+    const pipeSpec: DrainagePipeSpec =
+      c.pipeSpec === 'rcp-60-tis3' || c.pipeSpec === 'rcp-60-std' ? c.pipeSpec : 'rcp-40-std';
+    const cellId = c.id || `drainage-${dir}-${c.x}-${c.y}`;
+    const edge: InternalDrainageEdge = {
+      cellId,
+      dir,
+      x: c.x,
+      y: c.y,
+      aKey,
+      bKey,
+      ax,
+      ay,
+      bx,
+      by,
+      pipeSpec,
+      spanDistanceM:
+        typeof c.spanDistanceM === 'number' && Number.isFinite(c.spanDistanceM) && c.spanDistanceM > 0
+          ? round2(c.spanDistanceM)
+          : undefined,
+      flowDir: c.flowDir === 'forward' || c.flowDir === 'reverse' ? c.flowDir : undefined,
+    };
+    edges.push(edge);
+    addAdj(aKey, edge);
+    addAdj(bKey, edge);
+  }
+
+  const isStopVertex = (vKey: string): boolean => {
+    if (manholeByCoord.has(vKey)) return true;
+    const inc = adj.get(vKey);
+    if (!inc || inc.length !== 2) return true;
+    return inc[0].pipeSpec !== inc[1].pipeSpec;
+  };
+
+  const makeEndpoint = (vKey: string): DrainageSpanEndpoint => {
+    const [xs, ys] = vKey.split(':');
+    const x = Number(xs);
+    const y = Number(ys);
+    const mh = manholeByCoord.get(vKey);
+    if (mh) {
+      return {
+        x,
+        y,
+        coordKey: vKey,
+        manholeCode: mh.code,
+        manholeSpec: mh.spec,
+        halfWidthDeductM: MANHOLE_HALF_WIDTH_M[mh.spec],
+      };
+    }
+    return {
+      x,
+      y,
+      coordKey: vKey,
+      manholeCode: null,
+      manholeSpec: null,
+      halfWidthDeductM: 0,
+    };
+  };
+
+  const visitedEdges = new Set<string>();
+  const rawSpans: Array<{ startKey: string; endKey: string; chain: InternalDrainageEdge[] }> = [];
+
+  const traceChain = (startKey: string, firstEdge: InternalDrainageEdge) => {
+    const chain: InternalDrainageEdge[] = [firstEdge];
+    visitedEdges.add(firstEdge.cellId);
+    let currKey = firstEdge.aKey === startKey ? firstEdge.bKey : firstEdge.aKey;
+
+    while (!isStopVertex(currKey) && currKey !== startKey) {
+      const inc = adj.get(currKey) ?? [];
+      const nextEdge = inc.find(e => !visitedEdges.has(e.cellId));
+      if (!nextEdge) break;
+      visitedEdges.add(nextEdge.cellId);
+      chain.push(nextEdge);
+      currKey = nextEdge.aKey === currKey ? nextEdge.bKey : nextEdge.aKey;
+    }
+
+    rawSpans.push({ startKey, endKey: currKey, chain });
+  };
+
+  // Start from all stop vertices (manholes, junctions, spec transitions, dead ends)
+  const sortedVertexKeys = Array.from(adj.keys()).sort((a, b) => {
+    const [ax, ay] = a.split(':').map(Number);
+    const [bx, by] = b.split(':').map(Number);
+    return (ay - by) || (ax - bx);
+  });
+
+  for (const vKey of sortedVertexKeys) {
+    if (!isStopVertex(vKey)) continue;
+    const inc = (adj.get(vKey) ?? []).slice().sort((a, b) => a.cellId.localeCompare(b.cellId));
+    for (const edge of inc) {
+      if (visitedEdges.has(edge.cellId)) continue;
+      traceChain(vKey, edge);
+    }
+  }
+
+  // Fallback for any pure closed loop with zero manholes / zero junctions
+  for (const edge of edges) {
+    if (visitedEdges.has(edge.cellId)) continue;
+    traceChain(edge.aKey, edge);
+  }
+
+  // 2.5 Compute shortest-path distance (in edge hops) from every wq-100 water quality pit (sink)
+  // so water automatically flows downstream toward the nearest wq-100 pit.
+  const distFromSink = new Map<string, number>();
+  const bfsQueue: string[] = [];
+  for (const [vKey, mh] of manholeByCoord.entries()) {
+    if (mh.spec === 'wq-100' && adj.has(vKey)) {
+      distFromSink.set(vKey, 0);
+      bfsQueue.push(vKey);
+    }
+  }
+  for (let head = 0; head < bfsQueue.length; head++) {
+    const currKey = bfsQueue[head];
+    const currDist = distFromSink.get(currKey)!;
+    for (const edge of adj.get(currKey) ?? []) {
+      const nextKey = edge.aKey === currKey ? edge.bKey : edge.aKey;
+      if (!distFromSink.has(nextKey)) {
+        distFromSink.set(nextKey, currDist + 1);
+        bfsQueue.push(nextKey);
+      }
+    }
+  }
+
+  const edgeArrowByCellId = new Map<string, PipeArrowDirection>();
+
+  const spans: DrainagePipeSpan[] = rawSpans.map(({ startKey, endKey, chain }) => {
+    const epA = makeEndpoint(startKey);
+    const epB = makeEndpoint(endKey);
+    // Order endpoints cleanly: manhole first (or top-to-bottom, left-to-right)
+    const shouldSwap =
+      (!epA.manholeCode && Boolean(epB.manholeCode))
+      || (Boolean(epA.manholeCode) === Boolean(epB.manholeCode) && ((epB.y < epA.y) || (epB.y === epA.y && epB.x < epA.x)));
+    const start = shouldSwap ? epB : epA;
+    const end = shouldSwap ? epA : epB;
+    const orderedChain = shouldSwap ? [...chain].reverse() : chain;
+
+    // Anchor cell is deterministically the lexicographically smallest cellId in the span
+    const sortedCellIds = orderedChain.map(e => e.cellId).sort();
+    const anchorCellId = sortedCellIds[0];
+    const spanId = `${start.coordKey}__${end.coordKey}__${anchorCellId}`;
+
+    // Read distance and manual flow override from anchor cell first, or fallback to any cell in chain
+    const anchorEdge = orderedChain.find(e => e.cellId === anchorCellId);
+    const fallbackEdge = orderedChain.find(e => e.spanDistanceM !== undefined);
+    const distanceM = anchorEdge?.spanDistanceM ?? fallbackEdge?.spanDistanceM ?? null;
+    const fallbackFlow = orderedChain.find(e => e.flowDir !== undefined);
+    const manualFlowDir: DrainageFlowDir = anchorEdge?.flowDir ?? fallbackFlow?.flowDir ?? 'none';
+
+    // Determine effective flow direction: manual override takes priority; otherwise auto-route toward wq-100.
+    let flowDir: DrainageFlowDir = 'none';
+    let flowSource: 'auto' | 'manual' | 'none' = 'none';
+    if (manualFlowDir !== 'none') {
+      flowDir = manualFlowDir;
+      flowSource = 'manual';
+    } else if (distFromSink.size > 0) {
+      const startDeg = (adj.get(start.coordKey) ?? []).length;
+      const endDeg = (adj.get(end.coordKey) ?? []).length;
+      const startIsWq = start.manholeSpec === 'wq-100';
+      const endIsWq = end.manholeSpec === 'wq-100';
+      const startIsOpenEnd = !start.manholeCode && startDeg === 1;
+      const endIsOpenEnd = !end.manholeCode && endDeg === 1;
+
+      if (startIsWq && endIsOpenEnd) {
+        // Outfall pipe discharging from water quality pit to open public drain
+        flowDir = 'forward';
+        flowSource = 'auto';
+      } else if (endIsWq && startIsOpenEnd) {
+        flowDir = 'reverse';
+        flowSource = 'auto';
+      } else {
+        const dStart = distFromSink.get(start.coordKey);
+        const dEnd = distFromSink.get(end.coordKey);
+        if (dStart !== undefined && dEnd !== undefined) {
+          if (dStart > dEnd) {
+            flowDir = 'forward';
+            flowSource = 'auto';
+          } else if (dEnd > dStart) {
+            flowDir = 'reverse';
+            flowSource = 'auto';
+          }
+        }
+      }
+    }
+
+    // Compute per-edge visual arrow direction along the chain from start -> end (or reversed)
+    if (flowDir !== 'none') {
+      let currKey = start.coordKey;
+      for (const edge of orderedChain) {
+        const forwardGoesAToB = edge.aKey === currKey;
+        const goesAToB = flowDir === 'forward' ? forwardGoesAToB : !forwardGoesAToB;
+        const arrow: PipeArrowDirection =
+          edge.dir === 'h'
+            ? (goesAToB ? 'right' : 'left')
+            : (goesAToB ? 'down' : 'up');
+        edgeArrowByCellId.set(edge.cellId, arrow);
+        currKey = forwardGoesAToB ? edge.bKey : edge.aKey;
+      }
+    }
+
+    // Midpoint along chain for placing the floating distance badge
+    let midX = 0;
+    let midY = 0;
+    if (orderedChain.length % 2 === 1) {
+      const midEdge = orderedChain[Math.floor(orderedChain.length / 2)];
+      midX = midEdge.dir === 'h' ? midEdge.x + 0.5 : midEdge.x;
+      midY = midEdge.dir === 'v' ? midEdge.y + 0.5 : midEdge.y;
+    } else {
+      const leftEdge = orderedChain[orderedChain.length / 2 - 1];
+      const rightEdge = orderedChain[orderedChain.length / 2];
+      const sharedKey =
+        leftEdge.aKey === rightEdge.aKey || leftEdge.aKey === rightEdge.bKey
+          ? leftEdge.aKey
+          : leftEdge.bKey;
+      const [mx, my] = sharedKey.split(':').map(Number);
+      midX = mx;
+      midY = my;
+    }
+
+    const deductionM = round2(start.halfWidthDeductM + end.halfWidthDeductM);
+    const netLengthM = distanceM !== null ? round2(Math.max(0, distanceM - deductionM)) : null;
+    const sections1B = netLengthM !== null ? calculatePipeSections1B(netLengthM) : null;
+
+    const startLabel = start.manholeCode ?? 'ปลายท่อ';
+    const endLabel = end.manholeCode ?? 'ปลายท่อ';
+    const forwardLabel = `${startLabel} → ${endLabel}`;
+    const reverseLabel = `${endLabel} → ${startLabel}`;
+    const label =
+      flowDir === 'forward'
+        ? forwardLabel
+        : flowDir === 'reverse'
+          ? reverseLabel
+          : `${startLabel} ↔ ${endLabel}`;
+
+    return {
+      spanId,
+      anchorCellId,
+      pipeSpec: orderedChain[0].pipeSpec,
+      edgeCellIds: orderedChain.map(e => e.cellId),
+      edgeCount: orderedChain.length,
+      start,
+      end,
+      label,
+      forwardLabel,
+      reverseLabel,
+      flowDir,
+      manualFlowDir,
+      flowSource,
+      midX,
+      midY,
+      distanceM,
+      deductionM,
+      netLengthM,
+      sections1B,
+    };
+  });
+
+  spans.sort((a, b) => (a.start.y - b.start.y) || (a.start.x - b.start.x) || a.spanId.localeCompare(b.spanId));
+
+  const emptySummary = (spec: DrainagePipeSpec): DrainagePipeSpecSummary => ({
+    spec,
+    spanCount: 0,
+    measuredSpanCount: 0,
+    totalCenterToCenterM: 0,
+    totalDeductionM: 0,
+    totalNetLengthM: 0,
+    totalSections1B: 0,
+    orderWholeSections: 0,
+  });
+
+  const summaryByPipeSpec: Record<DrainagePipeSpec, DrainagePipeSpecSummary> = {
+    'rcp-40-std': emptySummary('rcp-40-std'),
+    'rcp-60-std': emptySummary('rcp-60-std'),
+    'rcp-60-tis3': emptySummary('rcp-60-tis3'),
+  };
+
+  let totalMeasuredSpans = 0;
+  let grandTotalCenterToCenterM = 0;
+  let grandTotalDeductionM = 0;
+  let grandTotalNetLengthM = 0;
+  let grandTotalSections1B = 0;
+  for (const span of spans) {
+    const bucket = summaryByPipeSpec[span.pipeSpec];
+    bucket.spanCount += 1;
+    if (span.distanceM !== null && span.netLengthM !== null && span.sections1B !== null) {
+      totalMeasuredSpans += 1;
+      bucket.measuredSpanCount += 1;
+      bucket.totalCenterToCenterM = round2(bucket.totalCenterToCenterM + span.distanceM);
+      bucket.totalDeductionM = round2(bucket.totalDeductionM + span.deductionM);
+      bucket.totalNetLengthM = round2(bucket.totalNetLengthM + span.netLengthM);
+      bucket.totalSections1B = round2(bucket.totalSections1B + span.sections1B);
+      bucket.orderWholeSections = Math.ceil(bucket.totalSections1B);
+
+      grandTotalCenterToCenterM = round2(grandTotalCenterToCenterM + span.distanceM);
+      grandTotalDeductionM = round2(grandTotalDeductionM + span.deductionM);
+      grandTotalNetLengthM = round2(grandTotalNetLengthM + span.netLengthM);
+      grandTotalSections1B = round2(grandTotalSections1B + span.sections1B);
+    }
+  }
+
+  return {
+    manholeCodesByCoord,
+    edgeArrowByCellId,
+    spans,
+    summaryByPipeSpec,
+    totalMeasuredSpans,
+    totalSpans: spans.length,
+    grandTotalCenterToCenterM,
+    grandTotalDeductionM,
+    grandTotalNetLengthM,
+    grandTotalSections1B,
+  };
+}
+
+export interface DemoGridCell {
+  id: string;
+  type: DemoGridCellType;
+  x: number;
+  y: number;
+  plotId?: string | null;
+  widthM?: SidewalkWidthM;
+  pipeSpec?: DrainagePipeSpec;
+  manholeSpec?: ManholeSpec;
+  spanDistanceM?: number;
+  flowDir?: 'forward' | 'reverse';
+}
+
+export interface DemoPlot {
+  id: string;
+  plot_name: string;
+  house_type_id?: string | null;
+  type?: string;
+  foreman?: string;
+  is_completed?: boolean;
+  has_customer?: boolean;
+  sale_status?: string | null;
+  highlight_color?: string | null;
+  highlight_note?: string | null;
+  progress?: number;
+  planned?: number;
+  status?: DemoPlotStatus;
+}
+
+export interface DemoLayout {
+  version: 2;
+  cols: number;
+  rows: number;
+  mapGrid: DemoGridCell[];
+  plots: DemoPlot[];
+}
+
 export interface DemoProject {
   id: string;
   name: string;
@@ -14,63 +689,507 @@ export interface DemoProject {
   created_by: string;
 }
 
-export const DEMO_LAYERS: ReadonlyArray<{ kind: DemoCellKind; label: string; color: string }> = [
-  { kind: 'earthwork', label: 'งานถมดิน', color: '#d6b58b' },
-  { kind: 'plot', label: 'แปลงบ้าน', color: '#3b82f6' },
-  { kind: 'road', label: 'ถนน', color: '#475569' },
-  { kind: 'walkway', label: 'ทางเท้า', color: '#94a3b8' },
-  { kind: 'drainage', label: 'ท่อใยหิน/ระบายน้ำ', color: '#0f766e' },
-  { kind: 'water', label: 'ท่อประปา', color: '#0284c7' },
-  { kind: 'electric', label: 'แนวไฟฟ้า', color: '#ca8a04' },
-  { kind: 'pole', label: 'เสาไฟ', color: '#7c3aed' },
-  { kind: 'fence', label: 'รั้วโครงการ', color: '#a16207' },
-];
+export const DEFAULT_DEMO_COLS = 40;
+export const DEFAULT_DEMO_ROWS = 24;
+export const MIN_DEMO_GRID = 4;
+export const MAX_DEMO_COLS = 100;
+export const MAX_DEMO_ROWS = 80;
 
 const table = 'admin_demo_projects';
 const projection = 'id,name,layout_data,revision,created_at,updated_at,created_by';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const kinds = new Set<string>(DEMO_LAYERS.map(layer => layer.kind));
+const gridCellTypes = new Set<string>([
+  'plot', 'road', 'park', 'fence-h', 'fence-v', 'infra-h', 'infra-v', 'sidewalk-h', 'sidewalk-v', 'drainage-h', 'drainage-v', 'manhole',
+]);
+const edgeCellTypes = new Set<string>(['fence-h', 'fence-v', 'infra-h', 'infra-v', 'sidewalk-h', 'sidewalk-v', 'drainage-h', 'drainage-v', 'manhole']);
+const sidewalkCellTypes = new Set<string>(['sidewalk-h', 'sidewalk-v']);
+const drainageCellTypes = new Set<string>(['drainage-h', 'drainage-v']);
+const validSidewalkWidths = new Set<number>([0.85, 1.15]);
+const validPipeSpecs = new Set<string>(['rcp-40-std', 'rcp-60-std', 'rcp-60-tis3']);
+const validManholeSpecs = new Set<string>(['mh-070', 'mh-080', 'wq-100']);
+const plotStatuses = new Set<string>(['none', 'on-track', 'ahead', 'delayed', 'completed', 'ready_for_sale', 'transferred']);
+const legacyV1Kinds = new Set<string>(['plot', 'road', 'earthwork', 'fence', 'drainage', 'water', 'electric', 'pole', 'walkway']);
 const invalidData = 'ข้อมูลโครงการ Demo ไม่ถูกต้อง กรุณาโหลดใหม่';
 const changedSession = 'บัญชีผู้ใช้เปลี่ยนระหว่างดำเนินการ กรุณาเปิดโครงการ Demo ใหม่';
+
 export function isDemoAccessError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : '';
   return message === changedSession
     || message.includes('เฉพาะ Admin')
     || message.includes('ยังยืนยันสิทธิ์ของบัญชีไม่ได้');
 }
+
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
+
 function exactKeys(value: Record<string, unknown>, keys: string[]): boolean {
   return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
 
+function hasControlChars(value: string): boolean {
+  return /[\u0000-\u001f\u007f]/.test(value);
+}
+
+function clampGridSize(value: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.trunc(value)));
+}
+
 export function validateDemoProjectName(value: unknown): string {
-  if (typeof value !== 'string' || !value.trim() || [...value.trim()].length > 100 || /[\u0000-\u001f\u007f]/.test(value)) {
+  if (typeof value !== 'string' || !value.trim() || [...value.trim()].length > 100 || hasControlChars(value)) {
     throw new Error('กรุณาระบุชื่อโครงการ Demo ความยาว 1–100 ตัวอักษร');
   }
   return value.trim();
 }
 
-export function parseDemoLayout(value: unknown): DemoLayout {
-  if (!record(value) || !exactKeys(value, ['version', 'cols', 'rows', 'cells'])
+export function createEmptyDemoLayout(cols = DEFAULT_DEMO_COLS, rows = DEFAULT_DEMO_ROWS): DemoLayout {
+  return {
+    version: 2,
+    cols: clampGridSize(cols, MIN_DEMO_GRID, MAX_DEMO_COLS, DEFAULT_DEMO_COLS),
+    rows: clampGridSize(rows, MIN_DEMO_GRID, MAX_DEMO_ROWS, DEFAULT_DEMO_ROWS),
+    mapGrid: [],
+    plots: [],
+  };
+}
+
+export interface StarterHouseTypeRef {
+  id: string;
+  type_name?: string;
+  name?: string;
+  floor_count?: number | null;
+  is_infrastructure?: boolean;
+}
+
+/**
+ * Generates a clean 10-plot starter layout on a 26x16 grid:
+ * - North row (A-01..A-05): 5 single-story houses (บ้านชั้นเดียว)
+ * - Center road: y = 6..7 between North & South plots
+ * - South row (B-01..B-05): 5 two-story houses (บ้านสองชั้น)
+ */
+export function createStarter10PlotsLayout(houseTypes: ReadonlyArray<StarterHouseTypeRef> = []): DemoLayout {
+  const cols = 26;
+  const rows = 16;
+  const nonInfraTypes = houseTypes.filter(ht => !ht.is_infrastructure);
+  const singleStoryType = nonInfraTypes.find(ht => {
+    const label = `${ht.type_name ?? ''} ${ht.name ?? ''}`;
+    return ht.floor_count === 1 || label.includes('ชั้นเดียว') || label.includes('1 ชั้น');
+  });
+  const twoStoryType = nonInfraTypes.find(ht => {
+    const label = `${ht.type_name ?? ''} ${ht.name ?? ''}`;
+    return ht.floor_count === 2 || label.includes('สองชั้น') || label.includes('2 ชั้น');
+  });
+
+  const singleStoryLabel = singleStoryType
+    ? `บ้านชั้นเดียว (${singleStoryType.type_name || singleStoryType.name})`
+    : 'บ้านชั้นเดียว';
+  const twoStoryLabel = twoStoryType
+    ? `บ้านสองชั้น (${twoStoryType.type_name || twoStoryType.name})`
+    : 'บ้านสองชั้น';
+
+  const plots: DemoPlot[] = [];
+  const mapGrid: DemoGridCell[] = [];
+  const startXs = [3, 7, 11, 15, 19];
+
+  // 5 บ้านชั้นเดียว (ฝั่งเหนือ: A-01..A-05, y = 2..5)
+  startXs.forEach((startX, index) => {
+    const plotName = `A-0${index + 1}`;
+    plots.push({
+      id: plotName,
+      plot_name: plotName,
+      house_type_id: singleStoryType ? String(singleStoryType.id) : null,
+      type: singleStoryLabel,
+      progress: 0,
+      planned: 0,
+      status: 'none',
+      is_completed: false,
+      has_customer: false,
+    });
+    for (let x = startX; x < startX + 4; x++) {
+      for (let y = 2; y <= 5; y++) {
+        mapGrid.push({ id: `${x}-${y}`, type: 'plot', x, y, plotId: plotName });
+      }
+    }
+  });
+
+  // ถนน คสล. กว้าง 2 ช่องคั่นกลาง (y = 6..7, x = 1..24)
+  for (let x = 1; x <= 24; x++) {
+    for (let y = 6; y <= 7; y++) {
+      mapGrid.push({ id: `${x}-${y}`, type: 'road', x, y });
+    }
+  }
+
+  // 5 บ้านสองชั้น (ฝั่งใต้: B-01..B-05, y = 8..11)
+  startXs.forEach((startX, index) => {
+    const plotName = `B-0${index + 1}`;
+    plots.push({
+      id: plotName,
+      plot_name: plotName,
+      house_type_id: twoStoryType ? String(twoStoryType.id) : null,
+      type: twoStoryLabel,
+      progress: 0,
+      planned: 0,
+      status: 'none',
+      is_completed: false,
+      has_customer: false,
+    });
+    for (let x = startX; x < startX + 4; x++) {
+      for (let y = 8; y <= 11; y++) {
+        mapGrid.push({ id: `${x}-${y}`, type: 'plot', x, y, plotId: plotName });
+      }
+    }
+  });
+
+  return parseDemoLayout({ version: 2, cols, rows, mapGrid, plots });
+}
+
+/**
+ * Pure read-only clone of a production project's layout_data and plots into an isolated DemoLayout.
+ * Never mutates or writes back to production projects/plots.
+ */
+export function createDemoLayoutFromProduction(
+  projectLayoutData: unknown,
+  projectPlots: ReadonlyArray<Record<string, unknown>>,
+): DemoLayout {
+  const rawList = Array.isArray(projectLayoutData) ? projectLayoutData : [];
+  const configCell = rawList.find(item => record(item) && item.type === 'config') as Record<string, unknown> | undefined;
+  const cols = clampGridSize(Number(configCell?.cols ?? DEFAULT_DEMO_COLS), MIN_DEMO_GRID, MAX_DEMO_COLS, DEFAULT_DEMO_COLS);
+  const rows = clampGridSize(Number(configCell?.rows ?? DEFAULT_DEMO_ROWS), MIN_DEMO_GRID, MAX_DEMO_ROWS, DEFAULT_DEMO_ROWS);
+
+  const seenPlotIds = new Set<string>();
+  const plots: DemoPlot[] = [];
+  for (const rawPlot of projectPlots) {
+    if (!record(rawPlot)) continue;
+    const rawId = rawPlot.id !== undefined && rawPlot.id !== null ? String(rawPlot.id).trim() : '';
+    if (!rawId || rawId.length > 100 || hasControlChars(rawId) || seenPlotIds.has(rawId)) continue;
+    const rawName = typeof rawPlot.plot_name === 'string' && rawPlot.plot_name.trim() ? rawPlot.plot_name.trim() : rawId;
+    if (rawName.length > 100 || hasControlChars(rawName)) continue;
+    seenPlotIds.add(rawId);
+    const houseTypeId = rawPlot.house_type_id !== undefined && rawPlot.house_type_id !== null && String(rawPlot.house_type_id).trim()
+      ? String(rawPlot.house_type_id).trim().slice(0, 100)
+      : null;
+    const typeLabel = typeof rawPlot.type === 'string' && !hasControlChars(rawPlot.type)
+      ? rawPlot.type.trim().slice(0, 100)
+      : undefined;
+    const foreman = typeof rawPlot.foreman === 'string' && !hasControlChars(rawPlot.foreman)
+      ? rawPlot.foreman.trim().slice(0, 100)
+      : undefined;
+    const saleStatus = typeof rawPlot.sale_status === 'string' && !hasControlChars(rawPlot.sale_status)
+      ? rawPlot.sale_status.trim().slice(0, 50)
+      : null;
+    const highlightColor = typeof rawPlot.highlight_color === 'string' && !hasControlChars(rawPlot.highlight_color)
+      ? rawPlot.highlight_color.trim().slice(0, 30)
+      : null;
+    const highlightNote = typeof rawPlot.highlight_note === 'string' && !hasControlChars(rawPlot.highlight_note)
+      ? rawPlot.highlight_note.trim().slice(0, 200)
+      : null;
+    const progressNum = Number(rawPlot.progress);
+    const progress = Number.isFinite(progressNum) ? Math.max(0, Math.min(100, Math.round(progressNum))) : 0;
+
+    plots.push({
+      id: rawId,
+      plot_name: rawName,
+      house_type_id: houseTypeId,
+      ...(typeLabel ? { type: typeLabel } : {}),
+      ...(foreman ? { foreman } : {}),
+      is_completed: Boolean(rawPlot.is_completed),
+      has_customer: Boolean(rawPlot.has_customer),
+      ...(saleStatus ? { sale_status: saleStatus } : {}),
+      ...(highlightColor ? { highlight_color: highlightColor } : {}),
+      ...(highlightNote ? { highlight_note: highlightNote } : {}),
+      progress,
+      planned: 0,
+      status: rawPlot.is_completed ? 'transferred' : progress >= 100 ? 'completed' : progress > 0 ? 'on-track' : 'none',
+    });
+    if (plots.length >= 500) break;
+  }
+
+  const seenCellIds = new Set<string>();
+  const mapGrid: DemoGridCell[] = [];
+  for (const item of rawList) {
+    if (!record(item) || typeof item.type !== 'string' || !gridCellTypes.has(item.type)) continue;
+    const x = Number(item.x);
+    const y = Number(item.y);
+    const isEdge = edgeCellTypes.has(item.type);
+    const maxX = isEdge ? cols : cols - 1;
+    const maxY = isEdge ? rows : rows - 1;
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x > maxX || y < 0 || y > maxY) continue;
+    const rawId = typeof item.id === 'string' && item.id.trim() && item.id.length <= 120 && !hasControlChars(item.id)
+      ? item.id.trim()
+      : `${item.type}-${x}-${y}`;
+    if (seenCellIds.has(rawId)) continue;
+    seenCellIds.add(rawId);
+    const plotId = item.plotId !== undefined && item.plotId !== null && String(item.plotId).trim()
+      ? String(item.plotId).trim().slice(0, 100)
+      : null;
+    const rawWidth = Number(item.widthM);
+    const widthM: SidewalkWidthM | undefined = sidewalkCellTypes.has(item.type)
+      ? (rawWidth === 1.15 ? 1.15 : 0.85)
+      : undefined;
+    const rawPipeSpec = typeof item.pipeSpec === 'string' && validPipeSpecs.has(item.pipeSpec)
+      ? (item.pipeSpec as DrainagePipeSpec)
+      : undefined;
+    const pipeSpec: DrainagePipeSpec | undefined = drainageCellTypes.has(item.type)
+      ? (rawPipeSpec ?? 'rcp-40-std')
+      : undefined;
+    const rawManholeSpec = typeof item.manholeSpec === 'string' && validManholeSpecs.has(item.manholeSpec)
+      ? (item.manholeSpec as ManholeSpec)
+      : undefined;
+    const manholeSpec: ManholeSpec | undefined = item.type === 'manhole'
+      ? (rawManholeSpec ?? 'mh-070')
+      : undefined;
+    const rawSpanDist = Number(item.spanDistanceM);
+    const spanDistanceM: number | undefined = drainageCellTypes.has(item.type) && Number.isFinite(rawSpanDist) && rawSpanDist > 0 && rawSpanDist <= 5000
+      ? round2(rawSpanDist)
+      : undefined;
+    const flowDir: 'forward' | 'reverse' | undefined =
+      drainageCellTypes.has(item.type) && (item.flowDir === 'forward' || item.flowDir === 'reverse')
+        ? item.flowDir
+        : undefined;
+    mapGrid.push({
+      id: rawId,
+      type: item.type as DemoGridCellType,
+      x,
+      y,
+      ...(plotId ? { plotId } : {}),
+      ...(widthM !== undefined ? { widthM } : {}),
+      ...(pipeSpec !== undefined ? { pipeSpec } : {}),
+      ...(manholeSpec !== undefined ? { manholeSpec } : {}),
+      ...(spanDistanceM !== undefined ? { spanDistanceM } : {}),
+      ...(flowDir !== undefined ? { flowDir } : {}),
+    });
+    if (mapGrid.length >= 12000) break;
+  }
+
+  return parseDemoLayout({ version: 2, cols, rows, mapGrid, plots });
+}
+
+function isValidLegacyV1Layout(value: Record<string, unknown>): boolean {
+  if (!exactKeys(value, ['version', 'cols', 'rows', 'cells'])
     || value.version !== 1 || value.cols !== 24 || value.rows !== 16
-    || !Array.isArray(value.cells) || value.cells.length > 24 * 16 * kinds.size) throw new Error(invalidData);
+    || !Array.isArray(value.cells) || value.cells.length > 24 * 16 * legacyV1Kinds.size) {
+    return false;
+  }
   const ids = new Set<string>();
   const positions = new Set<string>();
-  const cells = value.cells.map(raw => {
+  for (const raw of value.cells) {
     if (!record(raw) || !exactKeys(raw, ['id', 'x', 'y', 'kind']) || typeof raw.id !== 'string'
-      || !raw.id.trim() || raw.id.length > 100 || /[\u0000-\u001f\u007f]/.test(raw.id)
+      || !raw.id.trim() || raw.id.length > 100 || hasControlChars(raw.id)
       || typeof raw.x !== 'number' || !Number.isInteger(raw.x) || raw.x < 0 || raw.x >= 24
       || typeof raw.y !== 'number' || !Number.isInteger(raw.y) || raw.y < 0 || raw.y >= 16
-      || typeof raw.kind !== 'string' || !kinds.has(raw.kind)) throw new Error(invalidData);
+      || typeof raw.kind !== 'string' || !legacyV1Kinds.has(raw.kind)) {
+      return false;
+    }
     const key = `${raw.kind}:${raw.x}:${raw.y}`;
-    if (ids.has(raw.id) || positions.has(key)) throw new Error(invalidData);
+    if (ids.has(raw.id) || positions.has(key)) return false;
     ids.add(raw.id);
     positions.add(key);
-    return { id: raw.id, x: raw.x, y: raw.y, kind: raw.kind as DemoCellKind };
+  }
+  return true;
+}
+
+export function parseDemoLayout(value: unknown): DemoLayout {
+  if (!record(value)) throw new Error(invalidData);
+
+  // Gracefully normalize any legacy v1 demo rows already stored in Supabase to a clean v2 map canvas.
+  if (value.version === 1) {
+    if (!isValidLegacyV1Layout(value)) throw new Error(invalidData);
+    return createEmptyDemoLayout();
+  }
+
+  if (!exactKeys(value, ['version', 'cols', 'rows', 'mapGrid', 'plots'])
+    || value.version !== 2
+    || typeof value.cols !== 'number' || !Number.isInteger(value.cols) || value.cols < MIN_DEMO_GRID || value.cols > MAX_DEMO_COLS
+    || typeof value.rows !== 'number' || !Number.isInteger(value.rows) || value.rows < MIN_DEMO_GRID || value.rows > MAX_DEMO_ROWS
+    || !Array.isArray(value.mapGrid) || value.mapGrid.length > 12000
+    || !Array.isArray(value.plots) || value.plots.length > 500) {
+    throw new Error(invalidData);
+  }
+
+  const cols = value.cols;
+  const rows = value.rows;
+
+  const plotIds = new Set<string>();
+  const plots: DemoPlot[] = value.plots.map(raw => {
+    if (!record(raw)
+      || typeof raw.id !== 'string' || !raw.id.trim() || raw.id.length > 100 || hasControlChars(raw.id)
+      || typeof raw.plot_name !== 'string' || !raw.plot_name.trim() || raw.plot_name.length > 100 || hasControlChars(raw.plot_name)
+      || plotIds.has(raw.id)) {
+      throw new Error(invalidData);
+    }
+    plotIds.add(raw.id);
+
+    const parsed: DemoPlot = {
+      id: raw.id.trim(),
+      plot_name: raw.plot_name.trim(),
+    };
+    if (raw.house_type_id !== undefined && raw.house_type_id !== null) {
+      if (typeof raw.house_type_id !== 'string' || raw.house_type_id.length > 100 || hasControlChars(raw.house_type_id)) {
+        throw new Error(invalidData);
+      }
+      parsed.house_type_id = raw.house_type_id.trim() || null;
+    } else if (raw.house_type_id === null) {
+      parsed.house_type_id = null;
+    }
+    if (raw.type !== undefined) {
+      if (typeof raw.type !== 'string' || raw.type.length > 100 || hasControlChars(raw.type)) throw new Error(invalidData);
+      parsed.type = raw.type;
+    }
+    if (raw.foreman !== undefined) {
+      if (typeof raw.foreman !== 'string' || raw.foreman.length > 100 || hasControlChars(raw.foreman)) throw new Error(invalidData);
+      parsed.foreman = raw.foreman;
+    }
+    if (raw.is_completed !== undefined) {
+      if (typeof raw.is_completed !== 'boolean') throw new Error(invalidData);
+      parsed.is_completed = raw.is_completed;
+    }
+    if (raw.has_customer !== undefined) {
+      if (typeof raw.has_customer !== 'boolean') throw new Error(invalidData);
+      parsed.has_customer = raw.has_customer;
+    }
+    if (raw.sale_status !== undefined && raw.sale_status !== null) {
+      if (typeof raw.sale_status !== 'string' || raw.sale_status.length > 50 || hasControlChars(raw.sale_status)) {
+        throw new Error(invalidData);
+      }
+      parsed.sale_status = raw.sale_status;
+    } else if (raw.sale_status === null) {
+      parsed.sale_status = null;
+    }
+    if (raw.highlight_color !== undefined && raw.highlight_color !== null) {
+      if (typeof raw.highlight_color !== 'string' || raw.highlight_color.length > 30 || hasControlChars(raw.highlight_color)) {
+        throw new Error(invalidData);
+      }
+      parsed.highlight_color = raw.highlight_color;
+    } else if (raw.highlight_color === null) {
+      parsed.highlight_color = null;
+    }
+    if (raw.highlight_note !== undefined && raw.highlight_note !== null) {
+      if (typeof raw.highlight_note !== 'string' || raw.highlight_note.length > 200 || hasControlChars(raw.highlight_note)) {
+        throw new Error(invalidData);
+      }
+      parsed.highlight_note = raw.highlight_note;
+    } else if (raw.highlight_note === null) {
+      parsed.highlight_note = null;
+    }
+    if (raw.progress !== undefined) {
+      if (typeof raw.progress !== 'number' || !Number.isFinite(raw.progress) || raw.progress < 0 || raw.progress > 100) {
+        throw new Error(invalidData);
+      }
+      parsed.progress = Math.round(raw.progress);
+    }
+    if (raw.planned !== undefined) {
+      if (typeof raw.planned !== 'number' || !Number.isFinite(raw.planned) || raw.planned < 0 || raw.planned > 100) {
+        throw new Error(invalidData);
+      }
+      parsed.planned = Math.round(raw.planned);
+    }
+    if (raw.status !== undefined) {
+      if (typeof raw.status !== 'string' || !plotStatuses.has(raw.status)) throw new Error(invalidData);
+      parsed.status = raw.status as DemoPlotStatus;
+    }
+    return parsed;
   });
-  return { version: 1, cols: 24, rows: 16, cells };
+
+  const cellIds = new Set<string>();
+  const mapGrid: DemoGridCell[] = value.mapGrid.map(raw => {
+    if (!record(raw)
+      || typeof raw.id !== 'string' || !raw.id.trim() || raw.id.length > 120 || hasControlChars(raw.id)
+      || typeof raw.type !== 'string' || !gridCellTypes.has(raw.type)
+      || typeof raw.x !== 'number' || !Number.isInteger(raw.x)
+      || typeof raw.y !== 'number' || !Number.isInteger(raw.y)
+      || cellIds.has(raw.id)) {
+      throw new Error(invalidData);
+    }
+    const isEdge = edgeCellTypes.has(raw.type);
+    const maxX = isEdge ? cols : cols - 1;
+    const maxY = isEdge ? rows : rows - 1;
+    if (raw.x < 0 || raw.x > maxX || raw.y < 0 || raw.y > maxY) {
+      throw new Error(invalidData);
+    }
+    cellIds.add(raw.id);
+
+    let plotId: string | null = null;
+    if (raw.plotId !== undefined && raw.plotId !== null) {
+      if (typeof raw.plotId !== 'string' || raw.plotId.length > 100 || hasControlChars(raw.plotId)) {
+        throw new Error(invalidData);
+      }
+      plotId = raw.plotId.trim() || null;
+    }
+
+    let widthM: SidewalkWidthM | undefined;
+    if (sidewalkCellTypes.has(raw.type)) {
+      if (raw.widthM === undefined || raw.widthM === null) {
+        widthM = 0.85;
+      } else if (typeof raw.widthM === 'number' && validSidewalkWidths.has(raw.widthM)) {
+        widthM = raw.widthM as SidewalkWidthM;
+      } else {
+        throw new Error(invalidData);
+      }
+    } else if (raw.widthM !== undefined) {
+      throw new Error(invalidData);
+    }
+
+    let pipeSpec: DrainagePipeSpec | undefined;
+    if (drainageCellTypes.has(raw.type)) {
+      if (raw.pipeSpec === undefined || raw.pipeSpec === null) {
+        pipeSpec = 'rcp-40-std';
+      } else if (typeof raw.pipeSpec === 'string' && validPipeSpecs.has(raw.pipeSpec)) {
+        pipeSpec = raw.pipeSpec as DrainagePipeSpec;
+      } else {
+        throw new Error(invalidData);
+      }
+    } else if (raw.pipeSpec !== undefined) {
+      throw new Error(invalidData);
+    }
+
+    let manholeSpec: ManholeSpec | undefined;
+    if (raw.type === 'manhole') {
+      if (raw.manholeSpec === undefined || raw.manholeSpec === null) {
+        manholeSpec = 'mh-070';
+      } else if (typeof raw.manholeSpec === 'string' && validManholeSpecs.has(raw.manholeSpec)) {
+        manholeSpec = raw.manholeSpec as ManholeSpec;
+      } else {
+        throw new Error(invalidData);
+      }
+    } else if (raw.manholeSpec !== undefined) {
+      throw new Error(invalidData);
+    }
+
+    let spanDistanceM: number | undefined;
+    if (raw.spanDistanceM !== undefined && raw.spanDistanceM !== null) {
+      if (!drainageCellTypes.has(raw.type)
+        || typeof raw.spanDistanceM !== 'number'
+        || !Number.isFinite(raw.spanDistanceM)
+        || raw.spanDistanceM <= 0
+        || raw.spanDistanceM > 5000) {
+        throw new Error(invalidData);
+      }
+      spanDistanceM = round2(raw.spanDistanceM);
+    }
+
+    let flowDir: 'forward' | 'reverse' | undefined;
+    if (raw.flowDir !== undefined && raw.flowDir !== null) {
+      if (!drainageCellTypes.has(raw.type) || (raw.flowDir !== 'forward' && raw.flowDir !== 'reverse')) {
+        throw new Error(invalidData);
+      }
+      flowDir = raw.flowDir;
+    }
+
+    return {
+      id: raw.id,
+      type: raw.type as DemoGridCellType,
+      x: raw.x,
+      y: raw.y,
+      ...(plotId ? { plotId } : {}),
+      ...(widthM !== undefined ? { widthM } : {}),
+      ...(pipeSpec !== undefined ? { pipeSpec } : {}),
+      ...(manholeSpec !== undefined ? { manholeSpec } : {}),
+      ...(spanDistanceM !== undefined ? { spanDistanceM } : {}),
+      ...(flowDir !== undefined ? { flowDir } : {}),
+    };
+  });
+
+  return { version: 2, cols, rows, mapGrid, plots };
 }
 
 export function parseDemoProject(value: unknown): DemoProject {
@@ -78,589 +1197,30 @@ export function parseDemoProject(value: unknown): DemoProject {
     || typeof value.created_by !== 'string' || !uuid.test(value.created_by)
     || typeof value.revision !== 'number' || !Number.isSafeInteger(value.revision) || value.revision < 1
     || typeof value.created_at !== 'string' || !Number.isFinite(Date.parse(value.created_at))
-    || typeof value.updated_at !== 'string' || !Number.isFinite(Date.parse(value.updated_at))) throw new Error(invalidData);
+    || typeof value.updated_at !== 'string' || !Number.isFinite(Date.parse(value.updated_at))) {
+    throw new Error(invalidData);
+  }
   return {
-    id: value.id, name: validateDemoProjectName(value.name), layout_data: parseDemoLayout(value.layout_data),
-    revision: value.revision, created_at: value.created_at, updated_at: value.updated_at, created_by: value.created_by,
+    id: value.id,
+    name: validateDemoProjectName(value.name),
+    layout_data: parseDemoLayout(value.layout_data),
+    revision: value.revision,
+    created_at: value.created_at,
+    updated_at: value.updated_at,
+    created_by: value.created_by,
   };
-}
-
-/** Empty 24x16 sandbox layout for drawing from scratch. */
-export function createEmptyDemoLayout(): DemoLayout {
-  return { version: 1, cols: 24, rows: 16, cells: [] };
-}
-
-export interface PdfMasterPlanPlotSpec {
-  plotNo: number;
-  zone: 'nw' | 'center' | 'se';
-  zoneLabel: string;
-  x: number;
-  y: number;
-  areaSqWa: number;
-  frontageM: number;
-  depthM: number;
-  roadWidthM: 8 | 9;
-}
-
-export const PDF_LAND_UTILIZATION = {
-  documentTitle: 'ผังโครงการ (บ้านเดี่ยว 80 แปลง)',
-  documentDate: '6 มิถุนายน 2568',
-  scaleRatio: 750,
-  totalProjectAreaSqWa: 6980.0,
-  totalProjectAreaRaiNganWa: '17-1-80.0',
-  saleableAreaSqWa: 4947.3,
-  saleableAreaRaiNganWa: '12-1-47.3',
-  saleablePercent: 70.88,
-  roadAreaSqWa: 1712.1,
-  roadAreaRaiNganWa: '4-1-12.1',
-  roadPercent: 24.53,
-  juristicAreaSqWa: 25.4,
-  publicParkAreaSqWa: 253.9,
-  pocketParkAreaSqWa: 23.7,
-  guardhouseAreaSqWa: 17.5,
-  perimeterFenceSurveyM: 748.5,
-} as const;
-
-export const PDF_MASTERPLAN_PLOTS: ReadonlyArray<PdfMasterPlanPlotSpec> = [
-  // โซนเหนือ-ตะวันตก (แปลง 1–38)
-  { plotNo: 1, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ติดถนนเมน 9 ม.)', x: 2, y: 8, areaSqWa: 62.3, frontageM: 12.66, depthM: 17.36, roadWidthM: 9 },
-  { plotNo: 2, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ติดถนนเมน 9 ม.)', x: 3, y: 8, areaSqWa: 53.2, frontageM: 13.30, depthM: 16.00, roadWidthM: 9 },
-  { plotNo: 3, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ติดถนนเมน 9 ม.)', x: 4, y: 8, areaSqWa: 50.0, frontageM: 12.50, depthM: 16.00, roadWidthM: 9 },
-  { plotNo: 4, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ติดถนนเมน 9 ม.)', x: 5, y: 8, areaSqWa: 50.0, frontageM: 12.50, depthM: 16.00, roadWidthM: 9 },
-  { plotNo: 5, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ติดถนนเมน 9 ม.)', x: 6, y: 8, areaSqWa: 50.0, frontageM: 12.50, depthM: 16.00, roadWidthM: 9 },
-  { plotNo: 6, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ติดถนนเมน 9 ม.)', x: 7, y: 8, areaSqWa: 53.9, frontageM: 12.50, depthM: 16.00, roadWidthM: 9 },
-  { plotNo: 7, zone: 'nw', zoneLabel: 'โซนสวนสาธารณะหน้าโครงการ', x: 5, y: 10, areaSqWa: 63.8, frontageM: 16.95, depthM: 16.00, roadWidthM: 9 },
-  { plotNo: 8, zone: 'nw', zoneLabel: 'โซนสวนสาธารณะหน้าโครงการ', x: 6, y: 10, areaSqWa: 109.8, frontageM: 30.58, depthM: 16.00, roadWidthM: 9 },
-  { plotNo: 9, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 1)', x: 7, y: 7, areaSqWa: 53.9, frontageM: 12.50, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 10, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 1)', x: 6, y: 7, areaSqWa: 50.0, frontageM: 12.50, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 11, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 1)', x: 5, y: 7, areaSqWa: 50.0, frontageM: 12.50, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 12, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 1)', x: 4, y: 7, areaSqWa: 50.0, frontageM: 12.50, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 13, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 1)', x: 3, y: 7, areaSqWa: 50.0, frontageM: 12.50, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 14, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 1)', x: 2, y: 7, areaSqWa: 56.2, frontageM: 11.20, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 15, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 1 เหนือ)', x: 2, y: 5, areaSqWa: 55.2, frontageM: 9.28, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 16, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 1 เหนือ)', x: 3, y: 5, areaSqWa: 50.0, frontageM: 12.50, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 17, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 1 เหนือ)', x: 4, y: 5, areaSqWa: 50.0, frontageM: 12.50, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 18, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 1 เหนือ)', x: 5, y: 5, areaSqWa: 50.0, frontageM: 12.50, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 19, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 1 เหนือ)', x: 6, y: 5, areaSqWa: 50.0, frontageM: 12.50, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 20, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 1 เหนือ)', x: 7, y: 5, areaSqWa: 53.9, frontageM: 11.16, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 21, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 2)', x: 7, y: 4, areaSqWa: 54.9, frontageM: 12.23, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 22, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 2)', x: 6, y: 4, areaSqWa: 50.0, frontageM: 11.50, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 23, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 2)', x: 5, y: 4, areaSqWa: 50.0, frontageM: 11.50, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 24, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 2)', x: 4, y: 4, areaSqWa: 50.0, frontageM: 11.49, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 25, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 2)', x: 3, y: 4, areaSqWa: 50.0, frontageM: 11.49, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 26, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 2)', x: 2, y: 4, areaSqWa: 56.9, frontageM: 11.27, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 27, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 2 เหนือ)', x: 2, y: 2, areaSqWa: 57.7, frontageM: 11.46, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 28, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 2 เหนือ)', x: 3, y: 2, areaSqWa: 51.5, frontageM: 11.49, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 29, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 2 เหนือ)', x: 4, y: 2, areaSqWa: 51.5, frontageM: 11.49, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 30, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 2 เหนือ)', x: 5, y: 2, areaSqWa: 51.5, frontageM: 11.49, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 31, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 2 เหนือ)', x: 6, y: 2, areaSqWa: 51.5, frontageM: 11.49, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 32, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 2 เหนือ)', x: 7, y: 2, areaSqWa: 55.3, frontageM: 10.99, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 33, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 3 เหนือสุด)', x: 7, y: 1, areaSqWa: 55.3, frontageM: 10.99, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 34, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 3 เหนือสุด)', x: 6, y: 1, areaSqWa: 52.0, frontageM: 11.50, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 35, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 3 เหนือสุด)', x: 5, y: 1, areaSqWa: 52.0, frontageM: 11.50, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 36, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 3 เหนือสุด)', x: 4, y: 1, areaSqWa: 52.0, frontageM: 11.50, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 37, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 3 เหนือสุด)', x: 3, y: 1, areaSqWa: 52.0, frontageM: 11.50, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 38, zone: 'nw', zoneLabel: 'โซนเหนือ-ตะวันตก (ซอย 3 เหนือสุด)', x: 2, y: 1, areaSqWa: 84.7, frontageM: 12.80, depthM: 18.30, roadWidthM: 8 },
-
-  // โซนกลาง (แปลง 39–46)
-  { plotNo: 39, zone: 'center', zoneLabel: 'โซนกลาง (ฝั่งตะวันออกถนนเมน)', x: 9, y: 4, areaSqWa: 71.7, frontageM: 14.12, depthM: 18.32, roadWidthM: 8 },
-  { plotNo: 40, zone: 'center', zoneLabel: 'โซนกลาง (ฝั่งตะวันออกถนนเมน)', x: 9, y: 5, areaSqWa: 75.3, frontageM: 12.11, depthM: 20.20, roadWidthM: 8 },
-  { plotNo: 41, zone: 'center', zoneLabel: 'โซนกลาง (แปลงมุมตะวันออก)', x: 11, y: 7, areaSqWa: 107.2, frontageM: 21.17, depthM: 33.22, roadWidthM: 8 },
-  { plotNo: 42, zone: 'center', zoneLabel: 'โซนกลาง', x: 10, y: 7, areaSqWa: 53.8, frontageM: 13.45, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 43, zone: 'center', zoneLabel: 'โซนกลาง', x: 9, y: 7, areaSqWa: 59.1, frontageM: 11.30, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 44, zone: 'center', zoneLabel: 'โซนกลาง (ติดถนนเมน)', x: 9, y: 8, areaSqWa: 65.9, frontageM: 18.38, depthM: 15.30, roadWidthM: 8 },
-  { plotNo: 45, zone: 'center', zoneLabel: 'โซนกลาง (ติดถนนเมน)', x: 10, y: 8, areaSqWa: 53.7, frontageM: 11.27, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 46, zone: 'center', zoneLabel: 'โซนกลาง (ติดถนนเมน)', x: 11, y: 8, areaSqWa: 62.9, frontageM: 15.60, depthM: 19.60, roadWidthM: 8 },
-
-  // โซนใต้-ตะวันออก (แปลง 47–80)
-  { plotNo: 47, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (บล็อกบน)', x: 17, y: 7, areaSqWa: 68.6, frontageM: 11.00, depthM: 19.57, roadWidthM: 8 },
-  { plotNo: 48, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (ฝั่งตะวันตกถนนเมน)', x: 14, y: 9, areaSqWa: 74.9, frontageM: 18.34, depthM: 17.34, roadWidthM: 8 },
-  { plotNo: 49, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (ฝั่งตะวันตกถนนเมน)', x: 14, y: 10, areaSqWa: 53.8, frontageM: 12.00, depthM: 18.08, roadWidthM: 8 },
-  { plotNo: 50, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (บล็อกบน)', x: 18, y: 7, areaSqWa: 94.5, frontageM: 14.54, depthM: 26.59, roadWidthM: 8 },
-  { plotNo: 51, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (ฝั่งตะวันตกถนนเมน)', x: 15, y: 10, areaSqWa: 56.1, frontageM: 12.05, depthM: 18.89, roadWidthM: 8 },
-  { plotNo: 52, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (หัวมุมซอยตะวันตก)', x: 15, y: 11, areaSqWa: 53.4, frontageM: 12.69, depthM: 16.10, roadWidthM: 8 },
-  { plotNo: 53, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (บล็อกบน)', x: 17, y: 8, areaSqWa: 65.3, frontageM: 14.81, depthM: 17.56, roadWidthM: 8 },
-  { plotNo: 54, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (บล็อกบน)', x: 18, y: 8, areaSqWa: 72.7, frontageM: 13.02, depthM: 20.99, roadWidthM: 8 },
-  { plotNo: 55, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (บล็อกกลาง)', x: 18, y: 10, areaSqWa: 75.5, frontageM: 15.10, depthM: 17.84, roadWidthM: 8 },
-  { plotNo: 56, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (บล็อกกลาง)', x: 17, y: 10, areaSqWa: 69.8, frontageM: 13.75, depthM: 17.24, roadWidthM: 8 },
-  { plotNo: 57, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (ซอยตะวันตก)', x: 14, y: 11, areaSqWa: 55.7, frontageM: 16.00, depthM: 12.50, roadWidthM: 8 },
-  { plotNo: 58, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (ซอยตะวันตก)', x: 13, y: 11, areaSqWa: 70.7, frontageM: 12.50, depthM: 24.67, roadWidthM: 8 },
-  { plotNo: 59, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (ซอยตะวันตก)', x: 12, y: 11, areaSqWa: 64.7, frontageM: 12.50, depthM: 22.71, roadWidthM: 8 },
-  { plotNo: 60, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (ซอยตะวันตก)', x: 11, y: 11, areaSqWa: 66.8, frontageM: 12.50, depthM: 21.79, roadWidthM: 8 },
-  { plotNo: 61, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (ซอยตะวันตกสุด)', x: 10, y: 11, areaSqWa: 80.5, frontageM: 14.14, depthM: 21.25, roadWidthM: 8 },
-  { plotNo: 62, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (ซอยตะวันตกฝั่งใต้)', x: 12, y: 13, areaSqWa: 93.6, frontageM: 32.56, depthM: 22.15, roadWidthM: 8 },
-  { plotNo: 63, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (ซอยตะวันตกฝั่งใต้)', x: 13, y: 13, areaSqWa: 54.5, frontageM: 12.50, depthM: 17.80, roadWidthM: 8 },
-  { plotNo: 64, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (ซอยตะวันตกฝั่งใต้)', x: 14, y: 13, areaSqWa: 58.1, frontageM: 13.53, depthM: 18.70, roadWidthM: 8 },
-  { plotNo: 65, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (บล็อกกลาง)', x: 17, y: 11, areaSqWa: 68.9, frontageM: 18.14, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 66, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (บล็อกกลาง)', x: 18, y: 11, areaSqWa: 81.5, frontageM: 17.79, depthM: 16.12, roadWidthM: 8 },
-  { plotNo: 67, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (บล็อกล่าง)', x: 19, y: 13, areaSqWa: 61.3, frontageM: 13.47, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 68, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (บล็อกล่าง)', x: 18, y: 13, areaSqWa: 50.0, frontageM: 11.90, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 69, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (บล็อกล่าง)', x: 17, y: 13, areaSqWa: 55.7, frontageM: 13.00, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 70, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (ฝั่งตะวันตกตอนล่าง)', x: 15, y: 13, areaSqWa: 103.1, frontageM: 14.70, depthM: 26.18, roadWidthM: 8 },
-  { plotNo: 71, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (ฝั่งตะวันตกตอนล่าง)', x: 14, y: 14, areaSqWa: 71.2, frontageM: 12.50, depthM: 22.22, roadWidthM: 8 },
-  { plotNo: 72, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (ฝั่งตะวันตกตอนล่าง)', x: 15, y: 14, areaSqWa: 61.7, frontageM: 12.50, depthM: 19.02, roadWidthM: 8 },
-  { plotNo: 73, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (บล็อกล่าง)', x: 20, y: 13, areaSqWa: 57.7, frontageM: 13.65, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 74, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (บล็อกล่าง)', x: 21, y: 13, areaSqWa: 56.5, frontageM: 12.85, depthM: 16.00, roadWidthM: 8 },
-  { plotNo: 75, zone: 'se', zoneLabel: 'โซนใต้-ตะวันออก (บล็อกล่าง)', x: 22, y: 13, areaSqWa: 64.0, frontageM: 12.85, depthM: 17.91, roadWidthM: 8 },
-  { plotNo: 76, zone: 'se', zoneLabel: 'โซนใต้สุด (แปลง 76–80)', x: 16, y: 15, areaSqWa: 123.7, frontageM: 19.02, depthM: 26.27, roadWidthM: 8 },
-  { plotNo: 77, zone: 'se', zoneLabel: 'โซนใต้สุด (แปลง 76–80)', x: 17, y: 15, areaSqWa: 52.7, frontageM: 13.78, depthM: 18.19, roadWidthM: 8 },
-  { plotNo: 78, zone: 'se', zoneLabel: 'โซนใต้สุด (แปลง 76–80)', x: 18, y: 15, areaSqWa: 52.8, frontageM: 12.90, depthM: 16.92, roadWidthM: 8 },
-  { plotNo: 79, zone: 'se', zoneLabel: 'โซนใต้สุด (แปลง 76–80)', x: 19, y: 15, areaSqWa: 52.7, frontageM: 12.75, depthM: 16.10, roadWidthM: 8 },
-  { plotNo: 80, zone: 'se', zoneLabel: 'โซนใต้สุด (แปลง 76–80)', x: 20, y: 15, areaSqWa: 64.5, frontageM: 15.25, depthM: 15.27, roadWidthM: 8 },
-];
-
-export const PDF_PLOT_BY_NUMBER: ReadonlyMap<number, PdfMasterPlanPlotSpec> = new Map(
-  PDF_MASTERPLAN_PLOTS.map(p => [p.plotNo, p]),
-);
-
-export const PDF_PLOT_BY_COORD: ReadonlyMap<string, PdfMasterPlanPlotSpec> = new Map(
-  PDF_MASTERPLAN_PLOTS.map(p => [`${p.x}:${p.y}`, p]),
-);
-
-/**
- * สร้างผังโครงการ 80 แปลง จากไฟล์ PDF ต้นฉบับ (มาตราส่วน 1:750 วันที่ 6 มิ.ย. 2568)
- * ค่าเริ่มต้นแสดงเฉพาะ: แปลงบ้าน (1–80), สวนสาธารณะ 253.9 ตร.ว., ป้อมยาม/ซุ้มประตู,
- * ถนน คสล. 9 ม. / 8 ม., และแนวทางเท้าขนาบสองฝั่งถนน (ยังไม่วางเสาไฟฟ้าและท่อน้ำเพื่อไม่ให้รกตา)
- */
-export function createPdfMasterPlanLayout(options?: { includeUtilities?: boolean }): DemoLayout {
-  const cells: DemoCell[] = [];
-  const seen = new Set<string>();
-  const add = (kind: DemoCellKind, x: number, y: number, customId?: string) => {
-    if (x < 0 || x >= 24 || y < 0 || y >= 16) return;
-    const key = `${kind}:${x}:${y}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    cells.push({ id: customId ?? `${kind}-${x}-${y}`, x, y, kind });
-  };
-
-  // 1. วางแปลงบ้านครบทั้ง 80 แปลง (แปลงที่ 1–80) พร้อมชั้นงานถมดินใต้แปลง
-  for (const plot of PDF_MASTERPLAN_PLOTS) {
-    add('earthwork', plot.x, plot.y, `pdf-earthwork-plot-${plot.plotNo}`);
-    add('plot', plot.x, plot.y, `pdf-plot-${plot.plotNo}`);
-  }
-
-  // พื้นที่สวนสาธารณะ 253.9 ตร.ว. (x=2..4, y=10) และสวนหย่อม (x=7, y=0)
-  for (const x of [2, 3, 4]) {
-    add('earthwork', x, 10, `pdf-park-${x}-10`);
-  }
-  add('earthwork', 7, 0, 'pdf-pocket-park-7-0');
-
-  // 2. วางโครงข่ายถนน คสล. กว้าง 9.00 ม. (ทางเข้าหลัก) และ 8.00 ม. (ถนนภายในโครงการ)
-  add('road', 1, 9, 'pdf-gate-road-1-9');
-  for (let x = 2; x <= 8; x++) {
-    add('road', x, 9, `pdf-road-9m-${x}-9`);
-  }
-
-  // ถนนซอยโซนเหนือ-ตะวันตก กว้าง 8.00 ม. (y=0, y=3, y=6) และถนนเมนแนวตั้ง (x=8, y=0..9)
-  for (const y of [0, 3, 6]) {
-    for (let x = 2; x <= 8; x++) add('road', x, y, `pdf-road-8m-${x}-${y}`);
-  }
-  for (let y = 0; y <= 9; y++) {
-    add('road', 8, y, `pdf-road-8m-8-${y}`);
-  }
-
-  // ถนนโซนกลาง กว้าง 8.00 ม.
-  for (let x = 9; x <= 12; x++) add('road', x, 6, `pdf-road-8m-${x}-6`);
-  for (let x = 9; x <= 16; x++) add('road', x, 9, `pdf-road-8m-${x}-9`);
-
-  // ถนนเมนโซนใต้-ตะวันออก (x=16, y=7..14) และถนนซอยแยกย่อย กว้าง 8.00 ม.
-  for (let y = 7; y <= 14; y++) add('road', 16, y, `pdf-road-8m-16-${y}`);
-  for (let x = 16; x <= 20; x++) add('road', x, 9, `pdf-road-8m-${x}-9`);
-  for (let x = 10; x <= 21; x++) add('road', x, 12, `pdf-road-8m-${x}-12`);
-  for (let x = 16; x <= 22; x++) add('road', x, 14, `pdf-road-8m-${x}-14`);
-
-  // 3. วางแนวทางเท้า (Walkway / Sidewalk) ขนาบสองฝั่งถนนหน้าแปลงบ้านทุกสาย
-  const roadCells = cells.filter(c => c.kind === 'road');
-  for (const r of roadCells) {
-    add('walkway', r.x, r.y);
-    if (options?.includeUtilities) {
-      add('drainage', r.x, r.y);
-      add('water', r.x, r.y);
-      add('electric', r.x, r.y);
-    }
-  }
-
-  // เสาไฟฟ้าจะวางเฉพาะเมื่อระบุ includeUtilities เท่านั้น (ค่าเริ่มต้นยังไม่วางเสาไฟและท่อน้ำ)
-  if (options?.includeUtilities) {
-    const poleCoords: Array<[number, number]> = [
-      [1, 9], [3, 9], [5, 9], [7, 9],
-      [2, 6], [4, 6], [6, 6], [8, 6], [10, 6], [12, 6],
-      [2, 3], [4, 3], [6, 3], [8, 3],
-      [2, 0], [5, 0], [8, 0],
-      [10, 9], [13, 9], [16, 9], [19, 9],
-      [16, 7], [16, 11],
-      [10, 12], [13, 12], [16, 12], [19, 12], [21, 12],
-      [16, 14], [18, 14], [20, 14], [22, 14],
-    ];
-    for (const [px, py] of poleCoords) {
-      add('pole', px, py);
-    }
-  }
-
-  // 5. แนวรั้วรอบโครงการตามขอบเขตที่ดินในผัง PDF
-  // ขอบโซนเหนือ-ตะวันตก
-  for (let x = 1; x <= 8; x++) add('fence', x, 0);
-  for (let y = 0; y <= 11; y++) add('fence', 1, y);
-  for (let x = 1; x <= 8; x++) add('fence', x, 11);
-  // ขอบด้านตะวันออกเฉียงเหนือและโซนกลาง
-  for (let y = 0; y <= 3; y++) add('fence', 9, y);
-  for (let x = 9; x <= 12; x++) add('fence', x, 3);
-  for (let y = 3; y <= 6; y++) add('fence', 12, y);
-  for (let x = 12; x <= 19; x++) add('fence', x, 6);
-  // ขอบด้านตะวันออกและทิศใต้โซนล่าง
-  for (let y = 6; y <= 11; y++) add('fence', 19, y);
-  for (let x = 19; x <= 23; x++) add('fence', x, 12);
-  for (let y = 12; y <= 15; y++) add('fence', 23, y);
-  for (let x = 9; x <= 13; x++) add('fence', x, 10);
-  for (let y = 10; y <= 14; y++) add('fence', 9, y);
-  for (let x = 9; x <= 15; x++) add('fence', x, 15);
-
-  return { version: 1, cols: 24, rows: 16, cells };
-}
-
-export interface DemoScaleSettings {
-  scaleRatio: number;         // เช่น 750 (มาตราส่วน 1:750)
-  cellLengthM: number;        // ระยะมาตรฐานต่อ 1 ช่องตาราง (เช่น 12.50 เมตร ตามหน้ากว้างแปลงมาตรฐาน)
-  mainRoadWidthM: number;     // ความกว้างถนนทางเข้าหลัก (9.00 เมตร)
-  subRoadWidthM: number;      // ความกว้างถนนซอย/ถนนเมนในโครงการ (8.00 เมตร)
-  walkwayWidthM: number;      // ความกว้างทางเท้าต่อฝั่ง (1.50 เมตร)
-  manholeIntervalM: number;   // ระยะห่างบ่อพักท่อใยหิน (ทุก 12.50 เมตร)
-  poleIntervalM: number;      // ระยะห่างเสาไฟฟ้ามาตรฐาน (ทุก 25.00 เมตร)
-}
-
-export const DEFAULT_DEMO_SCALE_SETTINGS: DemoScaleSettings = {
-  scaleRatio: 750,
-  cellLengthM: 12.5,
-  mainRoadWidthM: 9.0,
-  subRoadWidthM: 8.0,
-  walkwayWidthM: 1.5,
-  manholeIntervalM: 12.5,
-  poleIntervalM: 25.0,
-};
-
-export interface DemoProjectMetrics {
-  isPdfMasterPlan: boolean;
-  scaleRatio: number;
-  cellLengthM: number;
-  plotCount: number;
-  pdfPlotCount: number;
-  totalPlotAreaSqWa: number;
-  totalPlotAreaSqM: number;
-  totalPlotFrontageM: number;
-  earthworkAreaSqM: number;
-  publicParkAreaSqWa: number;
-  roadLengthM: number;
-  mainRoad9mLengthM: number;
-  subRoad8mLengthM: number;
-  roadAreaSqM: number;
-  roadAreaSqWa: number;
-  walkwayLengthM: number;
-  walkwayAreaSqM: number;
-  drainageLengthM: number;
-  drainagePipeSections1m: number;
-  manholeCount: number;
-  waterPipeLengthM: number;
-  waterMeterTapCount: number;
-  electricLineLengthM: number;
-  poleCount: number;
-  recommendedPoleCount: number;
-  fenceLengthM: number;
-}
-
-/**
- * คำนวณระยะทางและปริมาณงานวิศวกรรมจากผัง Demo โดยอ้างอิงระยะจริงจาก PDF (มาตราส่วน 1:750)
- */
-export function calculateDemoProjectMetrics(
-  layout: DemoLayout,
-  customScale?: Partial<DemoScaleSettings>,
-): DemoProjectMetrics {
-  const scale: DemoScaleSettings = { ...DEFAULT_DEMO_SCALE_SETTINGS, ...customScale };
-  const scaleFactor = scale.cellLengthM / DEFAULT_DEMO_SCALE_SETTINGS.cellLengthM;
-
-  const pdfPlotNos = new Set<number>();
-  let nonPdfPlotCells = 0;
-  let earthworkCells = 0;
-  let parkCells = 0;
-  let road9mCells = 0;
-  let road8mCells = 0;
-  let walkwayCells = 0;
-  let drainageCells = 0;
-  let waterCells = 0;
-  let electricCells = 0;
-  let poleCells = 0;
-  let fenceCells = 0;
-
-  const plotCoords = new Set<string>();
-  const waterCoords = new Set<string>();
-
-  for (const cell of layout.cells) {
-    if (cell.kind === 'plot') {
-      plotCoords.add(`${cell.x}:${cell.y}`);
-      const match = /^pdf-plot-(\d+)$/.exec(cell.id);
-      if (match) {
-        const no = Number(match[1]);
-        if (PDF_PLOT_BY_NUMBER.has(no)) {
-          pdfPlotNos.add(no);
-          continue;
-        }
-      }
-      const byCoord = PDF_PLOT_BY_COORD.get(`${cell.x}:${cell.y}`);
-      if (byCoord && cell.id.startsWith('pdf-')) {
-        pdfPlotNos.add(byCoord.plotNo);
-      } else {
-        nonPdfPlotCells++;
-      }
-    } else if (cell.kind === 'earthwork') {
-      earthworkCells++;
-      if (cell.id.startsWith('pdf-park-')) parkCells++;
-    } else if (cell.kind === 'road') {
-      if (cell.id.startsWith('pdf-road-9m-') || cell.id.startsWith('pdf-gate-')) {
-        road9mCells++;
-      } else {
-        road8mCells++;
-      }
-    } else if (cell.kind === 'walkway') {
-      walkwayCells++;
-    } else if (cell.kind === 'drainage') {
-      drainageCells++;
-    } else if (cell.kind === 'water') {
-      waterCells++;
-      waterCoords.add(`${cell.x}:${cell.y}`);
-    } else if (cell.kind === 'electric') {
-      electricCells++;
-    } else if (cell.kind === 'pole') {
-      poleCells++;
-    } else if (cell.kind === 'fence') {
-      fenceCells++;
-    }
-  }
-
-  const isPdfMasterPlan = pdfPlotNos.size > 0;
-
-  // คำนวณจำนวนแปลง เนื้อที่ขาย และหน้ากว้างแปลงรวม
-  let pdfAreaSqWa = 0;
-  let pdfFrontageM = 0;
-  for (const no of pdfPlotNos) {
-    const spec = PDF_PLOT_BY_NUMBER.get(no);
-    if (spec) {
-      pdfAreaSqWa += spec.areaSqWa * scaleFactor * scaleFactor;
-      pdfFrontageM += spec.frontageM * scaleFactor;
-    }
-  }
-
-  // สำหรับแปลงที่วาดเองนอกเหนือจาก PDF (เช่น บล็อก 4x4 = 16 ช่อง ต่อ 1 หลัง)
-  const customPlotBlocksCount = nonPdfPlotCells > 0 ? Math.max(1, Math.round(nonPdfPlotCells / 16)) : 0;
-  const customPlotAreaSqWa = customPlotBlocksCount * 52.0 * scaleFactor * scaleFactor;
-  const customPlotFrontageM = customPlotBlocksCount * scale.cellLengthM;
-
-  const plotCount = pdfPlotNos.size + customPlotBlocksCount;
-  // ถ้านำเข้าครบทั้ง 80 แปลงตาม PDF และสเกล 100% ให้ใช้ค่าตรงตามตาราง Land Utilization (4,947.3 ตร.ว.)
-  const totalPlotAreaSqWa = Number(
-    (pdfPlotNos.size === 80 && customPlotBlocksCount === 0 && Math.abs(scaleFactor - 1) < 1e-6
-      ? PDF_LAND_UTILIZATION.saleableAreaSqWa
-      : pdfAreaSqWa + customPlotAreaSqWa
-    ).toFixed(1),
-  );
-  const totalPlotAreaSqM = Number((totalPlotAreaSqWa * 4).toFixed(1));
-  const totalPlotFrontageM = Number((pdfFrontageM + customPlotFrontageM).toFixed(2));
-
-  // คำนวณระยะทางถนน คสล. และพื้นที่ผิวจราจร
-  const mainRoad9mLengthM = Number((road9mCells * scale.cellLengthM).toFixed(1));
-  const subRoad8mLengthM = Number((road8mCells * scale.cellLengthM).toFixed(1));
-  const roadLengthM = Number((mainRoad9mLengthM + subRoad8mLengthM).toFixed(1));
-
-  const rawRoadAreaSqM =
-    mainRoad9mLengthM * scale.mainRoadWidthM + subRoad8mLengthM * scale.subRoadWidthM;
-  const roadAreaSqM = Number(rawRoadAreaSqM.toFixed(1));
-  const roadAreaSqWa = Number((roadAreaSqM / 4).toFixed(1));
-
-  // คำนวณความยาวทางเท้า (ขนาบสองฝั่งถนน หรือตามช่อง walkway)
-  const walkwayLengthM = Number(
-    ((isPdfMasterPlan ? walkwayCells * scale.cellLengthM * 1.65 : walkwayCells * scale.cellLengthM)).toFixed(1),
-  );
-  const walkwayAreaSqM = Number((walkwayLengthM * scale.walkwayWidthM).toFixed(1));
-
-  // คำนวณท่อใยหิน/ระบายน้ำ และบ่อพัก
-  const drainageLengthM = Number(
-    ((isPdfMasterPlan ? drainageCells * scale.cellLengthM * 1.65 : drainageCells * scale.cellLengthM)).toFixed(1),
-  );
-  const drainagePipeSections1m = Math.ceil(drainageLengthM);
-  const manholeCount = drainageLengthM > 0 ? Math.max(1, Math.ceil(drainageLengthM / scale.manholeIntervalM) + 4) : 0;
-
-  // คำนวณท่อประปา และหัวต่อมิเตอร์น้ำเข้าบ้าน
-  const waterPipeLengthM = Number((waterCells * scale.cellLengthM).toFixed(1));
-  let servedPlots = 0;
-  if (waterCells > 0) {
-    if (isPdfMasterPlan && waterCells >= 40) {
-      servedPlots = plotCount;
-    } else {
-      for (const coord of plotCoords) {
-        const [px, py] = coord.split(':').map(Number);
-        const nearWater =
-          waterCoords.has(`${px}:${py}`) ||
-          waterCoords.has(`${px}:${py - 1}`) ||
-          waterCoords.has(`${px}:${py + 1}`) ||
-          waterCoords.has(`${px - 1}:${py}`) ||
-          waterCoords.has(`${px + 1}:${py}`);
-        if (nearWater) servedPlots++;
-      }
-      if (servedPlots === 0 && plotCount > 0) {
-        servedPlots = Math.min(plotCount, Math.ceil(waterCells / 2));
-      }
-    }
-  }
-
-  // คำนวณแนวสายไฟฟ้า เสาไฟ และรั้วโครงการ
-  const electricLineLengthM = Number((electricCells * scale.cellLengthM).toFixed(1));
-  const recommendedPoleCount =
-    electricLineLengthM > 0 ? Math.max(poleCells, Math.ceil(electricLineLengthM / scale.poleIntervalM)) : poleCells;
-
-  const fenceLengthM = Number(
-    (isPdfMasterPlan && fenceCells >= 60 && Math.abs(scaleFactor - 1) < 1e-6
-      ? PDF_LAND_UTILIZATION.perimeterFenceSurveyM
-      : fenceCells * scale.cellLengthM
-    ).toFixed(1),
-  );
-
-  const publicParkAreaSqWa = Number(
-    (parkCells > 0 ? (parkCells / 3) * PDF_LAND_UTILIZATION.publicParkAreaSqWa * scaleFactor * scaleFactor : 0).toFixed(1),
-  );
-  const earthworkAreaSqM = Number(
-    (totalPlotAreaSqM + publicParkAreaSqWa * 4 + Math.max(0, earthworkCells - pdfPlotNos.size - parkCells) * 50).toFixed(1),
-  );
-
-  return {
-    isPdfMasterPlan,
-    scaleRatio: scale.scaleRatio,
-    cellLengthM: scale.cellLengthM,
-    plotCount,
-    pdfPlotCount: pdfPlotNos.size,
-    totalPlotAreaSqWa,
-    totalPlotAreaSqM,
-    totalPlotFrontageM,
-    earthworkAreaSqM,
-    publicParkAreaSqWa,
-    roadLengthM,
-    mainRoad9mLengthM,
-    subRoad8mLengthM,
-    roadAreaSqM,
-    roadAreaSqWa,
-    walkwayLengthM,
-    walkwayAreaSqM,
-    drainageLengthM,
-    drainagePipeSections1m,
-    manholeCount,
-    waterPipeLengthM,
-    waterMeterTapCount: servedPlots,
-    electricLineLengthM,
-    poleCount: poleCells,
-    recommendedPoleCount,
-    fenceLengthM,
-  };
-}
-
-export interface DemoDistanceMeasurement {
-  from: { x: number; y: number; label: string };
-  to: { x: number; y: number; label: string };
-  dxCells: number;
-  dyCells: number;
-  straightDistanceM: number;
-  routeDistanceM: number;
-  estimatedPipeSections1m: number;
-  estimatedManholes: number;
-  estimatedElectricPoles: number;
-}
-
-/**
- * คำนวณระยะทางระหว่างจุด A ไปจุด B บนผังโครงการ (ทั้งแนวตรงและแนวเดินท่อ/ถนน)
- */
-export function measureDemoGridDistance(
-  from: { x: number; y: number; label?: string },
-  to: { x: number; y: number; label?: string },
-  customScale?: Partial<DemoScaleSettings>,
-): DemoDistanceMeasurement {
-  const scale: DemoScaleSettings = { ...DEFAULT_DEMO_SCALE_SETTINGS, ...customScale };
-  const dxCells = Math.abs(to.x - from.x);
-  const dyCells = Math.abs(to.y - from.y);
-  const straightCells = Math.hypot(dxCells, dyCells);
-  const routeCells = dxCells + dyCells;
-
-  const straightDistanceM = Number((straightCells * scale.cellLengthM).toFixed(2));
-  const routeDistanceM = Number((routeCells * scale.cellLengthM).toFixed(2));
-
-  return {
-    from: { x: from.x, y: from.y, label: from.label ?? `(${from.x + 1}, ${from.y + 1})` },
-    to: { x: to.x, y: to.y, label: to.label ?? `(${to.x + 1}, ${to.y + 1})` },
-    dxCells,
-    dyCells,
-    straightDistanceM,
-    routeDistanceM,
-    estimatedPipeSections1m: Math.ceil(routeDistanceM),
-    estimatedManholes: routeDistanceM > 0 ? Math.max(2, Math.ceil(routeDistanceM / scale.manholeIntervalM) + 1) : 0,
-    estimatedElectricPoles: routeDistanceM > 0 ? Math.max(2, Math.ceil(routeDistanceM / scale.poleIntervalM) + 1) : 0,
-  };
-}
-
-/** Synthetic draft coordinates only: the grid does not imply surveyed metres. */
-export function createDemoLayout(): DemoLayout {
-  const cells: DemoCell[] = [];
-  const seen = new Set<string>();
-  const add = (kind: DemoCellKind, x: number, y: number) => {
-    const key = `${kind}:${x}:${y}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    cells.push({ id: `${kind}-${x}-${y}`, x, y, kind });
-  };
-
-  // ขั้นที่ 1: งานถมดิน และ วางผังแปลงบ้าน (A1-A4 ฝั่งเหนือ y=2..5, B1-B4 ฝั่งใต้ y=10..13 ติดทางเท้าพอดี)
-  for (let x = 2; x <= 21; x++) {
-    for (const y of [2, 3, 4, 5, 10, 11, 12, 13]) add('earthwork', x, y);
-  }
-  for (const startX of [2, 7, 12, 17]) {
-    for (let x = startX; x < startX + 4; x++) {
-      for (const y of [2, 3, 4, 5]) add('plot', x, y);
-      for (const y of [10, 11, 12, 13]) add('plot', x, y);
-    }
-  }
-
-  // ขั้นที่ 2: ถนนหลัก 2 เลน (y=7..8) และทางเท้าขนาบ 2 ฝั่ง (y=6 คั่นหน้าบ้านฝั่งเหนือ, y=9 คั่นหน้าบ้านฝั่งใต้)
-  for (let x = 2; x <= 21; x++) {
-    for (const y of [7, 8]) add('road', x, y);
-    for (const y of [6, 9]) add('walkway', x, y);
-  }
-
-  // ขั้นที่ 3: งานวางท่อใยหิน/ระบายน้ำ และ ท่อประปา วิ่งคู่ขนานอยู่ในแนวทางเท้าทั้ง 2 ฝั่ง (+ ท่อลอดข้ามถนนที่ x=2..3)
-  for (let x = 2; x <= 21; x++) {
-    for (const y of [6, 9]) {
-      add('drainage', x, y);
-      add('water', x, y);
-    }
-  }
-  for (const y of [7, 8]) {
-    add('drainage', 2, y);
-    add('water', 3, y);
-  }
-
-  // ขั้นที่ 4: แนวสายไฟฟ้า + เสาไฟตามแนวทางเท้าหน้าบ้าน และรั้วรอบโครงการ
-  for (let x = 2; x <= 21; x++) {
-    for (const y of [6, 9]) add('electric', x, y);
-  }
-  for (const x of [2, 6, 11, 16, 21]) {
-    for (const y of [6, 9]) add('pole', x, y);
-  }
-  for (let x = 1; x <= 22; x++) for (const y of [1, 14]) add('fence', x, y);
-  for (let y = 2; y <= 13; y++) for (const x of [1, 22]) add('fence', x, y);
-
-  return { version: 1, cols: 24, rows: 16, cells };
 }
 
 function databaseError(error: unknown): never {
-  const code = record(error) ? error.code : undefined;
-  if (['PGRST202', 'PGRST205', '42P01', '42703', '42883'].includes(String(code))) {
+  const code = record(error) ? String(error.code ?? '') : '';
+  if (['PGRST202', 'PGRST205', '42P01', '42703', '42883'].includes(code)) {
     throw new Error('ระบบ Demo ยังไม่ได้ติดตั้งฐานข้อมูล กรุณาติดตั้ง migration สำหรับโครงการ Demo');
   }
-  if (['42501', 'PGRST301', 'PGRST302', 'PGRST303'].includes(String(code))) {
-    throw new Error('เฉพาะ Admin ที่เข้าสู่ระบบเท่านั้นที่เข้าถึงโครงการ Demo ได้');
+  if (code === '23514') {
+    throw new Error('ฐานข้อมูลโครงการ Demo ยังเป็นเวอร์ชันเดิม กรุณารัน migration ล่าสุด (20261208160000_admin_demo_projects_map_v2.sql) ก่อนบันทึก');
+  }
+  if (['42501', 'PGRST301', 'PGRST302', 'PGRST303'].includes(code)) {
+    throw new Error('เฉพาะ Admin ที่เข้าสู่ระบบเท่านั้นที่ดำเนินการนี้ได้ (หรือยังไม่ได้รัน migration ล่าสุด)');
   }
   throw new Error('ดำเนินการกับโครงการ Demo ไม่สำเร็จ กรุณาลองใหม่หรือโหลดรายการอีกครั้ง');
 }
@@ -673,10 +1233,13 @@ async function requireAdmin() {
   if (result.error || !session || session.user.id !== actor.authUserId) throw new Error(changedSession);
   return { userId: actor.authUserId, token: session.access_token };
 }
+
 async function checkSession(expected: { userId: string; token: string }) {
   const result = await supabase.auth.getSession();
   if (result.error || result.data.session?.user.id !== expected.userId
-    || result.data.session.access_token !== expected.token) throw new Error(changedSession);
+    || result.data.session.access_token !== expected.token) {
+    throw new Error(changedSession);
+  }
 }
 
 export async function listDemoProjects(): Promise<DemoProject[]> {
@@ -692,20 +1255,15 @@ export async function listDemoProjects(): Promise<DemoProject[]> {
 export async function createDemoProject(
   name: string,
   requestId: string,
-  options?: { empty?: boolean; pdfMasterPlan?: boolean },
+  initialLayout?: DemoLayout,
 ): Promise<DemoProject> {
   const cleanName = validateDemoProjectName(name);
   if (!uuid.test(requestId)) throw new Error(invalidData);
+  const layout = initialLayout ? parseDemoLayout(initialLayout) : createEmptyDemoLayout();
   const session = await requireAdmin();
-  const layout = options?.empty
-    ? createEmptyDemoLayout()
-    : options?.pdfMasterPlan
-      ? createPdfMasterPlanLayout()
-      : createDemoLayout();
   const result = await supabase.from(table).insert({ id: requestId, name: cleanName, layout_data: layout }).select(projection).single();
   await checkSession(session);
   if (result.error?.code === '23505') {
-    // Retry the same create command after an uncertain network result, never overwrite.
     const existing = await supabase.from(table).select(projection).eq('id', requestId).maybeSingle();
     await checkSession(session);
     if (existing.error) databaseError(existing.error);
@@ -734,4 +1292,13 @@ export async function saveDemoProject(project: DemoProject, layout: DemoLayout):
   const saved = parseDemoProject(result.data);
   if (saved.id !== current.id || saved.revision !== current.revision + 1) throw new Error(invalidData);
   return saved;
+}
+
+export async function deleteDemoProject(project: DemoProject): Promise<void> {
+  const current = parseDemoProject(project);
+  const session = await requireAdmin();
+  const result = await supabase.from(table).delete().eq('id', current.id).select('id').maybeSingle();
+  await checkSession(session);
+  if (result.error) databaseError(result.error);
+  if (!result.data) throw new Error('ไม่พบโครงการ Demo ที่ต้องการลบ หรือสิทธิ์ไม่เพียงพอ');
 }

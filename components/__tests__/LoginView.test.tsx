@@ -2,6 +2,7 @@ import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import LoginView from '../LoginView';
+import { isChristmasSeason } from '@/lib/ui/seasonalTheme';
 
 describe('LoginView Component', () => {
   const mockAllUsers = [
@@ -128,5 +129,26 @@ describe('LoginView Component', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('โหลดไม่สำเร็จ');
     fireEvent.click(screen.getByRole('button', { name: 'ลองโหลดรายชื่ออีกครั้ง' }));
     expect(retry).toHaveBeenCalledOnce();
+  });
+
+  it('auto-enables Christmas seasonal theme from Dec 1 to Jan 5 and disables outside window', () => {
+    expect(isChristmasSeason(new Date(2026, 10, 30), 'auto')).toBe(false); // Nov 30
+    expect(isChristmasSeason(new Date(2026, 11, 1), 'auto')).toBe(true);   // Dec 1
+    expect(isChristmasSeason(new Date(2026, 11, 25), 'auto')).toBe(true);  // Dec 25
+    expect(isChristmasSeason(new Date(2027, 0, 5), 'auto')).toBe(true);    // Jan 5
+    expect(isChristmasSeason(new Date(2027, 0, 6), 'auto')).toBe(false);   // Jan 6
+    expect(isChristmasSeason(new Date(2026, 6, 15), 'christmas')).toBe(true);
+    expect(isChristmasSeason(new Date(2026, 11, 25), 'none')).toBe(false);
+  });
+
+  it('renders Christmas decorations on LoginView only when festive theme is active', () => {
+    const { rerender } = render(<LoginView {...defaultProps} isChristmasOverride={true} />);
+    expect(screen.getByTestId('christmas-login-backdrop')).toBeInTheDocument();
+    expect(screen.getByTestId('christmas-greeting-pill')).toHaveTextContent('Merry Christmas & Happy New Year');
+    expect(screen.getByRole('button', { name: 'Sign In' })).toBeInTheDocument();
+
+    rerender(<LoginView {...defaultProps} isChristmasOverride={false} />);
+    expect(screen.queryByTestId('christmas-login-backdrop')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('christmas-greeting-pill')).not.toBeInTheDocument();
   });
 });

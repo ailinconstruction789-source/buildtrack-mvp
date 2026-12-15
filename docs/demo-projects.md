@@ -1,29 +1,32 @@
 # Admin Demo projects
 
-The Demo workspace stores map drafts in `public.admin_demo_projects`. It does not create rows in production `projects`, `plots`, tasks, sales, billing or notification tables. Existing project reports therefore do not include these drafts.
+The Demo workspace stores isolated project map drafts in `public.admin_demo_projects`. It reuses the exact same `MapVisualizer` project map system as production projects (`จัดผัง`, `ระบายบ้าน`, `สร้างถนน`, `สร้างสวน`, `สร้างเส้นรั้ว`, `ลบ`, `ขนาด Grid`, `โหมดบ้าน / โหมดสาธารณูปโภค`, Plot Directory) while keeping all writes completely isolated from production `projects`, `plots`, tasks, sales, billing, and notification tables.
 
 ## Access
 
-- Only an authenticated, active **Admin** from the existing `app_current_actor()` trusted-identity contract can read, create or edit a Demo. Owner is not Admin.
+- Only an authenticated, active **Admin** from the existing `app_current_actor()` trusted-identity contract can read, create, edit, or delete a Demo project. Owner is not Admin.
 - RLS enforces this independently of menu visibility and client-side checks. User-editable JWT metadata is not an authorization source.
 - All Admins can see Demo projects. `created_by` records the creator; it is not an owner-only access restriction.
-- Client writes cannot change creator, creation time, identity or revision. Deletion and truncation are not granted.
+- Client writes cannot change creator, creation time, identity or revision.
 - Every update advances the server-controlled revision. Clients must update by both `id` and the last loaded `revision`; no matching row means another save won, so reload rather than overwrite.
 
-## Data contract
+## Data contract (v2)
 
-Each draft has `id`, `name`, `layout_data`, `created_by`, `created_at`, `updated_at` and `revision`. The initial map contract is version 1 with 24 columns and 16 rows. Cells contain exactly `id`, `x`, `y` and `kind`. Supported kinds are `plot`, `road`, `earthwork`, `fence`, `drainage`, `water`, `electric`, `pole` and `walkway`.
+Each draft has `id`, `name`, `layout_data`, `created_by`, `created_at`, `updated_at` and `revision`.
 
-One cell per kind and coordinate is allowed, and different layers may overlap. This is a schematic development canvas, not surveyed coordinates, measured quantities, construction completion or an implemented QC workflow. Demo content must not be promoted into a real project implicitly.
+Version 2 `layout_data` matches the production `MapVisualizer` format:
+- `version`: `2`
+- `cols`: integer `4..100` (default `40`)
+- `rows`: integer `4..80` (default `24`)
+- `mapGrid`: array of cells `{ id, type, x, y, plotId?, widthM?, pipeSpec?, manholeSpec?, spanDistanceM?, flowDir? }` where `type` is `'plot' | 'road' | 'park' | 'fence-h' | 'fence-v' | 'infra-h' | 'infra-v' | 'sidewalk-h' | 'sidewalk-v' | 'drainage-h' | 'drainage-v' | 'manhole'`. For sidewalks, `widthM` is `0.85` (normal) or `1.15` (electric-pole side). For drainage pipes, `pipeSpec` is `'rcp-40-std'` (`0.40x1.00 ม. อัดแรง`), `'rcp-60-std'` (`0.60x1.00 ม. อัดแรง`), or `'rcp-60-tis3'` (`มอก. ชั้น 3 0.60x1.00 ม.`), optional `spanDistanceM` stores the entered center-to-center span distance in meters, and optional `flowDir` (`'forward' | 'reverse'`) renders water flow arrows along the span. For manholes, `manholeSpec` is `'mh-070'` (`บ่อพัก 0.70 เมตร`), `'mh-080'` (`บ่อพัก 0.80 เมตร`), or `'wq-100'` (`บ่อตรวจคุณภาพน้ำ 1.00 เมตร`).
+- `plots`: array of sandbox-local plots `{ id, plot_name, house_type_id?, type?, foreman?, is_completed?, has_customer?, sale_status?, highlight_color?, highlight_note?, progress?, planned?, status? }`
+
+Legacy v1 rows remain readable and are normalized to a clean v2 canvas in the UI.
 
 ## Installation and verification
 
-Migration: `supabase/migrations/20261114032346_admin_demo_projects.sql`.
+Migrations:
+1. `supabase/migrations/20261114032346_admin_demo_projects.sql`
+2. `supabase/migrations/20261208160000_admin_demo_projects_map_v2.sql`
 
-The migration requires the existing trusted actor function and fails closed if it is absent. Apply it through the project's normal reviewed migration deployment process; do not replay older cutover migrations or remove their guards. This feature's local implementation does not itself apply the migration to a hosted database.
-
-Run `node scripts/demo-project-runtime.mjs` to verify the migration against a fresh, disposable PostgreSQL cluster using the cached portable PostgreSQL binaries. The runner accepts no external database arguments and does not load application environment files. It uses the real repository trusted-actor function with synthetic users, roles and sessions. The test covers Admin access, other roles and anonymous access, spoofed metadata, revocation, session expiry, column permissions, layout constraints, overlapping layers and optimistic revisions. Production-table sentinel fixtures remain unchanged.
-
-The runtime test is SQL/RLS evidence, not a hosted PostgREST or browser end-to-end test. On Windows, PostgreSQL `initdb` may need to run outside the tool sandbox because its restricted-token startup is incompatible with that sandbox. Its database remains local, synthetic and isolated.
-
-The sandbox schema has no scheduled jobs or outbound notification integration. New features should continue using the Demo store until their production data model and release are separately ready.
+Apply both migrations through the project's normal reviewed migration deployment process.

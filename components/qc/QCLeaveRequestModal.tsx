@@ -23,6 +23,7 @@ import {
   type LeaveType,
   type LeaveTimeScope,
 } from '@/lib/qc/qcLeaveAndStandInService';
+import { appConfirm } from '@/lib/ui/appDialog';
 
 interface QCLeaveRequestModalProps {
   isOpen: boolean;
@@ -124,7 +125,7 @@ export default function QCLeaveRequestModal({
   };
 
   const handleCancel = async (requestId: string) => {
-    if (!window.confirm('คุณต้องการยกเลิกคำขอลานี้ใช่หรือไม่? (การยกเลิกจะไม่ย้อนการโอนงานตรวจแทนโดยอัตโนมัติ)')) {
+    if (!(await appConfirm('คุณต้องการยกเลิกคำขอลานี้ใช่หรือไม่? (การยกเลิกจะไม่ย้อนการโอนงานตรวจแทนโดยอัตโนมัติ)'))) {
       return;
     }
 

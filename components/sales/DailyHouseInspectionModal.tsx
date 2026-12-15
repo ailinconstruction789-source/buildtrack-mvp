@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import SalesOverlay from './SalesOverlay';
+import { appAlert } from '@/lib/ui/appDialog';
 
 interface DailyHouseInspectionModalProps {
   isOpen: boolean;
@@ -151,12 +152,12 @@ export default function DailyHouseInspectionModal({
       const { error } = await supabase.from('house_visit_checklists').insert([payload]);
       if (error) throw error;
 
-      alert(`✅ บันทึก ${typeLabel} สำเร็จเรียบร้อย!`);
+      appAlert(`✅ บันทึก ${typeLabel} สำเร็จเรียบร้อย!`);
       if (onSaved) onSaved();
       onClose();
     } catch (err) {
       console.error('Error saving daily inspection:', err);
-      alert('บันทึกการตรวจเช็คไม่สำเร็จ โปรดลองอีกครั้ง');
+      appAlert('บันทึกการตรวจเช็คไม่สำเร็จ โปรดลองอีกครั้ง');
     } finally {
       setIsSubmitting(false);
     }

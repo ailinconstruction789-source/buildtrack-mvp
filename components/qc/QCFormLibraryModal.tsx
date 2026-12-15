@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { QCFormTemplate, QCFormItem, QCFormItemType } from '@/types/qc.types';
+import { appAlert, appConfirm } from '@/lib/ui/appDialog';
 
 export const CATEGORY_CODE_PREFIX: Record<string, string> = {
   'งานโครงสร้าง': 'STR',
@@ -181,7 +182,7 @@ export default function QCFormLibraryModal({
   const handleSaveTemplate = async (publish: boolean = false) => {
     if (!editingTemplate) return;
     if (!editingTemplate.title.trim()) {
-      alert('กรุณาระบุชื่อแบบฟอร์ม');
+      appAlert('กรุณาระบุชื่อแบบฟอร์ม');
       return;
     }
 
@@ -246,9 +247,9 @@ export default function QCFormLibraryModal({
       setEditingTemplate(null);
     } catch (err: any) {
       if (err?.code === '23505') {
-        alert(`รหัสแบบฟอร์ม "${editingTemplate.code}" (v${editingTemplate.version}) มีอยู่ในระบบแล้ว กรุณากดปุ่มสร้างรหัสอัตโนมัติ หรือเปลี่ยนรหัสใหม่ครับ`);
+        appAlert(`รหัสแบบฟอร์ม "${editingTemplate.code}" (v${editingTemplate.version}) มีอยู่ในระบบแล้ว กรุณากดปุ่มสร้างรหัสอัตโนมัติ หรือเปลี่ยนรหัสใหม่ครับ`);
       } else {
-        alert(err.message || 'บันทึกฟอร์มไม่สำเร็จ');
+        appAlert(err.message || 'บันทึกฟอร์มไม่สำเร็จ');
       }
     } finally {
       setLoading(false);
@@ -273,7 +274,7 @@ export default function QCFormLibraryModal({
         await fetchTemplates();
       }
     } catch (err: any) {
-      alert(err.message || 'เผยแพร่ฟอร์มไม่สำเร็จ');
+      appAlert(err.message || 'เผยแพร่ฟอร์มไม่สำเร็จ');
     } finally {
       setLoading(false);
     }
@@ -282,11 +283,11 @@ export default function QCFormLibraryModal({
   // Delete template (Admin only)
   const handleDeleteTemplate = async (tmpl: QCFormTemplate) => {
     if (!isAdmin) {
-      alert('เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถลบแบบฟอร์มได้');
+      appAlert('เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถลบแบบฟอร์มได้');
       return;
     }
 
-    const confirmDelete = window.confirm(
+    const confirmDelete = await appConfirm(
       `คุณแน่ใจหรือไม่ว่าต้องการลบแบบฟอร์ม "${tmpl.title}" (${tmpl.code} v${tmpl.version}) ออกจากระบบ?\n\nข้อตรวจและข้อมูลทั้งหมดของฟอร์มนี้จะถูกลบอย่างถาวร`
     );
     if (!confirmDelete) return;
@@ -310,7 +311,7 @@ export default function QCFormLibraryModal({
       await fetchTemplates();
     } catch (err: any) {
       console.error('Error deleting template:', err);
-      alert(err.message || 'ไม่สามารถลบแบบฟอร์มได้');
+      appAlert(err.message || 'ไม่สามารถลบแบบฟอร์มได้');
     } finally {
       setLoading(false);
     }

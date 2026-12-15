@@ -14,6 +14,7 @@ import SalesOverlay from './SalesOverlay';
 import { canEditSalesRole, getLeadStage, preserveLeadDealStage } from '@/lib/sales/leadStage';
 import { readLeadActivitySnapshot, writeLeadActivitySummary } from '@/lib/sales/leadActivity';
 import { hasDealHistory } from '@/lib/sales/leadLifecycle';
+import { appAlert } from '@/lib/ui/appDialog';
 
 interface HouseVisitChecklistModalProps {
   isOpen: boolean;
@@ -255,7 +256,7 @@ function ChecklistSession({
       }
 
       if (!mounted.current) return;
-      alert(checklistPayload.stage === 'completed'
+      appAlert(checklistPayload.stage === 'completed'
         ? '✅ บันทึก Checklist พาชมบ้านและอัปเดตข้อมูลลูกค้าสำเร็จ!'
         : '✅ บันทึกสรุปหลังชมและข้อมูลลูกค้าแล้ว แต่ Checklist SOP ยังไม่ครบทุกขั้นตอน');
       if (onSaved) onSaved();
@@ -263,7 +264,7 @@ function ChecklistSession({
     } catch (err) {
       if (!mounted.current) return;
       console.error('Error completing checklist:', err);
-      alert(failureMessage);
+      appAlert(failureMessage);
     } finally {
       writing.current = false;
       if (mounted.current) setIsSubmitting(false);

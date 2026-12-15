@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { X, Calendar, Clock, Award, ShieldCheck, AlertCircle, Loader2, ArrowRight } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { getScoreBadgeStyle, parsePlotBaseline, exemptSchedulePenalty, PlotBaselineData } from '@/lib/plannerScoring';
+import { appAlert } from '@/lib/ui/appDialog';
 
 interface ScheduleHistoryModalProps {
   isOpen: boolean;
@@ -143,7 +144,7 @@ export default function ScheduleHistoryModal({
         setConfirmExemptRev(null);
         if (onRefresh) onRefresh();
       } else {
-        alert(result.error || 'เกิดข้อผิดพลาดในการยกเว้นบทลงโทษ');
+        appAlert(result.error || 'เกิดข้อผิดพลาดในการยกเว้นบทลงโทษ');
       }
     } finally {
       setExemptingId(null);

@@ -6,7 +6,8 @@ import {
   SiteEnvironment,
   BuildingStageName,
   WorkerRole,
-  GridCellInfo
+  GridCellInfo,
+  PlotOccupancyVisualStatus
 } from './types';
 import {
   DEFAULT_CELL_SIZE,
@@ -259,11 +260,9 @@ export function adaptBuildTrackProjectToLivingSite(params: AdaptProjectDataParam
 
     // Progress & Status
     let actualProgress = 0;
-    if (plotStatusCache[plotId]) {
-      actualProgress = plotStatusCache[plotId].actual;
-    } else if (getPlotOverallStatus) {
-      const st = getPlotOverallStatus(plotId);
-      if (st && typeof st.actual === 'number') actualProgress = st.actual;
+    const plotStatusObj = plotStatusCache[plotId] || (getPlotOverallStatus ? getPlotOverallStatus(plotId) : null);
+    if (plotStatusObj && typeof plotStatusObj.actual === 'number') {
+      actualProgress = plotStatusObj.actual;
     }
 
     // Find latest update for this plot (sorted chronologically oldest -> newest)
@@ -280,6 +279,119 @@ export function adaptBuildTrackProjectToLivingSite(params: AdaptProjectDataParam
 
     const currentStage = determineStage(actualProgress, taskName);
     const plotDefects = defects.filter(d => String(d.plot_id) === plotId);
+
+    // Derive real landscaping (grass planted) & punch-list/rework signals from BOTH task_updates & plot_task_assignments
+    const GRASS_TASK_RE = /ปูหญ้า|ปลูกหญ้า|จัดสวน|สนามหญ้า|landscape|turf|grass/i;
+    const PUNCH_TASK_RE = /เก็บงาน|แก้ไข|ซ่อม|defect|punch|rework/i;
+
+    const plotAssigns = (params.plotTaskAssignments || []).filter(
+      (a: any) => String(a.plot_id) === plotId
+    );
+
+    // Match 2D MapVisualizer: check latest grass update from allUpdatesRecord first, then fallback to plotTaskAssignments
+    const grassUpdates = plotUpdates.filter((u: any) => {
+      const tpl = taskTemplates.find(t => String(t.id) === String(u.task_template_id));
+      const tName = String(tpl?.task_name || u.action || '');
+      return GRASS_TASK_RE.test(tName);
+    });
+    const latestGrassUpdate = grassUpdates.length > 0 ? grassUpdates[grassUpdates.length - 1] : null;
+    const grassAssignCompleted = plotAssigns.some((a: any) => {
+      const tpl = taskTemplates.find(t => String(t.id) === String(a.task_template_id));
+      const tName = String(tpl?.task_name || a.task_name || '');
+      const prog = Number(a.current_progress || 0);
+      return prog >= 100 && GRASS_TASK_RE.test(tName);
+    });
+    const grassTaskCompleted = latestGrassUpdate
+      ? Number(latestGrassUpdate.progress || 0) >= 100
+      : grassAssignCompleted;
+
+    const activePunchListAssign = plotAssigns.some((a: any) => {
+      const tpl = taskTemplates.find(t => String(t.id) === String(a.task_template_id));
+      const tName = String(tpl?.task_name || a.task_name || '');
+      const prog = Number(a.current_progress || 0);
+      return prog > 0 && prog < 100 && PUNCH_TASK_RE.test(tName);
+    });
+    const latestPunchUpdateByTask = new Map<string, number>();
+    for (const u of plotUpdates) {
+      const tpl = taskTemplates.find(t => String(t.id) === String(u.task_template_id));
+      const tName = String(tpl?.task_name || u.action || '');
+      if (PUNCH_TASK_RE.test(tName)) {
+        const key = String(u.task_template_id || tName);
+        latestPunchUpdateByTask.set(key, Number(u.progress || 0));
+      }
+    }
+    const activePunchListUpdate = Array.from(latestPunchUpdateByTask.values()).some(
+      prog => prog > 0 && prog < 100
+    );
+    const activePunchListTask = activePunchListAssign || activePunchListUpdate;
+
+    // Derive real sales/rental/transfer occupancy visual status aligned with 2D MapVisualizer & app/page.tsx
+    const rawSaleStatus = String(p.sale_status || '').trim().toLowerCase();
+    const overallStatusCode = String(plotStatusObj?.status || '').trim().toLowerCase();
+    const rawHighlight = String(p.highlight_note || '').trim();
+    const hasActiveTenant = Boolean(
+      rawSaleStatus === 'rented' ||
+      (p.current_tenant_name && (p.lease_start_date || rawHighlight.startsWith('เช่า:')))
+    );
+    const hasPendingRental = Boolean(
+      !hasActiveTenant &&
+      (rawHighlight.startsWith('จองเช่า:') || (p.current_tenant_name && p.rental_program && !p.lease_start_date))
+    );
+    // Note: hooks/useBuildTrackData.ts sets computedSaleStatus = 'sold' for booked/reserved leads (NOT transferred).
+    const BOOKED_SALE_STATUSES = new Set([
+      'sold',
+      'reserved',
+      'booked',
+      'contract',
+      'contracted',
+      'contract signed',
+      'downpayment',
+      'down payment',
+      'documentprep',
+      'document prep',
+      'loanprocessing',
+      'loan processing',
+      'bank processing',
+      'approved',
+      'bank approved',
+      'transferpending',
+      'transfer pending'
+    ]);
+    let occupancyStatus: PlotOccupancyVisualStatus = 'unassigned';
+    if (rawSaleStatus === 'handover') {
+      occupancyStatus = 'handover';
+    } else if (
+      p.is_completed === true ||
+      rawSaleStatus === 'transferred' ||
+      overallStatusCode === 'transferred'
+    ) {
+      occupancyStatus = 'transferred';
+    } else if (hasActiveTenant) {
+      occupancyStatus = 'rented';
+    } else if (hasPendingRental) {
+      occupancyStatus = 'rental_pending';
+    } else if (p.has_customer === true || BOOKED_SALE_STATUSES.has(rawSaleStatus)) {
+      occupancyStatus = 'booked';
+    } else if (
+      rawSaleStatus === 'ready_for_sale' ||
+      rawSaleStatus === 'available' ||
+      rawSaleStatus === 'vacant' ||
+      overallStatusCode === 'ready_for_sale'
+    ) {
+      occupancyStatus = 'available';
+    }
+
+    // Strictly match 2D MapVisualizer: green lawn + garden shrubs ONLY when the grass task is 100% completed
+    const hasGrassLandscaped = Boolean(grassTaskCompleted);
+    const isSampleHouse = Boolean(
+      p.is_sample_house === true ||
+      rawHighlight.toLowerCase().includes('sample_house') ||
+      rawHighlight.includes('บ้านตัวอย่าง')
+    );
+    const hasOpenPlotDefects = plotDefects.some(
+      (d: any) => String(d.status || 'open').toLowerCase() !== 'resolved'
+    );
+    const hasPunchListPlan = Boolean(hasOpenPlotDefects || activePunchListTask);
 
     // Today's specific activity snapshot (based on params.selectedDate)
     const isToday = (isoStr?: string) => {
@@ -335,7 +447,8 @@ export function adaptBuildTrackProjectToLivingSite(params: AdaptProjectDataParam
 
     // Read floor count strictly from database record
     const rawFloor = hType?.floor_count ?? p.house_types?.floor_count;
-    const floorCount: number | null = (rawFloor === 1 || rawFloor === 2) ? rawFloor : null;
+    const isInfrastructure = Boolean(hType?.is_infrastructure ?? p.house_types?.is_infrastructure);
+    const floorCount: number | null = !isInfrastructure && (rawFloor === 1 || rawFloor === 2) ? rawFloor : null;
 
     const hasPerFloorData = Boolean(
       taskName && (taskName.includes('ชั้น 1') || taskName.includes('ชั้น 2') || taskName.includes('ชั้นล่าง') || taskName.includes('ชั้นบน'))
@@ -407,7 +520,8 @@ export function adaptBuildTrackProjectToLivingSite(params: AdaptProjectDataParam
       id: plotId,
       plotName,
       houseType: houseTypeName,
-      houseTypeId: p.house_type_id,
+      houseTypeId: p.house_type_id ?? hType?.id ?? null,
+      isInfrastructure,
       floorCount,
       stageDetailsComplete: hasPerFloorData,
       cells,
@@ -447,6 +561,10 @@ export function adaptBuildTrackProjectToLivingSite(params: AdaptProjectDataParam
       todayActorName,
       todayIcon,
       defectCount: plotDefects.length,
+      hasGrassLandscaped,
+      hasPunchListPlan,
+      occupancyStatus,
+      isSampleHouse,
       defects: plotDefects.map(d => ({
         id: String(d.id),
         title: d.title || d.description || 'รายการแก้ไขหน้างาน',

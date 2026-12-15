@@ -19,6 +19,14 @@ import { preserveLeadDealStage } from '@/lib/sales/leadStage';
 import { centralApi } from '@/lib/sales/centralClient';
 import { EMPTY_CENTRAL_SEARCH } from '@/lib/sales/centralContracts';
 import { useSalesWorkspaceMode } from './SalesWorkspaceModeProvider';
+import { getDeviceSwrMemory, readDeviceSwrCache, writeDeviceSwrCache } from '@/lib/cache/deviceSwrCache';
+import { appAlert, appConfirm } from '@/lib/ui/appDialog';
+
+interface DailyVisitsCachePayload {
+  fetchedLeads: Lead[];
+  excludedLegacyIds: string[] | null;
+  fetchedProjects: any[];
+}
 
 interface DailyVisitsScheduleViewProps {
   /** Supplied native cohort is authoritative even when empty after cutover. */
@@ -28,6 +36,7 @@ interface DailyVisitsScheduleViewProps {
   projects?: any[];
   selectedProjectName?: string;
   user?: any;
+  cacheUserScope?: string;
   onRefresh?: () => void;
   onSelectPlotForBooking?: (plotId: string, lead: Lead) => void;
   onBack?: () => void;
@@ -40,6 +49,7 @@ export default function DailyVisitsScheduleView({
   projects = [],
   selectedProjectName = 'all',
   user,
+  cacheUserScope,
   onRefresh,
   onSelectPlotForBooking,
   onBack
@@ -47,12 +57,19 @@ export default function DailyVisitsScheduleView({
   const workspaceMode = useSalesWorkspaceMode();
   const canonicalData = suppliedCanonicalData ?? workspaceMode === 'central';
   const authoritativeNativeLeads = suppliedCanonicalData === true;
+  const effectiveCacheScope = cacheUserScope && workspaceMode !== 'blocked' ? cacheUserScope : '';
+  const visitsCacheSubKey = `${workspaceMode}:${canonicalData ? 'central' : 'legacy'}`;
+  const initialVisitsCache = useMemo(
+    () => (effectiveCacheScope ? getDeviceSwrMemory<DailyVisitsCachePayload>('sales_daily_visits', effectiveCacheScope, visitsCacheSubKey) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
   const requestEpoch = React.useRef(0);
   const [refreshRevision, setRefreshRevision] = useState(0);
-  const [excludedLegacyIds, setExcludedLegacyIds] = useState<string[] | null>(null);
-  const [fetchedLeads, setFetchedLeads] = useState<Lead[]>([]);
+  const [excludedLegacyIds, setExcludedLegacyIds] = useState<string[] | null>(() => initialVisitsCache?.data.excludedLegacyIds ?? null);
+  const [fetchedLeads, setFetchedLeads] = useState<Lead[]>(() => initialVisitsCache?.data.fetchedLeads ?? []);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [fetchedProjects, setFetchedProjects] = useState<any[]>([]);
+  const [fetchedProjects, setFetchedProjects] = useState<any[]>(() => initialVisitsCache?.data.fetchedProjects ?? []);
   const [search, setSearch] = useState('');
   const [filterProject, setFilterProject] = useState<string>(selectedProjectName || 'all');
   const [filterAgent, setFilterAgent] = useState<string>('all');
@@ -69,6 +86,22 @@ export default function DailyVisitsScheduleView({
       setLoadError('ระบบลูกค้ายังไม่พร้อมใช้งาน กรุณาให้ Admin ตรวจการเปิดระบบ');
       return;
     }
+
+    if (effectiveCacheScope) {
+      void readDeviceSwrCache<DailyVisitsCachePayload>('sales_daily_visits', effectiveCacheScope, visitsCacheSubKey).then((cached) => {
+        if (!current() || !cached) return;
+        if (canonicalData && !authoritativeNativeLeads) {
+          setExcludedLegacyIds(prev => prev ?? cached.data.excludedLegacyIds);
+          setFetchedLeads(prev => (prev.length > 0 ? prev : cached.data.fetchedLeads));
+        } else if (!canonicalData && leads.length === 0) {
+          setFetchedLeads(prev => (prev.length > 0 ? prev : cached.data.fetchedLeads));
+        }
+        if (projects.length === 0 && cached.data.fetchedProjects.length > 0) {
+          setFetchedProjects(prev => (prev.length > 0 ? prev : cached.data.fetchedProjects));
+        }
+      });
+    }
+
     if (canonicalData && !authoritativeNativeLeads) {
       Promise.all([
         centralApi.read(0, { ...EMPTY_CENTRAL_SEARCH }),
@@ -79,12 +112,28 @@ export default function DailyVisitsScheduleView({
         if (!scope?.active || !scope.revisionId || !Array.isArray(scope.originalLegacyLeadIds)) throw new Error('ไม่พบขอบเขตลูกค้าที่เปลี่ยนระบบ');
         setExcludedLegacyIds(scope.originalLegacyLeadIds);
         setFetchedLeads(native);
+        if (effectiveCacheScope) {
+          void writeDeviceSwrCache<DailyVisitsCachePayload>('sales_daily_visits', effectiveCacheScope, visitsCacheSubKey, {
+            fetchedLeads: native,
+            excludedLegacyIds: scope.originalLegacyLeadIds,
+            fetchedProjects,
+          });
+        }
       }).catch(() => {
         if (current()) setLoadError('โหลดรายการนัดหมายไม่สำเร็จ ข้อมูลเดิมที่แสดงอาจไม่ใช่ข้อมูลล่าสุด กรุณาลองใหม่');
       });
     } else if (!canonicalData && leads.length === 0) {
       fetchSalesWithoutLimit<Lead>('leads', { orderBy: 'created_at', ascending: false }).then((data) => {
-        if (!cancelled) setFetchedLeads(data);
+        if (!cancelled) {
+          setFetchedLeads(data);
+          if (effectiveCacheScope) {
+            void writeDeviceSwrCache<DailyVisitsCachePayload>('sales_daily_visits', effectiveCacheScope, visitsCacheSubKey, {
+              fetchedLeads: data,
+              excludedLegacyIds: null,
+              fetchedProjects,
+            });
+          }
+        }
       }).catch(() => {
         if (!cancelled) setLoadError('โหลดรายการนัดหมายไม่สำเร็จ ข้อมูลเดิมที่แสดงอาจไม่ใช่ข้อมูลล่าสุด กรุณาลองใหม่');
       });
@@ -95,7 +144,8 @@ export default function DailyVisitsScheduleView({
       });
     }
     return () => { cancelled = true; };
-  }, [leads.length, projects.length, canonicalData, authoritativeNativeLeads, workspaceMode, user?.id, refreshRevision]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leads.length, projects.length, canonicalData, authoritativeNativeLeads, workspaceMode, user?.id, refreshRevision, effectiveCacheScope]);
 
   const effectiveLeads = useMemo(() => {
     if (canonicalData && !authoritativeNativeLeads && excludedLegacyIds === null) return [];
@@ -307,7 +357,7 @@ export default function DailyVisitsScheduleView({
       handleTriggerRefresh();
     } catch (err) {
       console.error('Error rescheduling:', err);
-      alert('เลื่อนนัดหมายไม่สำเร็จ');
+      appAlert('เลื่อนนัดหมายไม่สำเร็จ');
     } finally {
       setIsSubmitting(false);
     }
@@ -315,7 +365,7 @@ export default function DailyVisitsScheduleView({
 
   // Handle Instant Quick Check-in
   const handleInstantCheckIn = async (lead: Lead) => {
-    if (!confirm(`ยืนยันการเช็คอินเข้าชมจริงสำหรับคุณ ${lead.customer_name}?`)) return;
+    if (!(await appConfirm(`ยืนยันการเช็คอินเข้าชมจริงสำหรับคุณ ${lead.customer_name}?`))) return;
     setIsSubmitting(true);
     try {
       const now = new Date().toISOString();
@@ -329,7 +379,7 @@ export default function DailyVisitsScheduleView({
       handleTriggerRefresh();
     } catch (err) {
       console.error('Error instant check-in:', err);
-      alert('เช็คอินไม่สำเร็จ');
+      appAlert('เช็คอินไม่สำเร็จ');
     } finally {
       setIsSubmitting(false);
     }

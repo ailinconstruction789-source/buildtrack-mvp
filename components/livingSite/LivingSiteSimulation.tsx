@@ -10,15 +10,29 @@ import {
   SiteDisplayMode,
   SiteActivityEvent,
   AttentionPoint,
-  InspectionQueueItem
+  InspectionQueueItem,
+  PrototypeExperimentConfig,
+  PrototypeModelKey,
+  EntranceGatePlacement
 } from '@/lib/livingSite/types';
 import { generateDemoLivingSiteWorld } from '@/lib/livingSite/demoData';
 import { adaptBuildTrackProjectToLivingSite, AdaptProjectDataParams } from '@/lib/livingSite/projectAdapter';
 import { deriveSiteStateAtTime } from '@/lib/livingSite/eventModel';
-import { validateBuildingPlacement } from '@/lib/livingSite/coordinates';
+import { validateBuildingPlacement, rotationToCardinalFacing } from '@/lib/livingSite/coordinates';
+import {
+  DEFAULT_PROTOTYPE_EXPERIMENT_CONFIG,
+  applyPrototypeExperimentToWorld,
+  preloadPrototypeModelsForPlots
+} from '@/lib/livingSite/prototypeModels';
 import { LivingSiteCanvas, CanvasCameraControls } from './LivingSiteCanvas';
 import { LivingSiteUI } from './LivingSiteUI';
 import { LivingSiteListView } from './LivingSiteListView';
+import { SiteAmbientAudioEngine } from '@/lib/livingSite/ambientAudio';
+import { computeDaylightMood, resolveSiteWeatherCondition } from '@/lib/livingSite/proceduralMeshes';
+import {
+  buildTimeLapseMilestones,
+  deriveHousesAtTimeLapseDate
+} from '@/lib/livingSite/timeLapse';
 
 export interface LivingSiteSimulationProps {
   selectedProject?: any;
@@ -36,30 +50,38 @@ export interface LivingSiteSimulationProps {
   taskTemplates?: any[];
   houseTypes?: any[];
   selectedDate?: string;
+  weatherInfo?: any;
   setSelectedPlot?: (plot: any) => void;
   setSelectedTask?: (task: any) => void;
   setView?: (v: string) => void;
+  initialPrototypeExperiment?: Partial<PrototypeExperimentConfig>;
 }
+
+const EMPTY_ARRAY: any[] = [];
+const EMPTY_OBJECT: Record<string, any> = {};
+const EMPTY_STRING_SET = new Set<string>();
 
 export const LivingSiteSimulation: React.FC<LivingSiteSimulationProps> = ({
   selectedProject,
-  plots = [],
-  plotBounds = {},
-  mapGrid = [],
+  plots = EMPTY_ARRAY,
+  plotBounds = EMPTY_OBJECT,
+  mapGrid = EMPTY_ARRAY,
   gridCols = 30,
   gridRows = 20,
-  plotStatusCache = {},
+  plotStatusCache = EMPTY_OBJECT,
   getPlotOverallStatus,
-  plotsActiveToday = new Set(),
-  allUpdatesRecord = [],
-  plotTaskAssignments = [],
-  defects = [],
-  taskTemplates = [],
-  houseTypes = [],
+  plotsActiveToday = EMPTY_STRING_SET,
+  allUpdatesRecord = EMPTY_ARRAY,
+  plotTaskAssignments = EMPTY_ARRAY,
+  defects = EMPTY_ARRAY,
+  taskTemplates = EMPTY_ARRAY,
+  houseTypes = EMPTY_ARRAY,
   selectedDate = new Date().toISOString().slice(0, 10),
+  weatherInfo,
   setSelectedPlot,
   setSelectedTask,
-  setView
+  setView,
+  initialPrototypeExperiment
 }) => {
   const cameraRef = useRef<CanvasCameraControls | null>(null);
   const simWrapperRef = useRef<HTMLDivElement | null>(null);
@@ -138,13 +160,114 @@ export const LivingSiteSimulation: React.FC<LivingSiteSimulationProps> = ({
   const [selectedCharacter, setSelectedCharacter] = useState<SiteCharacter | null>(null);
   const [selectedFacility, setSelectedFacility] = useState<any | null>(null);
   const [followedCharacterId, setFollowedCharacterId] = useState<string | null>(null);
+  const [showActiveWorkers, setShowActiveWorkers] = useState<boolean>(true);
+  const [showThoughtBubbles, setShowThoughtBubbles] = useState<boolean>(true);
+  const [showPlotLabels, setShowPlotLabels] = useState<boolean>(true);
+  const [isAmbientAudioEnabled, setIsAmbientAudioEnabled] = useState<boolean>(false);
+  const ambientAudioRef = useRef<SiteAmbientAudioEngine | null>(null);
+  const [isAutoOrbit, setIsAutoOrbit] = useState<boolean>(false);
+  const [lightingOverride, setLightingOverride] = useState<'auto' | 'evening' | 'night' | 'midday'>('auto');
+  const [weatherOverride, setWeatherOverride] = useState<'live' | 'rain' | 'storm' | 'clear'>('live');
+  const [isPlacingGate, setIsPlacingGate] = useState<boolean>(false);
+  const [customGatePlacement, setCustomGatePlacement] = useState<EntranceGatePlacement | null>(null);
 
-  // Exploration Tools State: Attention Queue & Day Replay
+  const cycleLightingOverride = useCallback(() => {
+    setLightingOverride(prev =>
+      prev === 'auto' ? 'evening' : prev === 'evening' ? 'night' : prev === 'night' ? 'midday' : 'auto'
+    );
+  }, []);
+
+  const cycleWeatherOverride = useCallback(() => {
+    setWeatherOverride(prev =>
+      prev === 'live' ? 'rain' : prev === 'rain' ? 'storm' : prev === 'storm' ? 'clear' : 'live'
+    );
+  }, []);
+
+  const effectiveWeatherInfo = useMemo(() => {
+    if (weatherOverride === 'rain') return { currentDetails: { icon: '🌧️', text: 'ฝนตก' } };
+    if (weatherOverride === 'storm') return { currentDetails: { icon: '⛈️', text: 'ฝนตกหนัก' } };
+    if (weatherOverride === 'clear') return { currentDetails: { icon: '☀️', text: 'ฟ้าใส แดดแรง' } };
+    return weatherInfo;
+  }, [weatherOverride, weatherInfo]);
+
+  // Exploration Tools State: Attention Queue, Day Replay, 4D Time-Lapse & Sun Path Analyzer
   const [currentAttentionIndex, setCurrentAttentionIndex] = useState<number>(0);
   const [isReplayActive, setIsReplayActive] = useState<boolean>(false);
   const [replayTime, setReplayTime] = useState<string>('12:00');
   const [isReplayPlaying, setIsReplayPlaying] = useState<boolean>(false);
   const [replaySpeed, setReplaySpeed] = useState<number>(1);
+
+  // 4D Construction Time-Lapse Scrubber
+  const [isTimeLapseOpen, setIsTimeLapseOpen] = useState<boolean>(false);
+  const [isTimeLapsePlaying, setIsTimeLapsePlaying] = useState<boolean>(false);
+  const [timeLapseSpeed, setTimeLapseSpeed] = useState<number>(1);
+  const timeLapseMilestones = useMemo(
+    () => buildTimeLapseMilestones(allUpdatesRecord, selectedDate, isDemoMode),
+    [allUpdatesRecord, selectedDate, isDemoMode]
+  );
+  const [timeLapseIndex, setTimeLapseIndex] = useState<number>(Math.max(0, timeLapseMilestones.length - 1));
+
+  useEffect(() => {
+    setTimeLapseIndex(Math.max(0, timeLapseMilestones.length - 1));
+    setIsTimeLapsePlaying(false);
+  }, [timeLapseMilestones.length, isDemoMode]);
+
+  useEffect(() => {
+    if (!isTimeLapseOpen || !isTimeLapsePlaying || timeLapseMilestones.length < 2) return;
+    const timer = setInterval(() => {
+      setTimeLapseIndex(prev => {
+        if (prev >= timeLapseMilestones.length - 1) {
+          setIsTimeLapsePlaying(false);
+          return prev;
+        }
+        return prev + 1;
+      });
+    }, Math.max(240, 1100 / timeLapseSpeed));
+    return () => clearInterval(timer);
+  }, [isTimeLapseOpen, isTimeLapsePlaying, timeLapseSpeed, timeLapseMilestones.length]);
+
+  // Sun & Shadow Path Analyzer (06:00 - 18:00) + Live Compass Angle
+  const [isSunPanelOpen, setIsSunPanelOpen] = useState<boolean>(false);
+  const [sunHour, setSunHour] = useState<number>(10.5);
+  const [cameraRotationRad, setCameraRotationRad] = useState<number>(Math.PI / 4);
+
+  const sunTimeStr = useMemo(() => {
+    const h = Math.floor(sunHour);
+    const m = Math.round((sunHour - h) * 60);
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  }, [sunHour]);
+
+  const effectiveTimeOfDayStr = isSunPanelOpen
+    ? sunTimeStr
+    : isReplayActive
+    ? replayTime
+    : lightingOverride === 'evening'
+    ? '17:30'
+    : lightingOverride === 'night'
+    ? '20:30'
+    : lightingOverride === 'midday'
+    ? '12:00'
+    : undefined;
+
+  // Web Audio Ambient Site Sound Engine (strictly OFF until user clicks 🔊)
+  useEffect(() => {
+    if (isAmbientAudioEnabled && !ambientAudioRef.current) {
+      ambientAudioRef.current = new SiteAmbientAudioEngine();
+    }
+    const engine = ambientAudioRef.current;
+    if (!engine) return;
+    const mood = computeDaylightMood(effectiveTimeOfDayStr);
+    const weather = resolveSiteWeatherCondition(effectiveWeatherInfo);
+    engine.updateMood(mood.period, weather.kind);
+    engine.setEnabled(isAmbientAudioEnabled);
+  }, [isAmbientAudioEnabled, effectiveTimeOfDayStr, effectiveWeatherInfo]);
+
+  useEffect(() => {
+    return () => {
+      ambientAudioRef.current?.dispose();
+      ambientAudioRef.current = null;
+    };
+  }, []);
 
   // Day Replay Auto-Playback Timer
   useEffect(() => {
@@ -177,6 +300,103 @@ export const LivingSiteSimulation: React.FC<LivingSiteSimulationProps> = ({
     message: string;
   } | null>(null);
 
+  // Prototype 3D Model Experiment State (Opt-in, reversible, scoped)
+  const [prototypeConfig, setPrototypeConfig] = useState<PrototypeExperimentConfig>(() => ({
+    ...DEFAULT_PROTOTYPE_EXPERIMENT_CONFIG,
+    ...(initialPrototypeExperiment || {})
+  }));
+  const [prototypeCacheEpoch, setPrototypeCacheEpoch] = useState<number>(0);
+  const [prototypeLoadStatus, setPrototypeLoadStatus] = useState<{
+    isLoading: boolean;
+    loadedKeys: PrototypeModelKey[];
+    failedKeys: Array<{ key: PrototypeModelKey; error: string }>;
+  }>({
+    isLoading: false,
+    loadedKeys: [],
+    failedKeys: []
+  });
+  const loadRequestEpochRef = useRef<number>(0);
+
+  // Clear custom placements & selected house when switching projects so old project state never leaks
+  const activeProjectKey = isDemoMode
+    ? 'DEMO_PROJECT'
+    : String(selectedProject?.id || selectedProject?.name || 'LIVE_PROJECT');
+  const prevProjectKeyRef = useRef<string>(activeProjectKey);
+  useEffect(() => {
+    if (prevProjectKeyRef.current !== activeProjectKey) {
+      prevProjectKeyRef.current = activeProjectKey;
+      setSelectedHouse(null);
+      setSelectedCharacter(null);
+      setSelectedFacility(null);
+      setIsPlacingGate(false);
+    }
+  }, [activeProjectKey]);
+
+  // Load saved per-project Entrance Gatehouse placement from localStorage
+  useEffect(() => {
+    try {
+      const storageKey = `buildtrack_3d_gate_${activeProjectKey}`;
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem(storageKey) : null;
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && Number.isFinite(parsed.x) && Number.isFinite(parsed.z)) {
+          setCustomGatePlacement({
+            x: Number(parsed.x),
+            z: Number(parsed.z),
+            rotationY: Number(parsed.rotationY) || 0
+          });
+          return;
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    setCustomGatePlacement(null);
+  }, [activeProjectKey]);
+
+  const handlePlaceGate = useCallback(
+    (placement: EntranceGatePlacement) => {
+      setCustomGatePlacement(placement);
+      try {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(`buildtrack_3d_gate_${activeProjectKey}`, JSON.stringify(placement));
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [activeProjectKey]
+  );
+
+  const handleRotateGate = useCallback(() => {
+    setCustomGatePlacement(prev => {
+      if (!prev) return prev;
+      const next: EntranceGatePlacement = {
+        ...prev,
+        rotationY: (prev.rotationY + Math.PI / 2) % (Math.PI * 2)
+      };
+      try {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(`buildtrack_3d_gate_${activeProjectKey}`, JSON.stringify(next));
+        }
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, [activeProjectKey]);
+
+  const handleRemoveGate = useCallback(() => {
+    setCustomGatePlacement(null);
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.removeItem(`buildtrack_3d_gate_${activeProjectKey}`);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activeProjectKey]);
+
   // 4. Generate or Adapt World Data
   const world = useMemo<LivingSiteWorld>(() => {
     const rawWorld = isDemoMode
@@ -199,58 +419,55 @@ export const LivingSiteSimulation: React.FC<LivingSiteSimulationProps> = ({
           plotsActiveToday
         });
 
-    if (Object.keys(customPlacements).length === 0) {
-      return rawWorld;
-    }
+    const placedHouses =
+      Object.keys(customPlacements).length === 0
+        ? rawWorld.houses
+        : rawWorld.houses.map(h => {
+            const custom = customPlacements[h.id];
+            if (!custom) return h;
+            const { offsetX, offsetZ, rotation } = custom;
+            const bWorldX = (h.parcelCenterX ?? h.worldX) + offsetX;
+            const bWorldZ = (h.parcelCenterZ ?? h.worldZ) + offsetZ;
+            const facing = rotationToCardinalFacing(rotation);
 
-    const updatedHouses = rawWorld.houses.map(h => {
-      const custom = customPlacements[h.id];
-      if (!custom) return h;
-      const { offsetX, offsetZ, rotation } = custom;
-      const bWorldX = (h.parcelCenterX ?? h.worldX) + offsetX;
-      const bWorldZ = (h.parcelCenterZ ?? h.worldZ) + offsetZ;
+            const check =
+              h.cells && h.cells.length > 0
+                ? validateBuildingPlacement({
+                    plotCells: h.cells,
+                    roadCells: (rawWorld.environment.roadCells as any) || [],
+                    anchorWorld: { x: h.parcelCenterX ?? h.worldX, z: h.parcelCenterZ ?? h.worldZ },
+                    offsetX,
+                    offsetZ,
+                    rotation,
+                    buildingWidth: h.buildingWidth || 5.2,
+                    buildingDepth: h.buildingDepth || 5.0,
+                    cols: gridCols,
+                    rows: gridRows
+                  })
+                : { isValid: true };
 
-      // derive facing direction from rotation angle
-      const normAngle = ((rotation % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
-      let facing: 'north' | 'east' | 'south' | 'west' = 'south';
-      if (normAngle >= Math.PI * 0.25 && normAngle < Math.PI * 0.75) {
-        facing = 'east';
-      } else if (normAngle >= Math.PI * 0.75 && normAngle < Math.PI * 1.25) {
-        facing = 'north';
-      } else if (normAngle >= Math.PI * 1.25 && normAngle < Math.PI * 1.75) {
-        facing = 'west';
-      } else {
-        facing = 'south';
-      }
+            return {
+              ...h,
+              placementOffset: { x: offsetX, z: offsetZ },
+              placementRotation: rotation,
+              facingDirection: facing,
+              buildingWorldX: bWorldX,
+              buildingWorldZ: bWorldZ,
+              isPlacementValid: check.isValid,
+              placementViolationText: check.reason
+            };
+          });
 
-      const check = validateBuildingPlacement({
-        plotCells: h.cells || [],
-        roadCells: (rawWorld.environment.roadCells as any) || [],
-        anchorWorld: { x: h.parcelCenterX ?? h.worldX, z: h.parcelCenterZ ?? h.worldZ },
-        offsetX,
-        offsetZ,
-        rotation,
-        buildingWidth: h.buildingWidth || 5.2,
-        buildingDepth: h.buildingDepth || 5.0,
-        cols: gridCols,
-        rows: gridRows
-      });
-
-      return {
-        ...h,
-        placementOffset: { x: offsetX, z: offsetZ },
-        placementRotation: rotation,
-        facingDirection: facing,
-        buildingWorldX: bWorldX,
-        buildingWorldZ: bWorldZ,
-        isPlacementValid: check.isValid,
-        placementViolationText: check.reason
-      };
+    const protoApplied = applyPrototypeExperimentToWorld({
+      houses: placedHouses,
+      characters: rawWorld.characters,
+      config: prototypeConfig
     });
 
     return {
       ...rawWorld,
-      houses: updatedHouses
+      houses: protoApplied.houses,
+      characters: protoApplied.characters
     };
   }, [
     isDemoMode,
@@ -268,11 +485,91 @@ export const LivingSiteSimulation: React.FC<LivingSiteSimulationProps> = ({
     plotStatusCache,
     getPlotOverallStatus,
     plotsActiveToday,
-    customPlacements
+    customPlacements,
+    prototypeConfig
   ]);
 
-  // Active World (Sliced truthfully during Day Replay or using real-time world)
+  // Derive stable sorted string of prototype model keys needed for the current world
+  const neededPrototypeKeysStr = useMemo(() => {
+    if (!prototypeConfig.enabled) return '';
+    const keys = new Set<PrototypeModelKey>();
+    for (const h of world.houses) {
+      if (h.prototypeMatch?.matched && h.prototypeMatch.shouldRenderInScene && h.prototypeMatch.modelKey) {
+        keys.add(h.prototypeMatch.modelKey);
+      }
+    }
+    return Array.from(keys).sort().join(',');
+  }, [prototypeConfig.enabled, world.houses]);
+
+  const housesForPreloadRef = useRef(world.houses);
+  housesForPreloadRef.current = world.houses;
+
+  // Preload prototype GLB models with stale-load cancellation on project/config change
+  useEffect(() => {
+    loadRequestEpochRef.current += 1;
+    const myEpoch = loadRequestEpochRef.current;
+    let cancelled = false;
+
+    if (!prototypeConfig.enabled || !neededPrototypeKeysStr) {
+      setPrototypeLoadStatus(prev =>
+        prev.isLoading || prev.loadedKeys.length > 0 || prev.failedKeys.length > 0
+          ? { isLoading: false, loadedKeys: [], failedKeys: [] }
+          : prev
+      );
+      return;
+    }
+
+    setPrototypeLoadStatus(prev => (prev.isLoading ? prev : { ...prev, isLoading: true }));
+
+    preloadPrototypeModelsForPlots(housesForPreloadRef.current, prototypeConfig).then(res => {
+      if (cancelled || loadRequestEpochRef.current !== myEpoch) {
+        return;
+      }
+      setPrototypeLoadStatus({
+        isLoading: false,
+        loadedKeys: res.loadedKeys,
+        failedKeys: res.failedKeys
+      });
+      setPrototypeCacheEpoch(prev => prev + 1);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeProjectKey,
+    prototypeConfig.enabled,
+    neededPrototypeKeysStr
+  ]);
+
+  // 4D Construction Time-Lapse derived state (when 4D Scrubber is open)
+  const timeLapseResult = useMemo(() => {
+    if (!isTimeLapseOpen) return null;
+    return deriveHousesAtTimeLapseDate({
+      houses: world.houses,
+      allUpdatesRecord,
+      taskTemplates,
+      milestones: timeLapseMilestones,
+      milestoneIndex: timeLapseIndex,
+      isDemoMode
+    });
+  }, [isTimeLapseOpen, world.houses, allUpdatesRecord, taskTemplates, timeLapseMilestones, timeLapseIndex, isDemoMode]);
+
+  // Active World (Sliced truthfully during 4D Time-Lapse or Day Replay, or using real-time world)
   const activeWorld = useMemo<LivingSiteWorld>(() => {
+    if (isTimeLapseOpen && timeLapseResult) {
+      const protoTimed = applyPrototypeExperimentToWorld({
+        houses: timeLapseResult.houses,
+        characters: world.characters,
+        config: prototypeConfig
+      });
+      return {
+        ...world,
+        houses: protoTimed.houses,
+        characters: protoTimed.characters
+      };
+    }
+
     if (!isReplayActive || !world.events || world.events.length === 0) {
       return world;
     }
@@ -284,12 +581,18 @@ export const LivingSiteSimulation: React.FC<LivingSiteSimulationProps> = ({
       cutoffTimeIso: cutoffIso
     });
 
+    const protoSliced = applyPrototypeExperimentToWorld({
+      houses: slicedHouses,
+      characters: slicedChars,
+      config: prototypeConfig
+    });
+
     return {
       ...world,
-      characters: slicedChars,
-      houses: slicedHouses
+      characters: protoSliced.characters,
+      houses: protoSliced.houses
     };
-  }, [world, isReplayActive, replayTime, selectedDate]);
+  }, [world, isTimeLapseOpen, timeLapseResult, isReplayActive, replayTime, selectedDate, prototypeConfig]);
 
   // Keep selectedHouse actively in sync with updated world coordinates and placement validation
   const activeSelectedHouse = useMemo(() => {
@@ -507,6 +810,19 @@ export const LivingSiteSimulation: React.FC<LivingSiteSimulationProps> = ({
             selectedCharacterId={selectedCharacter?.id}
             followedCharacterId={followedCharacterId || undefined}
             roleFilter={roleFilter}
+            prototypeCacheEpoch={prototypeCacheEpoch}
+            showCharacterModels={showActiveWorkers}
+            showThoughtBubbles={showThoughtBubbles}
+            showPlotLabels={showPlotLabels}
+            activeWorkersOnly={true}
+            timeOfDayStr={effectiveTimeOfDayStr}
+            weatherInfo={effectiveWeatherInfo}
+            isAutoOrbit={isAutoOrbit}
+            onStopAutoOrbit={() => setIsAutoOrbit(false)}
+            customGatePlacement={customGatePlacement}
+            isPlacingGate={isPlacingGate}
+            onPlaceGate={handlePlaceGate}
+            onCameraRotationChange={setCameraRotationRad}
             onSelectHouse={h => {
               setSelectedHouse(h);
               if (h) {
@@ -595,8 +911,22 @@ export const LivingSiteSimulation: React.FC<LivingSiteSimulationProps> = ({
             isSavingPlacement={isSavingPlacement}
             savePlacementStatus={savePlacementStatus}
             onFollowCharacter={setFollowedCharacterId}
-            onResetCamera={() => cameraRef.current?.resetToIsometric()}
+            onResetCamera={() => {
+              setIsAutoOrbit(false);
+              cameraRef.current?.resetToIsometric();
+            }}
             onFitAll={() => cameraRef.current?.fitAll()}
+            isAutoOrbit={isAutoOrbit}
+            onToggleAutoOrbit={() => setIsAutoOrbit(prev => !prev)}
+            lightingOverride={lightingOverride}
+            onCycleLightingOverride={cycleLightingOverride}
+            weatherOverride={weatherOverride}
+            onCycleWeatherOverride={cycleWeatherOverride}
+            isPlacingGate={isPlacingGate}
+            hasCustomGate={Boolean(customGatePlacement)}
+            onTogglePlacingGate={() => setIsPlacingGate(prev => !prev)}
+            onRotateGate={handleRotateGate}
+            onRemoveGate={handleRemoveGate}
             onRotateCW={() => cameraRef.current?.rotateCW()}
             onRotateCCW={() => cameraRef.current?.rotateCCW()}
             onZoomIn={() => cameraRef.current?.zoomIn()}
@@ -604,6 +934,68 @@ export const LivingSiteSimulation: React.FC<LivingSiteSimulationProps> = ({
             onOpenFullPlotDetail={handleOpenFullPlotDetail}
             isFullscreen={isFullscreen}
             onToggleFullscreen={toggleFullscreen}
+            houses={activeWorld.houses}
+            prototypeConfig={prototypeConfig}
+            onChangePrototypeConfig={setPrototypeConfig}
+            prototypeLoadStatus={prototypeLoadStatus}
+            showActiveWorkers={showActiveWorkers}
+            onToggleActiveWorkers={() => setShowActiveWorkers(prev => !prev)}
+            showThoughtBubbles={showThoughtBubbles}
+            onToggleThoughtBubbles={() => setShowThoughtBubbles(prev => !prev)}
+            showPlotLabels={showPlotLabels}
+            onTogglePlotLabels={() => setShowPlotLabels(prev => !prev)}
+            isAmbientAudioEnabled={isAmbientAudioEnabled}
+            onToggleAmbientAudio={() => setIsAmbientAudioEnabled(prev => !prev)}
+            isTimeLapseOpen={isTimeLapseOpen}
+            isTimeLapsePlaying={isTimeLapsePlaying}
+            timeLapseSpeed={timeLapseSpeed}
+            timeLapseMilestones={timeLapseMilestones}
+            timeLapseIndex={timeLapseIndex}
+            timeLapseSummary={timeLapseResult?.summary || null}
+            onToggleTimeLapse={() => {
+              setIsTimeLapseOpen(prev => {
+                const next = !prev;
+                if (next) {
+                  setIsReplayActive(false);
+                  setIsReplayPlaying(false);
+                  setIsSunPanelOpen(false);
+                  setTimeLapseIndex(0);
+                  setIsTimeLapsePlaying(true);
+                } else {
+                  setIsTimeLapsePlaying(false);
+                }
+                return next;
+              });
+            }}
+            onToggleTimeLapsePlay={() => {
+              setIsTimeLapsePlaying(prev => {
+                if (!prev && timeLapseIndex >= timeLapseMilestones.length - 1) {
+                  setTimeLapseIndex(0);
+                }
+                return !prev;
+              });
+            }}
+            onChangeTimeLapseIndex={idx => {
+              setIsTimeLapsePlaying(false);
+              setTimeLapseIndex(idx);
+            }}
+            onChangeTimeLapseSpeed={setTimeLapseSpeed}
+            isSunPanelOpen={isSunPanelOpen}
+            sunHour={sunHour}
+            sunTimeStr={sunTimeStr}
+            cameraRotationRad={cameraRotationRad}
+            onToggleSunPanel={() => {
+              setIsSunPanelOpen(prev => {
+                const next = !prev;
+                if (next) {
+                  setIsTimeLapseOpen(false);
+                  setIsTimeLapsePlaying(false);
+                  setIsReplayActive(false);
+                }
+                return next;
+              });
+            }}
+            onChangeSunHour={setSunHour}
           />
         </div>
       ) : (

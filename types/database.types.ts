@@ -89,9 +89,14 @@ export interface PlotScheduleRevision {
 }
 
 export interface Contractor {
-  id: string;
+  id: string | number;
   name: string;
   phone?: string;
+  is_legacy?: boolean;
+  status?: 'pending_contract' | 'active' | 'inactive';
+  primary_work_type_id?: string | null;
+  current_employer_id?: string | null;
+  notes?: string | null;
   created_at: string;
 }
 

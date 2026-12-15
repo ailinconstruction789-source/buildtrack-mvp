@@ -23,6 +23,7 @@ import { RENTAL_PROGRAM_DETAILS } from '@/types/sales';
 import { deleteCustomerWithCascade } from '@/lib/customerDeletionHelper';
 import { parseExcelRowToLead, downloadLeadTrackerTemplate, ParsedLeadRow } from '@/lib/salesImportHelper';
 import { isSampleHouse, isPlotEligibleForSampleHouse, toggleSampleHouse, fetchTodayInspectionStatus, SampleHouseInspectionStatus } from '@/lib/sales/sampleHouseHelper';
+import { getDeviceSwrMemory, readDeviceSwrCache, writeDeviceSwrCache } from '@/lib/cache/deviceSwrCache';
 import { fetchSalesWithoutLimit } from '@/lib/sales/fetchWithoutLimit';
 import { useSalesStaffOptions } from '@/hooks/useSalesStaffOptions';
 import SalesOverlay from './SalesOverlay';
@@ -46,6 +47,7 @@ import { loadSalesStatusHistory, mergeSalesTimeline, type SalesStatusHistoryRow 
 import { broadcastSalesSync, subscribeToSalesSync } from '@/lib/sales/salesSyncBroadcast';
 import { adminUpdateBookingDate, isStrictAdminRole } from '@/lib/sales/adminBookingDate';
 import AdminBookingDateControl from './AdminBookingDateControl';
+import { appAlert, appConfirm } from '@/lib/ui/appDialog';
 
 async function checkedResult<T extends { error?: { message?: string } | null }>(query: PromiseLike<T>): Promise<T> {
   const result = await query;
@@ -206,6 +208,7 @@ export default function SalesKanban({
   plots: externalPlots,
   user, 
   initialTab = 'daily_visits',
+  cacheUserScope = '',
   onBack,
   onSelectPlot
 }: { 
@@ -214,6 +217,7 @@ export default function SalesKanban({
   plots?: any[],
   user?: any, 
   initialTab?: string,
+  cacheUserScope?: string,
   /** Old imported-cohort callers may still pass this; native workflows always use their original source. */
   canonicalData?: boolean,
   onBack?: () => void,
@@ -449,7 +453,17 @@ export default function SalesKanban({
     if (internalProject) return;
     let isCancelled = false;
     const fetchAvailability = async () => {
-      setLoadingAvailability(true);
+      let hydrated = false;
+      if (cacheUserScope) {
+        const mem = getDeviceSwrMemory<Record<string, { total: number; vacant: number }>>('sales_kanban_availability', cacheUserScope, 'all');
+        const cached = mem || await readDeviceSwrCache<Record<string, { total: number; vacant: number }>>('sales_kanban_availability', cacheUserScope, 'all');
+        if (!isCancelled && cached) {
+          hydrated = true;
+          setProjectAvailability(cached.data);
+          setLoadingAvailability(false);
+        }
+      }
+      if (!hydrated) setLoadingAvailability(true);
       setLoadError(null);
       try {
         const [plotsData, salesData, rentalContractsData] = await Promise.all([
@@ -491,6 +505,9 @@ export default function SalesKanban({
           }
         }
         setProjectAvailability(counts);
+        if (cacheUserScope) {
+          void writeDeviceSwrCache('sales_kanban_availability', cacheUserScope, 'all', counts);
+        }
       } catch (err) {
         console.error('Error fetching project availability:', err);
         if (!isCancelled) setLoadError('โหลดจำนวนบ้านว่างไม่สำเร็จ ข้อมูลเดิมที่แสดงอาจไม่ใช่ข้อมูลล่าสุด');
@@ -500,7 +517,7 @@ export default function SalesKanban({
     };
     fetchAvailability();
     return () => { isCancelled = true; };
-  }, [internalProject, user?.id, user?.username]);
+  }, [internalProject, user?.id, user?.username, cacheUserScope]);
 
   // Fetch Leads and Sales Data from Supabase without 1000-row or RPC limits
   const fetchData = async () => {
@@ -844,8 +861,15 @@ export default function SalesKanban({
 
       if (!isCurrent()) return;
 
+      const nextRawLeads = [...formattedLeads, ...(leadsData || [])];
       setLeads(formattedLeads);
-      setRawLeads([...formattedLeads, ...(leadsData || [])]);
+      setRawLeads(nextRawLeads);
+      if (cacheUserScope && projName) {
+        void writeDeviceSwrCache('sales_kanban_project', cacheUserScope, projName, {
+          leads: formattedLeads,
+          rawLeads: nextRawLeads,
+        });
+      }
 
       // Sync panelState.lead and editCustomerForm if open
       if (panelStateRef.current.type === 'customer' && panelStateRef.current.lead) {
@@ -859,6 +883,7 @@ export default function SalesKanban({
         if (fresh) {
           setPanelState(prev => ({
             ...prev,
+            plotId: fresh.plot || fresh.interested_plot_name || prev.plotId,
             lead: { ...prev.lead, ...fresh }
           }));
 
@@ -913,6 +938,22 @@ export default function SalesKanban({
   };
 
   useEffect(() => {
+    let hydratedCancelled = false;
+    const projName = internalProject?.name;
+    if (cacheUserScope && projName) {
+      const mem = getDeviceSwrMemory<{ leads: any[]; rawLeads: any[] }>('sales_kanban_project', cacheUserScope, projName);
+      if (mem) {
+        setLeads(mem.data.leads);
+        setRawLeads(mem.data.rawLeads);
+      } else {
+        void readDeviceSwrCache<{ leads: any[]; rawLeads: any[] }>('sales_kanban_project', cacheUserScope, projName).then((cached) => {
+          if (!hydratedCancelled && cached && currentDataScope.current === `${user?.id ?? user?.username ?? ''}:${projName}`) {
+            setLeads((prev: any[]) => (prev.length > 0 ? prev : cached.data.leads));
+            setRawLeads((prev: any[]) => (prev.length > 0 ? prev : cached.data.rawLeads));
+          }
+        });
+      }
+    }
     fetchData();
     const unsubscribeSync = subscribeToSalesSync(() => {
       fetchData();
@@ -927,13 +968,15 @@ export default function SalesKanban({
       document.addEventListener('visibilitychange', handleVisibility);
     }
     return () => {
+      hydratedCancelled = true;
       dataRequest.current++;
       unsubscribeSync();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibility);
       }
     };
-  }, [internalProject?.name, user?.id, user?.username]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [internalProject?.name, user?.id, user?.username, cacheUserScope]);
 
   useEffect(() => {
     if (!panelState.plotId) {
@@ -1065,7 +1108,7 @@ export default function SalesKanban({
     if (newIsSample) {
       const eligibility = isPlotEligibleForSampleHouse(activePlot, panelState.lead, panelState.lead?.status);
       if (!eligibility.eligible) {
-        alert(eligibility.reason || 'แปลงนี้มีลูกค้าจองหรือโอนแล้ว ไม่สามารถตั้งเป็นบ้านตัวอย่างได้');
+        appAlert(eligibility.reason || 'แปลงนี้มีลูกค้าจองหรือโอนแล้ว ไม่สามารถตั้งเป็นบ้านตัวอย่างได้');
         return;
       }
     }
@@ -1074,7 +1117,7 @@ export default function SalesKanban({
     try {
       const res = await toggleSampleHouse(targetId, newIsSample, activePlot, panelState.lead);
       if (!res.success) {
-        alert(res.error || 'ไม่สามารถบันทึกสถานะบ้านตัวอย่างได้');
+        appAlert(res.error || 'ไม่สามารถบันทึกสถานะบ้านตัวอย่างได้');
         return;
       }
 
@@ -1263,14 +1306,14 @@ export default function SalesKanban({
       await fetchData();
       setPanelState({ type: 'default', plotId: '', lead: null });
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'บันทึกลูกค้าไม่สำเร็จ');
+      appAlert(err instanceof Error ? err.message : 'บันทึกลูกค้าไม่สำเร็จ');
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleDeleteCustomer = async (leadId: string) => {
-    if (!window.confirm("คุณต้องการลบข้อมูลลูกค้าที่สิ้นสุดรายการแล้วใช่หรือไม่?\nหมายเหตุ: ระบบจะไม่อนุญาตให้ลบลูกค้าที่ยังมีจองเช่า สัญญาเช่า หรือรายการจองซื้อค้างอยู่ และจะไม่แตะต้องแปลงที่มีลูกค้ารายอื่นถือสิทธิ์")) return;
+    if (!(await appConfirm("คุณต้องการลบข้อมูลลูกค้าที่สิ้นสุดรายการแล้วใช่หรือไม่?\nหมายเหตุ: ระบบจะไม่อนุญาตให้ลบลูกค้าที่ยังมีจองเช่า สัญญาเช่า หรือรายการจองซื้อค้างอยู่ และจะไม่แตะต้องแปลงที่มีลูกค้ารายอื่นถือสิทธิ์"))) return;
     
     try {
       setIsSubmitting(true);
@@ -1285,10 +1328,10 @@ export default function SalesKanban({
       // Refresh
       await fetchData();
       setPanelState({ type: 'default', plotId: '', lead: null });
-      alert(`🗑️ ลบข้อมูลลูกค้า "${result.customerName || 'ลูกค้า'}" สำเร็จ! ${result.releasedPlotIds.length > 0 ? `ปลดแปลง Legacy ${result.releasedPlotIds.join(', ')} เรียบร้อยแล้ว` : ''}`);
+      appAlert(`🗑️ ลบข้อมูลลูกค้า "${result.customerName || 'ลูกค้า'}" สำเร็จ! ${result.releasedPlotIds.length > 0 ? `ปลดแปลง Legacy ${result.releasedPlotIds.join(', ')} เรียบร้อยแล้ว` : ''}`);
     } catch (err: any) {
       console.error("Error deleting customer", err);
-      alert(err.message || "เกิดข้อผิดพลาดในการลบข้อมูลลูกค้า");
+      appAlert(err.message || "เกิดข้อผิดพลาดในการลบข้อมูลลูกค้า");
     } finally {
       setIsSubmitting(false);
     }
@@ -1297,22 +1340,22 @@ export default function SalesKanban({
   const handleUpdateCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (user?.role != null && !canEditSalesRole(user.role)) {
-      alert('บัญชีของคุณมีสิทธิ์ดูข้อมูลอย่างเดียว ไม่สามารถบันทึกการเปลี่ยนแปลงได้');
+      appAlert('บัญชีของคุณมีสิทธิ์ดูข้อมูลอย่างเดียว ไม่สามารถบันทึกการเปลี่ยนแปลงได้');
       return;
     }
     if (!panelState.lead) return;
 
     const panelDeal = classifySalesDeal(panelState.lead);
     if (panelDeal.isConflict) {
-      alert(getSalesDealConflictMessage(panelDeal.reason));
+      appAlert(getSalesDealConflictMessage(panelDeal.reason));
       return;
     }
     if (panelDeal.isRentalEnded) {
-      alert('รายการเช่านี้สิ้นสุดแล้ว ไม่สามารถบันทึกการเปลี่ยนแปลงผ่านฟอร์มการขายได้');
+      appAlert('รายการเช่านี้สิ้นสุดแล้ว ไม่สามารถบันทึกการเปลี่ยนแปลงผ่านฟอร์มการขายได้');
       return;
     }
     if (panelDeal.isRentalPending || panelDeal.isRentalActive) {
-      alert('กรุณาทำรายการเช่าผ่านคำสั่งเช่าที่ระบบรองรับ (ทำสัญญาเช่าจริง / ยกเลิกจองเช่า / จัดการสัญญาเช่า)');
+      appAlert('กรุณาทำรายการเช่าผ่านคำสั่งเช่าที่ระบบรองรับ (ทำสัญญาเช่าจริง / ยกเลิกจองเช่า / จัดการสัญญาเช่า)');
       return;
     }
 
@@ -1327,7 +1370,7 @@ export default function SalesKanban({
 
     // Never use absence of SalesDealStatusModal/editor as an excuse to fall back to legacy sales/plot mutations!
     if (saleId || !leadId || !canStartSalesDeal(panelState.lead) || newStatus !== oldStatus) {
-      alert('การเปลี่ยนแปลงสถานะหรือรายการขายต้องดำเนินการผ่านคำสั่งมาตรฐานที่ระบบรองรับเท่านั้น');
+      appAlert('การเปลี่ยนแปลงสถานะหรือรายการขายต้องดำเนินการผ่านคำสั่งมาตรฐานที่ระบบรองรับเท่านั้น');
       return;
     }
 
@@ -1363,7 +1406,7 @@ export default function SalesKanban({
       const latestActiveRental = latestRentalRes.data?.[0] || null;
       if (!latestLead) {
         await fetchData();
-        alert('ไม่พบข้อมูลลูกค้าล่าสุดในระบบ กรุณาตรวจสอบอีกครั้ง');
+        appAlert('ไม่พบข้อมูลลูกค้าล่าสุดในระบบ กรุณาตรวจสอบอีกครั้ง');
         return;
       }
 
@@ -1380,7 +1423,7 @@ export default function SalesKanban({
         !canStartSalesDeal(latestLead)
       ) {
         await fetchData();
-        alert(
+        appAlert(
           latestDeal.isConflict
             ? getSalesDealConflictMessage(latestDeal.reason)
             : 'สถานะลูกค้าบนระบบเปลี่ยนแล้ว กรุณาตรวจสอบข้อมูลล่าสุดก่อนทำรายการ'
@@ -1404,9 +1447,10 @@ export default function SalesKanban({
         broadcastSalesSync({ type: 'customer_updated', timestamp: Date.now() });
       }
       await fetchData();
-      setPanelState({ type: 'default', plotId: '', lead: null });
+      setHistoryRetry(n => n + 1);
+      setPlotInfoRefreshTrigger(n => n + 1);
     } catch (err) {
-      alert(`บันทึกข้อมูลลูกค้าไม่สำเร็จ: ${err instanceof Error ? err.message : 'กรุณาลองใหม่'}`);
+      appAlert(`บันทึกข้อมูลลูกค้าไม่สำเร็จ: ${err instanceof Error ? err.message : 'กรุณาลองใหม่'}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -1583,7 +1627,7 @@ export default function SalesKanban({
             : rawMsg.includes('CRM_SOURCE_RETIRED') || rawMsg.includes('CRM_SALE_NOT_FOUND')
               ? 'ไม่พบรายการจองที่ใช้งานอยู่สำหรับอัปเดตวันคาดโอน'
               : rawMsg;
-        alert(`บันทึกวันคาดโอนไม่สำเร็จ: ${displayMsg}`);
+        appAlert(`บันทึกวันคาดโอนไม่สำเร็จ: ${displayMsg}`);
       }
     } finally {
       pendingForecasts.current.delete(leadId);
@@ -1627,7 +1671,7 @@ export default function SalesKanban({
       console.error('Failed to update booking date', err);
       if (forecastScope.current === scope) {
         const msg = err instanceof Error ? err.message : 'กรุณาลองใหม่';
-        alert(`บันทึกวันที่จองไม่สำเร็จ: ${msg}`);
+        appAlert(`บันทึกวันที่จองไม่สำเร็จ: ${msg}`);
       }
     } finally {
       pendingBookingDates.current.delete(leadId);
@@ -1659,7 +1703,7 @@ export default function SalesKanban({
         const rawRows = XLSXLib.utils.sheet_to_json(ws);
 
         if (!rawRows || rawRows.length === 0) {
-          alert("ไม่พบข้อมูลในไฟล์ กรุณาตรวจสอบการกรอกข้อมูล");
+          appAlert("ไม่พบข้อมูลในไฟล์ กรุณาตรวจสอบการกรอกข้อมูล");
           return;
         }
 
@@ -1698,14 +1742,14 @@ export default function SalesKanban({
         }
 
         if (parsedRows.length === 0) {
-          alert("ไม่พบแถวข้อมูลลูกค้าที่ถูกต้องในไฟล์ (ต้องมีข้อมูลชื่อลูกค้า)");
+          appAlert("ไม่พบแถวข้อมูลลูกค้าที่ถูกต้องในไฟล์ (ต้องมีข้อมูลชื่อลูกค้า)");
           return;
         }
 
         setImportData(parsedRows);
       } catch (err) {
         console.error("Error parsing Excel:", err);
-        alert("ไฟล์ไม่ถูกต้องหรือไม่สามารถอ่านได้ครับ");
+        appAlert("ไฟล์ไม่ถูกต้องหรือไม่สามารถอ่านได้ครับ");
       }
     };
     reader.readAsBinaryString(file);
@@ -1893,17 +1937,17 @@ export default function SalesKanban({
       await fetchData();
       setShowImportModal(false);
       setImportData([]);
-      alert(`นำเข้าข้อมูลสำเร็จ: อัปเดตข้อมูลเดิม ${updatedCount} รายการ, เพิ่มข้อมูลใหม่ ${insertedCount} รายการ`);
+      appAlert(`นำเข้าข้อมูลสำเร็จ: อัปเดตข้อมูลเดิม ${updatedCount} รายการ, เพิ่มข้อมูลใหม่ ${insertedCount} รายการ`);
     } catch (err) {
       console.error("Error importing data:", err);
-      alert("นำเข้าข้อมูลยังไม่ครบ บางรายการอาจบันทึกแล้ว กรุณาตรวจรายการก่อนนำเข้าซ้ำ");
+      appAlert("นำเข้าข้อมูลยังไม่ครบ บางรายการอาจบันทึกแล้ว กรุณาตรวจรายการก่อนนำเข้าซ้ำ");
     } finally {
       setIsImporting(false);
     }
   };
 
   const handleClearData = async () => {
-    if (window.confirm("คำเตือน: ข้อมูลลูกค้าและการขายทั้งหมดในโครงการนี้จะถูกลบอย่างถาวร (รวมถึงประวัติทั้งหมด) คุณแน่ใจหรือไม่?")) {
+    if (await appConfirm("คำเตือน: ข้อมูลลูกค้าและการขายทั้งหมดในโครงการนี้จะถูกลบอย่างถาวร (รวมถึงประวัติทั้งหมด) คุณแน่ใจหรือไม่?")) {
       try {
         const projName = project?.name || 'ไอลิน6';
         // Find all leads for this project
@@ -1920,12 +1964,12 @@ export default function SalesKanban({
           if (error) throw error;
         }
 
-        alert("ล้างข้อมูลลูกค้าสำเร็จ");
+        appAlert("ล้างข้อมูลลูกค้าสำเร็จ");
         fetchData(); // refresh UI
         setPanelState({ type: 'default', plotId: '', lead: null });
       } catch (err) {
         console.error("Error clearing data:", err);
-        alert("เกิดข้อผิดพลาดในการล้างข้อมูล");
+        appAlert("เกิดข้อผิดพลาดในการล้างข้อมูล");
       }
     }
   };
@@ -3428,7 +3472,7 @@ export default function SalesKanban({
                     if (!editor) { await submitPanelForm(event); return; }
                     event.preventDefault();
                     if (editCustomerForm.plot !== (panelState.lead.plot || '')) {
-                      alert('การบันทึกข้อมูลลูกค้าไม่ย้ายแปลง กรุณาเลือกแปลงปัจจุบันก่อนบันทึก'); return;
+                      appAlert('การบันทึกข้อมูลลูกค้าไม่ย้ายแปลง กรุณาเลือกแปลงปัจจุบันก่อนบันทึก'); return;
                     }
                     await editor.save({ confirmedBySubmit: true });
                   };
@@ -4217,9 +4261,18 @@ export default function SalesKanban({
                   onClose={() => setPanelState({ type: 'default', plotId: '', lead: null })}
                   onSaved={async notice => {
                     const savedScope = currentDataScope.current;
-                    setPanelState({ type: 'default', plotId: '', lead: null });
-                    await fetchData();
-                    if (currentDataScope.current === savedScope) alert(notice);
+                    const isCancelledSave = notice.includes('ยกเลิกการจอง');
+                    if (isCancelledSave) {
+                      setPanelState({ type: 'default', plotId: '', lead: null });
+                      await fetchData();
+                    } else {
+                      await fetchData();
+                      if (currentDataScope.current === savedScope) {
+                        setHistoryRetry(n => n + 1);
+                        setPlotInfoRefreshTrigger(n => n + 1);
+                      }
+                    }
+                    if (currentDataScope.current === savedScope) appAlert(notice);
                   }}
                   renderEditor={renderPanel}
                 /> : renderPanel();
@@ -4496,7 +4549,7 @@ export default function SalesKanban({
         onCompleted={async result => {
           await fetchData();
           setPanelState({ type: 'default', plotId: '', lead: null });
-          if (result.message) alert(result.message);
+          if (result.message) appAlert(result.message);
         }}
         onReloadRequired={async () => {
           await fetchData();

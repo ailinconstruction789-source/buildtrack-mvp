@@ -5,6 +5,7 @@ import {
   HardHat, ShieldAlert, FileText, Building2, User
 } from 'lucide-react';
 import { formatRoadblockActionLabel, formatTaskUpdateDisplayText } from '@/lib/foremanDuty';
+import { appAlert } from '@/lib/ui/appDialog';
 
 interface DailyAccountabilityModalProps {
   isOpen: boolean;
@@ -220,7 +221,7 @@ export default function DailyAccountabilityModal({
   // Export CSV Handler
   const handleExportCSV = () => {
     if (staffSummaries.length === 0) {
-      alert('ไม่มีข้อมูลสำหรับส่งออกในวันที่เลือก');
+      appAlert('ไม่มีข้อมูลสำหรับส่งออกในวันที่เลือก');
       return;
     }
 

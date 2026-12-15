@@ -180,6 +180,146 @@ export function resolveWorkerRole(roleStr: string = '', actionStr: string = ''):
   return { role: 'mason', roleLabel: 'ช่างก่อสร้าง', color: '#f97316' };
 }
 
+/**
+ * Maps a worker's role and active construction task/action into a realistic trade-specific 3D activity.
+ */
+export function resolveWorkActivityForTask(
+  role: WorkerRole,
+  taskName: string = '',
+  actionDetail: string = ''
+): SimulationActivity {
+  const text = `${taskName} ${actionDetail}`.toLowerCase();
+
+  // 1. Quality Inspection / Engineering / Supervision
+  if (
+    role === 'qc' ||
+    role === 'engineer' ||
+    text.includes('ตรวจ') ||
+    text.includes('เช็กลิสต์') ||
+    text.includes('อนุมัติ') ||
+    text.includes('as-built') ||
+    text.includes('inspect')
+  ) {
+    return 'working_inspect';
+  }
+
+  // 2. Painting / Architectural Finishing / Glazing / Ceiling
+  if (
+    text.includes('ทาสี') ||
+    text.includes('สีรองพื้น') ||
+    text.includes('งานสี') ||
+    text.includes('กระจก') ||
+    text.includes('ซิลิโคน') ||
+    text.includes('ฝ้า') ||
+    text.includes('กระเบื้อง') ||
+    text.includes('paint') ||
+    text.includes('finishing')
+  ) {
+    return 'working_paint';
+  }
+
+  // 3. MEP (Electrical / Plumbing / HVAC / Conduit)
+  if (
+    role === 'mep' ||
+    text.includes('ไฟ') ||
+    text.includes('ประปา') ||
+    text.includes('ท่อ') ||
+    text.includes('สุขาภิบาล') ||
+    text.includes('แอร์') ||
+    text.includes('สายเมน') ||
+    text.includes('ตู้คอนซูเมอร์') ||
+    text.includes('mep') ||
+    text.includes('electric') ||
+    text.includes('plumb')
+  ) {
+    return 'working_mep';
+  }
+
+  // 4. Steel / Rebar / Welding / Foundation steelwork
+  if (
+    role === 'steel' ||
+    text.includes('เหล็ก') ||
+    text.includes('เชื่อม') ||
+    text.includes('ผูกเหล็ก') ||
+    text.includes('ฐานราก') ||
+    text.includes('ตอม่อ') ||
+    text.includes('คานคอดิน') ||
+    text.includes('แปหลังคา') ||
+    text.includes('steel') ||
+    text.includes('rebar') ||
+    text.includes('weld')
+  ) {
+    return 'working_steel';
+  }
+
+  // 5. Carpentry / Formwork / Roofing / Framing
+  if (
+    role === 'carpenter' ||
+    text.includes('แบบหล่อ') ||
+    text.includes('ค้ำยัน') ||
+    text.includes('ไม้') ||
+    text.includes('จันทัน') ||
+    text.includes('หลังคา') ||
+    text.includes('มุง') ||
+    text.includes('โครงสร้าง') ||
+    text.includes('carpenter') ||
+    text.includes('roof')
+  ) {
+    return 'working_hammer';
+  }
+
+  // 6. Masonry / Brick / Plaster / Concrete
+  if (
+    role === 'mason' ||
+    text.includes('ก่อ') ||
+    text.includes('อิฐ') ||
+    text.includes('ฉาบ') ||
+    text.includes('ปูน') ||
+    text.includes('ผนัง') ||
+    text.includes('เซี้ยม')
+  ) {
+    return 'working_trowel';
+  }
+
+  if (role === 'foreman') {
+    return 'working_inspect';
+  }
+
+  return 'working_trowel';
+}
+
+/**
+ * Returns true strictly when a character is actively performing construction or inspection work
+ * on an active plot (excludes resting, idle, waiting_material, or unattached decorative avatars).
+ */
+export function isCharacterActivelyWorking(char: SiteCharacter): boolean {
+  const activeBusiness =
+    char.businessState === 'in_progress' ||
+    char.businessState === 'inspecting' ||
+    char.businessState === 'waiting_inspection' ||
+    char.businessState === 'blocked';
+
+  if (!activeBusiness) return false;
+
+  const activeSim =
+    char.simActivity === 'walking' ||
+    char.simActivity === 'working_trowel' ||
+    char.simActivity === 'working_hammer' ||
+    char.simActivity === 'working_steel' ||
+    char.simActivity === 'working_mep' ||
+    char.simActivity === 'working_paint' ||
+    char.simActivity === 'working_inspect' ||
+    char.simActivity === 'blocked_warning';
+
+  if (!activeSim) return false;
+
+  // Supervisors (foreman/qc/engineer) patrolling active site plots or trade workers attached to an active plot
+  const isSupervisorPatrol =
+    char.role === 'foreman' || char.role === 'qc' || char.role === 'engineer';
+
+  return Boolean(char.currentPlotId || char.targetPlotId || isSupervisorPatrol);
+}
+
 export interface NormalizeEventsParams {
   taskUpdates?: any[];
   plotTaskAssignments?: any[];
@@ -568,12 +708,74 @@ export function deriveAttentionPoints(
 }
 
 /**
+ * Computes a deterministic non-overlapping standing slot along a plot's front sidewalk
+ * so multiple people (e.g. Site Engineer, Foreman, QC, trade crew) on the same plot
+ * stand side-by-side rather than stacking on identical coordinates.
+ */
+export function computePlotStandingSlot(
+  house: Pick<HousePlot, 'entrancePos' | 'buildingWorldX' | 'buildingWorldZ' | 'worldX' | 'worldZ' | 'placementOffset' | 'facingDirection'>,
+  slotIndex: number
+): { x: number; z: number } {
+  const baseX = house.entrancePos.x;
+  const baseZ = house.entrancePos.z;
+  if (slotIndex <= 0) {
+    return { x: baseX, z: baseZ };
+  }
+
+  const centerX = house.buildingWorldX ?? (house.worldX + (house.placementOffset?.x || 0));
+  const centerZ = house.buildingWorldZ ?? (house.worldZ + (house.placementOffset?.z || 0));
+
+  let nx = baseX - centerX;
+  let nz = baseZ - centerZ;
+  const len = Math.hypot(nx, nz);
+  if (len > 0.05) {
+    nx /= len;
+    nz /= len;
+  } else {
+    switch (house.facingDirection) {
+      case 'north':
+        nx = 0;
+        nz = -1;
+        break;
+      case 'east':
+        nx = 1;
+        nz = 0;
+        break;
+      case 'west':
+        nx = -1;
+        nz = 0;
+        break;
+      default:
+        nx = 0;
+        nz = 1;
+        break;
+    }
+  }
+
+  // Perpendicular vector along the front facade / sidewalk
+  const tx = -nz;
+  const tz = nx;
+
+  const lateralSlots = [0, 0.95, -0.95, 1.85, -1.85];
+  const row = Math.floor(slotIndex / lateralSlots.length);
+  const col = slotIndex % lateralSlots.length;
+  const lateral = lateralSlots[col];
+  // Step slightly outward (away from building wall) for side/second-row slots so nobody clips into the house
+  const outward = row * 0.85 + (col === 0 ? 0 : col <= 2 ? 0.08 : 0.16);
+
+  return {
+    x: Number((baseX + tx * lateral + nx * outward).toFixed(3)),
+    z: Number((baseZ + tz * lateral + nz * outward).toFixed(3))
+  };
+}
+
+/**
  * Derives the active 3D site state at a given slice of time (Replay / Real-time).
  * 
  * Rules:
  * 1. Single Avatar per Actor: each unique actor appears at their LATEST reported plot up to `cutoffTimeIso`.
  * 2. Earlier events by the same actor at other plots become `ActivityMarkers` on those plots.
- * 3. Links characters to their entrance/workspots on the house plot.
+ * 3. Links characters to cleanly spaced standing slots on the house plot so co-located workers never stack.
  */
 export function deriveSiteStateAtTime({
   events,
@@ -602,6 +804,7 @@ export function deriveSiteStateAtTime({
   const characters: SiteCharacter[] = [];
   const plotMarkersMap = new Map<string, ActivityMarker[]>();
   const plotActiveWorkersMap = new Map<string, string[]>();
+  const plotSpawnCountMap = new Map<string, number>();
 
   let charIndex = 0;
   for (const [actorId, evList] of actorEventsMap.entries()) {
@@ -632,15 +835,30 @@ export function deriveSiteStateAtTime({
       }
     }
 
-    // Place avatar at latest reported plot
+    // Place avatar at latest reported plot using a dedicated non-overlapping standing slot
     const targetHouse = houses.find(h => h.id === latestEvent.plotId || h.plotName === latestEvent.plotName);
-    const spawnX = targetHouse ? targetHouse.entrancePos.x : (charIndex % 5) * 3;
-    const spawnZ = targetHouse ? targetHouse.entrancePos.z : 10;
-
-    let simActivity: SimulationActivity = 'working_trowel';
-    if (latestEvent.actorRole === 'foreman' || latestEvent.actorRole === 'qc' || latestEvent.actorRole === 'engineer') {
-      simActivity = 'working_inspect';
+    let spawnX = (charIndex % 5) * 3;
+    let spawnZ = 10;
+    if (targetHouse) {
+      const slotIdx = plotSpawnCountMap.get(targetHouse.id) || 0;
+      plotSpawnCountMap.set(targetHouse.id, slotIdx + 1);
+      const slot = computePlotStandingSlot(targetHouse, slotIdx);
+      spawnX = slot.x;
+      spawnZ = slot.z;
     }
+
+    const simActivity: SimulationActivity = resolveWorkActivityForTask(
+      latestEvent.actorRole,
+      latestEvent.taskName,
+      latestEvent.description
+    );
+
+    const houseCenterX = targetHouse ? (targetHouse.buildingWorldX ?? targetHouse.worldX) : spawnX;
+    const houseCenterZ = targetHouse ? (targetHouse.buildingWorldZ ?? targetHouse.worldZ) : spawnZ - 1;
+    const facingHouseRad =
+      targetHouse && (Math.abs(houseCenterX - spawnX) > 0.05 || Math.abs(houseCenterZ - spawnZ) > 0.05)
+        ? Math.atan2(houseCenterX - spawnX, houseCenterZ - spawnZ)
+        : (targetHouse?.placementRotation || 0);
 
     let speechText = latestEvent.actionTitle;
     if (latestEvent.isTeam && latestEvent.reporterName) {
@@ -660,7 +878,7 @@ export function deriveSiteStateAtTime({
       x: spawnX,
       y: 0,
       z: spawnZ,
-      rotationY: targetHouse?.placementRotation || 0,
+      rotationY: facingHouseRad,
       businessState: 'in_progress',
       simActivity,
       path: [],

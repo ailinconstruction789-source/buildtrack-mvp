@@ -14,6 +14,7 @@ import {
   deletePlotDrawingViewport 
 } from '@/lib/qc/qcDrawingService';
 import QCDrawingViewer from './QCDrawingViewer';
+import { appAlert } from '@/lib/ui/appDialog';
 
 interface QCMasterPlanViewportModalProps {
   isOpen: boolean;
@@ -198,7 +199,7 @@ export default function QCMasterPlanViewportModal({
         }
       }
     } catch (err: any) {
-      alert(err.message || 'บันทึกมุมมองไม่สำเร็จ');
+      appAlert(err.message || 'บันทึกมุมมองไม่สำเร็จ');
     } finally {
       setSaving(false);
     }

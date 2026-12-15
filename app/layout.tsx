@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono, Noto_Sans_Thai } from "next/font/google";
 import "./globals.css";
 import SalesWorkspaceModeProvider from '@/components/sales/SalesWorkspaceModeProvider';
+import AppDialogProvider from '@/components/ui/AppDialogProvider';
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -33,7 +34,7 @@ export default function RootLayout({
       lang="th"
       className={`${geistSans.variable} ${geistMono.variable} ${notoSansThai.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col"><SalesWorkspaceModeProvider mode="legacy" postBookingEnabled={false} reportsEnabled={false}>{children}</SalesWorkspaceModeProvider></body>
+      <body className="min-h-full flex flex-col"><AppDialogProvider><SalesWorkspaceModeProvider mode="legacy" postBookingEnabled={false} reportsEnabled={false}>{children}</SalesWorkspaceModeProvider></AppDialogProvider></body>
     </html>
   );
 }

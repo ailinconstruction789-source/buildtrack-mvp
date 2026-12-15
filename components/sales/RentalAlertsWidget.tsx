@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   AlertTriangle, 
   Clock, 
@@ -22,9 +22,11 @@ import {
 import { supabase } from '@/lib/supabase';
 import { RentalAlertItem, RentalContract } from '@/types/sales';
 import { parseDateParts } from '@/lib/rentalHelper';
+import { getDeviceSwrMemory, readDeviceSwrCache, writeDeviceSwrCache } from '@/lib/cache/deviceSwrCache';
 
 interface RentalAlertsWidgetProps {
   projectName?: string;
+  cacheUserScope?: string;
   onOpenContractAction?: (contractId: string, plotId: string, leadId?: string) => void;
   onOpenPaymentLedger?: (contractId: string, plotId: string, leadId?: string) => void;
   onRefreshParent?: () => void;
@@ -32,16 +34,23 @@ interface RentalAlertsWidgetProps {
 
 export default function RentalAlertsWidget({
   projectName,
+  cacheUserScope = '',
   onOpenContractAction,
   onOpenPaymentLedger,
   onRefreshParent
 }: RentalAlertsWidgetProps) {
-  const [alerts, setAlerts] = useState<RentalAlertItem[]>([]);
+  const subKey = projectName || 'all';
+  const initialAlertsCache = useMemo(
+    () => (cacheUserScope ? getDeviceSwrMemory<RentalAlertItem[]>('rental_alerts', cacheUserScope, subKey) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const [alerts, setAlerts] = useState<RentalAlertItem[]>(() => initialAlertsCache?.data ?? []);
   const [loading, setLoading] = useState(false);
   const [selectedTab, setSelectedTab] = useState<'all' | 'expiry' | 'overdue'>('all');
 
-  const fetchAlerts = async (isCancelled = false) => {
-    setLoading(true);
+  const fetchAlerts = async (isCancelled = false, background = false) => {
+    if (!background) setLoading(true);
     try {
       const todayStr = new Date().toISOString().split('T')[0];
       const todayDate = new Date(todayStr);
@@ -140,6 +149,9 @@ export default function RentalAlertsWidget({
 
       if (!isCancelled) {
         setAlerts(items);
+        if (cacheUserScope) {
+          await writeDeviceSwrCache('rental_alerts', cacheUserScope, subKey, items);
+        }
       }
     } catch (err) {
       console.error('Error fetching rental alerts:', err);
@@ -152,11 +164,22 @@ export default function RentalAlertsWidget({
 
   useEffect(() => {
     let isCancelled = false;
-    fetchAlerts(isCancelled);
+    void (async () => {
+      if (cacheUserScope) {
+        const cached = await readDeviceSwrCache<RentalAlertItem[]>('rental_alerts', cacheUserScope, subKey);
+        if (!isCancelled && cached) {
+          setAlerts(cached.data);
+          void fetchAlerts(isCancelled, true);
+          return;
+        }
+      }
+      if (!isCancelled) void fetchAlerts(isCancelled, false);
+    })();
     return () => {
       isCancelled = true;
     };
-  }, [projectName]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectName, cacheUserScope]);
 
   const expiryCount = alerts.filter(a => a.type.startsWith('lease_expiring')).length;
   const overdueCount = alerts.filter(a => a.type === 'rent_overdue').length;

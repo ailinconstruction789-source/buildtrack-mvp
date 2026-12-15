@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useCommittedRequestScope } from '@/hooks/useCommittedRequestScope';
 import { Camera, XCircle, Loader2, Send } from 'lucide-react';
+import { appAlert } from '@/lib/ui/appDialog';
 
 interface ReceiptUploadModalProps {
   isOpen: boolean;
@@ -108,7 +109,7 @@ export default function ReceiptUploadModal({
       
       onClose();
     } catch (e: any) {
-      if (isCurrentSelection()) alert('เกิดข้อผิดพลาดในการอัปโหลด: ' + e.message);
+      if (isCurrentSelection()) appAlert('เกิดข้อผิดพลาดในการอัปโหลด: ' + e.message);
     } finally {
       if (isCurrentSelection()) setIsUploadingReceipt(false);
     }

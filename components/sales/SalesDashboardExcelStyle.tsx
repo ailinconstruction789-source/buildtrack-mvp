@@ -5,7 +5,7 @@ import { extractAgreedPrices, extractCancelledDate, extractExpectedTransferDate 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
 import { fetchSalesWithoutLimit } from '@/lib/sales/fetchWithoutLimit';
-import { Loader2, Calendar, TrendingUp, Users, BarChart, ChevronDown, ChevronUp, Search, Building2, X, CheckCircle2, UserCheck, Phone, MapPin, Eye } from 'lucide-react';
+import { Loader2, Calendar, TrendingUp, Users, BarChart, ChevronDown, ChevronUp, Search, Building2, X, CheckCircle2, UserCheck, Phone, MapPin, Eye, RefreshCw } from 'lucide-react';
 import WaitingForTransferDetails from './WaitingForTransferDetails';
 import { ComposedChart, Bar, Line, Area, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer, LabelList } from 'recharts';
 import SalesOverlay from './SalesOverlay';
@@ -21,6 +21,13 @@ import {
 } from '@/lib/sales/dashboardRentalClassification';
 import { adminUpdateBookingDate, normalizeUuid } from '@/lib/sales/adminBookingDate';
 import AdminBookingDateControl from './AdminBookingDateControl';
+import {
+  clearSalesExcelCache,
+  getSalesExcelMemoryCache,
+  readSalesExcelDeviceCache,
+  writeSalesExcelCache,
+} from '@/lib/sales/salesExcelDashboardCache';
+import { appAlert } from '@/lib/ui/appDialog';
 
 const getTodayDateStr = () => {
   const d = new Date();
@@ -30,18 +37,29 @@ const getTodayDateStr = () => {
   return `${year}-${month}-${day}`;
 };
 
-export default function SalesDashboardExcelStyle({ project, onViewDefects, isActive = true, dataRevision = 0, isAdmin = false }: { project?: { name?: string | null } | null; onViewDefects?: (plot: any) => void; isActive?: boolean; dataRevision?: number; isAdmin?: boolean }) {
+export default function SalesDashboardExcelStyle({ project, onViewDefects, isActive = true, dataRevision = 0, isAdmin = false, cacheUserScope }: { project?: { name?: string | null } | null; onViewDefects?: (plot: any) => void; isActive?: boolean; dataRevision?: number; isAdmin?: boolean; cacheUserScope?: string }) {
   const projectName = project?.name ?? null;
   const workspaceMode = useSalesWorkspaceMode();
   const canonicalData = workspaceMode === 'central';
+  const initialCache = useMemo(
+    () => getSalesExcelMemoryCache(cacheUserScope, workspaceMode, projectName),
+    // Evaluate once on mount for zero-flash hydration
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
   const [identityRevision, setIdentityRevision] = useState(0);
   const mountedRef = useRef(false);
   const activeRef = useRef(false);
-  const requestRef = useRef<{ projectName: string | null; revision: number; mode: string; loadedAt: number | null; failed: boolean } | null>(null);
-  const [loading, setLoading] = useState(true);
+  const hasVisibleDataRef = useRef<boolean>(Boolean(initialCache && initialCache.data.plots.length > 0));
+  const requestRef = useRef<{ projectName: string | null; revision: number; retry: number; mode: string; loadedAt: number | null; failed: boolean } | null>(null);
+  const [loading, setLoading] = useState<boolean>(() => !hasVisibleDataRef.current);
+  const [isRevalidating, setIsRevalidating] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(() => initialCache?.updatedAt ?? null);
   const [loadError, setLoadError] = useState(false);
   const [retryRevision, setRetryRevision] = useState(0);
-  const [data, setData] = useState<any>({ plots: [], sales: [], fallbackSales: [], leads: [], rentalContracts: [], projects: [], houseTypes: [], evidence: [] });
+  const [data, setData] = useState<any>(() =>
+    initialCache?.data ?? { plots: [], sales: [], fallbackSales: [], leads: [], rentalContracts: [], projects: [], houseTypes: [], evidence: [] }
+  );
   
   const [selectedDateStr, setSelectedDateStr] = useState<string>(getTodayDateStr);
   const [userSelectedDate, setUserSelectedDate] = useState(false);
@@ -98,7 +116,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
       setRetryRevision(n => n + 1);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'กรุณาลองใหม่';
-      alert(`บันทึกวันที่จองไม่สำเร็จ: ${msg}`);
+      appAlert(`บันทึกวันที่จองไม่สำเร็จ: ${msg}`);
     } finally {
       setSavingBookingKeys(prev => prev.filter(k => k !== itemKey));
     }
@@ -121,6 +139,9 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
     if (!canonicalData) return;
     return excelReportApi.watchIdentity(() => {
       requestRef.current = null;
+      hasVisibleDataRef.current = false;
+      setLastSyncedAt(null);
+      void clearSalesExcelCache();
       setData({ plots: [], sales: [], fallbackSales: [], leads: [], projects: [], houseTypes: [], evidence: [] });
       setIdentityRevision(value => value + 1);
     });
@@ -151,16 +172,39 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
     const previousRequest = requestRef.current;
     if (previousRequest && previousRequest.projectName === projectName && previousRequest.mode === workspaceMode && !previousRequest.failed
       && previousRequest.revision === dataRevision
+      && previousRequest.retry === retryRevision
       && (wasActive || previousRequest.loadedAt === null)
       && (previousRequest.loadedAt === null || Date.now() - previousRequest.loadedAt < 30_000)) return;
-    const request = { projectName, revision: dataRevision, mode: workspaceMode, loadedAt: null as number | null, failed: false };
+    const request = { projectName, revision: dataRevision, retry: retryRevision, mode: workspaceMode, loadedAt: null as number | null, failed: false };
     requestRef.current = request;
     const isCurrentRequest = () => mountedRef.current && requestRef.current === request;
     const fetchAllData = async () => {
-      setLoading(true);
+      let hasCachedData = hasVisibleDataRef.current && workspaceMode !== 'blocked';
+
+      // Hydrate from per-device IndexedDB cache immediately on cold load / F5 (only when cacheUserScope is active)
+      if (!hasCachedData && cacheUserScope && workspaceMode !== 'blocked') {
+        const deviceCached = await readSalesExcelDeviceCache(cacheUserScope, workspaceMode, projectName);
+        if (!isCurrentRequest()) return;
+        if (deviceCached && deviceCached.data.plots.length > 0) {
+          hasCachedData = true;
+          hasVisibleDataRef.current = true;
+          setData(deviceCached.data);
+          setLastSyncedAt(deviceCached.updatedAt);
+          setLoading(false);
+        }
+      }
+
+      if (hasCachedData && cacheUserScope) {
+        setIsRevalidating(true);
+      } else {
+        setLoading(true);
+      }
       setLoadError(false);
       try {
-        if (workspaceMode === 'blocked') throw new Error('ระบบลูกค้ายังไม่พร้อมใช้งาน');
+        if (workspaceMode === 'blocked') {
+          hasVisibleDataRef.current = false;
+          throw new Error('ระบบลูกค้ายังไม่พร้อมใช้งาน');
+        }
         if (canonicalData) {
           const catalog = async <T,>(query: PromiseLike<{ data: T | null; error: unknown }>): Promise<T> => {
             const result = await query;
@@ -181,9 +225,15 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                 ? forecasts.get(sale.saleId) : sale.expectedTransferDate ?? null }));
           });
           if (new Set(sales.map(sale => sale.saleId)).size !== sales.length) throw new Error('รายการจองซ้ำ');
+          const nextCanonicalPayload = { plots, sales, fallbackSales: [], leads: [], projects, houseTypes,
+            evidence: report.projects.map(project => project.evidence), canonical: true };
           request.loadedAt = Date.now();
-          setData({ plots, sales, fallbackSales: [], leads: [], projects, houseTypes,
-            evidence: report.projects.map(project => project.evidence), canonical: true });
+          hasVisibleDataRef.current = plots.length > 0;
+          setData(nextCanonicalPayload);
+          const saved = await writeSalesExcelCache(cacheUserScope, workspaceMode, projectName, nextCanonicalPayload);
+          if (isCurrentRequest()) {
+            setLastSyncedAt(saved?.updatedAt ?? request.loadedAt);
+          }
           return;
         }
         const [pData, hTypeData, projList, lData, rContracts] = await Promise.all([
@@ -467,8 +517,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
         });
 
         if (isCurrentRequest()) {
-          request.loadedAt = Date.now();
-          setData({
+          const nextPayload = {
             plots: pData || [],
             sales: allSalesRows,
             fallbackSales: fallbackSales,
@@ -477,22 +526,34 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
             projects: projList || [],
             houseTypes: hTypeData || [],
             evidence: allEvidence
-          });
+          };
+          request.loadedAt = Date.now();
+          hasVisibleDataRef.current = (pData || []).length > 0;
+          setData(nextPayload);
+          const saved = await writeSalesExcelCache(cacheUserScope, workspaceMode, projectName, nextPayload);
+          if (isCurrentRequest()) {
+            setLastSyncedAt(saved?.updatedAt ?? request.loadedAt);
+          }
         }
 
       } catch (err) {
         if (isCurrentRequest()) {
           request.failed = true;
-          setLoadError(true);
+          if (!hasVisibleDataRef.current || workspaceMode === 'blocked') {
+            setLoadError(true);
+          }
         }
         console.error("Dashboard error:", err);
       } finally {
-        if (isCurrentRequest()) setLoading(false);
+        if (isCurrentRequest()) {
+          setLoading(false);
+          setIsRevalidating(false);
+        }
       }
     };
 
     fetchAllData();
-  }, [isActive, projectName, dataRevision, retryRevision, canonicalData, workspaceMode, identityRevision]);
+  }, [isActive, projectName, dataRevision, retryRevision, canonicalData, workspaceMode, identityRevision, cacheUserScope]);
 
   const metrics = useMemo(() => {
     if (!data.plots.length) return null;
@@ -2019,6 +2080,31 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                 className="bg-transparent border-none text-sm font-bold text-gray-800 focus:ring-0 cursor-pointer outline-none"
               />
             </div>
+
+            {/* Background Sync Indicator & Manual Refresh */}
+            {cacheUserScope && (
+              <div className="flex items-center gap-1.5">
+                {isRevalidating ? (
+                  <span className="px-2.5 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-[11px] font-bold flex items-center gap-1">
+                    <RefreshCw size={11} className="animate-spin" /> กำลังซิงค์...
+                  </span>
+                ) : lastSyncedAt ? (
+                  <span className="text-[11px] font-bold text-slate-400 hidden xl:inline">
+                    อัปเดต {new Date(lastSyncedAt).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })} น.
+                  </span>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setRetryRevision(n => n + 1)}
+                  disabled={isRevalidating}
+                  className="p-2 rounded-xl bg-gray-50 hover:bg-blue-50 border border-gray-200 text-gray-500 hover:text-blue-700 transition-colors cursor-pointer disabled:opacity-50"
+                  title="รีเฟรชข้อมูลล่าสุดจากเซิร์ฟเวอร์"
+                  aria-label="รีเฟรชข้อมูลล่าสุดจากเซิร์ฟเวอร์"
+                >
+                  <RefreshCw size={15} className={isRevalidating ? 'animate-spin text-blue-600' : ''} />
+                </button>
+              </div>
+            )}
           </div>
         </div>
 

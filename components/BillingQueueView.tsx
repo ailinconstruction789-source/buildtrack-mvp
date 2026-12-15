@@ -3,6 +3,7 @@ import { supabase } from '@/lib/supabase';
 import { FileText, Loader2, CheckCircle, Clock, X, DollarSign, Activity, FileSpreadsheet, Search, Printer } from 'lucide-react';
 import { constructionQueueBillingPartition } from '@/lib/constructionQueue';
 import { formatRoadblockActionLabel, formatTaskUpdateDisplayText } from '@/lib/foremanDuty';
+import { appAlert } from '@/lib/ui/appDialog';
 
 interface BillingQueueViewProps {
   billingData: any[];
@@ -79,7 +80,7 @@ const BillingQueueView = ({ billingData, setBillingData, loading, onRefresh, all
     e.preventDefault();
     if (billingInFlight.current) return;
     if (!selectedTask || !billingRef.trim()) {
-      showToast ? showToast('กรุณากรอกเลขที่เอกสาร', 'error') : alert('กรุณากรอกเลขที่เอกสาร');
+      showToast ? showToast('กรุณากรอกเลขที่เอกสาร', 'error') : appAlert('กรุณากรอกเลขที่เอกสาร');
       return;
     }
 
@@ -105,7 +106,7 @@ const BillingQueueView = ({ billingData, setBillingData, loading, onRefresh, all
       }
       if (!mounted.current) return;
 
-      showToast ? showToast('บันทึกการตั้งเบิกเรียบร้อย', 'success') : alert('บันทึกสำเร็จ');
+      showToast ? showToast('บันทึกการตั้งเบิกเรียบร้อย', 'success') : appAlert('บันทึกสำเร็จ');
       if (billingModalVersion.current === modalVersion) {
         closeBillingModal();
         setSelectedTask(null);
@@ -114,7 +115,7 @@ const BillingQueueView = ({ billingData, setBillingData, loading, onRefresh, all
     } catch (err: any) {
       if (!mounted.current) return;
       console.error(err);
-      showAlert ? showAlert('ข้อผิดพลาด', 'ไม่สามารถบันทึกได้: ' + err.message) : alert('Error: ' + err.message);
+      showAlert ? showAlert('ข้อผิดพลาด', 'ไม่สามารถบันทึกได้: ' + err.message) : appAlert('Error: ' + err.message);
     } finally {
       billingInFlight.current = false;
       if (mounted.current) setProcessingId(null);

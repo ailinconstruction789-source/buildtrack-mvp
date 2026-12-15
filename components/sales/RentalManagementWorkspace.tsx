@@ -62,6 +62,16 @@ import CancelRentalBookingModal from './CancelRentalBookingModal';
 import { canEditSalesRole } from '@/lib/sales/leadStage';
 import { isAdminWriteRole } from '@/lib/sales/rentalTxClient';
 import { subscribeToSalesSync } from '@/lib/sales/salesSyncBroadcast';
+import { getDeviceSwrMemory, readDeviceSwrCache, writeDeviceSwrCache } from '@/lib/cache/deviceSwrCache';
+import { appAlert } from '@/lib/ui/appDialog';
+
+interface RentalWorkspaceCachePayload {
+  contracts: RentalContract[];
+  pendingContractsByLeadId: Record<string, RentalContract>;
+  orphanPendingContracts: RentalContract[];
+  bookedLeads: Lead[];
+  overdueMap: Record<string, number>;
+}
 
 export interface RentalInceptionDetailModalProps {
   isOpen: boolean;
@@ -328,6 +338,7 @@ interface RentalManagementWorkspaceProps {
   plots?: any[];
   user?: any;
   selectedProjectName?: string;
+  cacheUserScope?: string;
   onNavigateToAnalytics?: () => void;
   onNavigateToAlerts?: () => void;
 }
@@ -337,24 +348,32 @@ export default function RentalManagementWorkspace({
   plots = [],
   user,
   selectedProjectName,
+  cacheUserScope,
   onNavigateToAnalytics,
   onNavigateToAlerts
 }: RentalManagementWorkspaceProps) {
-  const [contracts, setContracts] = useState<RentalContract[]>([]);
-  const [pendingContractsByLeadId, setPendingContractsByLeadId] = useState<Record<string, RentalContract>>({});
-  const [orphanPendingContracts, setOrphanPendingContracts] = useState<RentalContract[]>([]);
-  const [bookedLeads, setBookedLeads] = useState<Lead[]>([]);
+  const effectiveCacheScope = cacheUserScope ?? String(user?.authUserId || user?.id || user?.username || '');
+  const initialProject = selectedProjectName || 'all';
+  const initialRentalWsCache = useMemo(
+    () => (effectiveCacheScope ? getDeviceSwrMemory<RentalWorkspaceCachePayload>('rental_workspace', effectiveCacheScope, initialProject) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const [contracts, setContracts] = useState<RentalContract[]>(() => initialRentalWsCache?.data.contracts ?? []);
+  const [pendingContractsByLeadId, setPendingContractsByLeadId] = useState<Record<string, RentalContract>>(() => initialRentalWsCache?.data.pendingContractsByLeadId ?? {});
+  const [orphanPendingContracts, setOrphanPendingContracts] = useState<RentalContract[]>(() => initialRentalWsCache?.data.orphanPendingContracts ?? []);
+  const [bookedLeads, setBookedLeads] = useState<Lead[]>(() => initialRentalWsCache?.data.bookedLeads ?? []);
   const [cancelRentalTarget, setCancelRentalTarget] = useState<Record<string, any> | null>(null);
   const cancellingLeadId = cancelRentalTarget ? String(cancelRentalTarget.leadId || cancelRentalTarget.id || '') : null;
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedProject, setSelectedProject] = useState<string>(selectedProjectName || 'all');
+  const [selectedProject, setSelectedProject] = useState<string>(initialProject);
   const [statusFilter, setStatusFilter] = useState<'all' | 'Active' | 'PendingContract' | 'expiring' | 'overdue' | 'ConvertedToBuy' | 'MovedOut' | 'Cancelled'>('all');
   const [programFilter, setProgramFilter] = useState<'all' | RentalProgramType>('all');
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
 
   // Overdue payment map by plot_id or contract_id
-  const [overdueMap, setOverdueMap] = useState<Record<string, number>>({});
+  const [overdueMap, setOverdueMap] = useState<Record<string, number>>(() => initialRentalWsCache?.data.overdueMap ?? {});
 
   // Modals state
   const [contractModal, setContractModal] = useState<{
@@ -428,9 +447,10 @@ export default function RentalManagementWorkspace({
   const canWriteSales = canEditSalesRole(user?.role);
   const isAdmin = isAdminWriteRole(user?.role);
 
-  // Fetch all rental contracts and overdue payments
-  const fetchContractsData = useCallback(async () => {
-    setLoading(true);
+  // Fetch all rental contracts and overdue payments (with Memory + IndexedDB SWR cache)
+  const fetchContractsData = useCallback(async (background?: unknown) => {
+    const isBackground = background === true;
+    if (!isBackground) setLoading(true);
     try {
       // 1. Fetch contracts
       let query = supabase.from('rental_contracts').select('*').order('created_at', { ascending: false });
@@ -475,6 +495,8 @@ export default function RentalManagementWorkspace({
       setOverdueMap(ovMap);
 
       // 3. Fetch rental booking leads (PendingContract) classified via shared dealClassification helper
+      let nextBookedLeads: Lead[] = [];
+      let nextOrphans: RentalContract[] = pendingRows;
       try {
         let bookedLeadsQuery = supabase
           .from('leads')
@@ -498,13 +520,24 @@ export default function RentalManagementWorkspace({
           return classifySalesDeal(l).isRentalPending;
         });
         const pendingLeadIds = new Set(pendingList.map((l: any) => l.id).filter(Boolean));
-        const orphans = pendingRows.filter((c: any) => !c.lead_id || !pendingLeadIds.has(c.lead_id));
-        setBookedLeads(pendingList as Lead[]);
-        setOrphanPendingContracts(orphans);
+        nextBookedLeads = pendingList as Lead[];
+        nextOrphans = pendingRows.filter((c: any) => !c.lead_id || !pendingLeadIds.has(c.lead_id));
+        setBookedLeads(nextBookedLeads);
+        setOrphanPendingContracts(nextOrphans);
       } catch (leadErr) {
         console.warn('Could not fetch booked rental leads:', leadErr);
         setBookedLeads([]);
         setOrphanPendingContracts(pendingRows);
+      }
+
+      if (effectiveCacheScope) {
+        await writeDeviceSwrCache<RentalWorkspaceCachePayload>('rental_workspace', effectiveCacheScope, selectedProject, {
+          contracts: nonPendingRows,
+          pendingContractsByLeadId: pendingByLead,
+          orphanPendingContracts: nextOrphans,
+          bookedLeads: nextBookedLeads,
+          overdueMap: ovMap,
+        });
       }
 
     } catch (err) {
@@ -512,21 +545,37 @@ export default function RentalManagementWorkspace({
     } finally {
       setLoading(false);
     }
-  }, [selectedProject]);
+  }, [selectedProject, effectiveCacheScope]);
 
   useEffect(() => {
-    fetchContractsData();
-  }, [fetchContractsData]);
+    let cancelled = false;
+    void (async () => {
+      if (effectiveCacheScope) {
+        const cached = await readDeviceSwrCache<RentalWorkspaceCachePayload>('rental_workspace', effectiveCacheScope, selectedProject);
+        if (!cancelled && cached) {
+          setContracts(cached.data.contracts);
+          setPendingContractsByLeadId(cached.data.pendingContractsByLeadId);
+          setOrphanPendingContracts(cached.data.orphanPendingContracts);
+          setBookedLeads(cached.data.bookedLeads);
+          setOverdueMap(cached.data.overdueMap);
+          void fetchContractsData(true);
+          return;
+        }
+      }
+      if (!cancelled) void fetchContractsData(false);
+    })();
+    return () => { cancelled = true; };
+  }, [fetchContractsData, effectiveCacheScope, selectedProject]);
 
   useEffect(() => {
     return subscribeToSalesSync(() => {
-      fetchContractsData();
+      void fetchContractsData(true);
     });
   }, [fetchContractsData]);
 
   const handleCancelPendingRental = useCallback((item: RentalWorkspaceItem) => {
     if (!canWriteSales) {
-      alert('บัญชีของคุณมีสิทธิ์ดูข้อมูลอย่างเดียว ไม่สามารถยกเลิกการจองเช่าได้');
+      appAlert('บัญชีของคุณมีสิทธิ์ดูข้อมูลอย่างเดียว ไม่สามารถยกเลิกการจองเช่าได้');
       return;
     }
     const targetLeadId = item.lead_id || item.rawLead?.id;
@@ -1916,7 +1965,7 @@ export default function RentalManagementWorkspace({
             await fetchContractsData();
           }
           if (result.message) {
-            alert(result.message);
+            appAlert(result.message);
           }
         }}
         onReloadRequired={async () => {

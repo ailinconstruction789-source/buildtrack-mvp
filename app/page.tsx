@@ -55,7 +55,19 @@ const ExecutiveAnalytics = dynamic(() => import('@/components/ExecutiveAnalytics
 const MasterGanttChart = dynamic(() => import('@/components/MasterGanttChart'));
 const PlannerScoringDashboard = dynamic(() => import('@/components/PlannerScoringDashboard'));
 const ForemanWorkspaceView = dynamic(() => import('@/components/ForemanWorkspaceView'));
+const ContractorManagement = dynamic(() => import('@/components/contractors/ContractorManagement'));
 import type { ForemanCalendarPopupReturnState } from '@/components/ForemanInspectionCalendar';
+import { clearAllDeviceCaches } from '@/lib/cache/deviceSwrCache';
+import { appConfirm, appPrompt } from '@/lib/ui/appDialog';
+import { ChristmasSantaHat } from '@/components/ui/ChristmasLoginDecorations';
+import {
+  ChristmasHeaderGreetingPill,
+  ChristmasMobileGreetingBar,
+  ChristmasWorkspaceSnowOverlay,
+  ChristmasWorkspaceTopBar,
+  useChristmasSnowPreference,
+} from '@/components/ui/ChristmasWorkspaceDecorations';
+import { NEW_YEAR_WORK_GREETINGS, pickRandomNewYearGreeting } from '@/lib/ui/seasonalTheme';
 const SalesKanban = dynamic(() => import('@/components/sales/SalesKanban'));
 const SalesDashboardExcelStyle = dynamic(() => import('@/components/sales/SalesDashboardExcelStyle'));
 const DailyVisitsScheduleView = dynamic(() => import('@/components/sales/DailyVisitsScheduleView'));
@@ -91,7 +103,7 @@ import {
   LayoutDashboard, Map as MapIcon, Truck, ChevronRight, ClipboardList, Loader2,
   Send, Camera, CheckCircle, XCircle, UserCog, X, Maximize2, HardHat, PlusCircle, Settings, Building, FolderOpen, Users, Trash2, Search, Filter, LogOut, AlertTriangle, Eraser, Grid, Paintbrush, Clock, SortAsc,
   UserPlus, Phone, CalendarDays, Wrench, FileSpreadsheet, Bell, CalendarClock, TrendingUp, AlertCircle, BarChartHorizontal, Save, Calendar, Smartphone, Monitor, ZoomIn, ZoomOut,
-  PieChart, Home, Activity, Download, Copy, Pickaxe, ShieldAlert, Printer, CheckSquare, Square, ImageIcon, Tag, Hammer, UserCheck, DollarSign, ArrowLeft, Key, Ban, Edit2, Check, Plus, Upload, Calculator, ChevronDown, ChevronUp, Lightbulb, Building2, Gift, Award, MessageSquare, RefreshCw, User
+  PieChart, Home, Activity, Download, Copy, Pickaxe, ShieldAlert, Printer, CheckSquare, Square, ImageIcon, Tag, Hammer, UserCheck, DollarSign, ArrowLeft, Key, Ban, Edit2, Check, Plus, Upload, Calculator, ChevronDown, ChevronUp, Lightbulb, Building2, Gift, Award, MessageSquare, RefreshCw, User, Snowflake
 } from 'lucide-react';
 
 // 🌟 ฟังก์ชันบีบอัดรูปภาพ Native — อยู่นอก component เพื่อไม่ให้ถูกสร้างใหม่ทุก render 🌟
@@ -272,26 +284,35 @@ export default function ConstructionApp() {
   viewRef.current = view;
 
   const setView = useCallback((newView: any) => {
+    const proceed = () => {
+      if (newView === 'sales-dashboard-excel') setHasOpenedSalesDashboard(true);
+      if (newView === 'global-feed' || newView === 'daily-activities') {
+        setSelectedProject(null);
+      }
+      if (newView === 'project-detail') {
+        setViewInternal(newView); // No skeleton for map visualizer
+        return;
+      }
+      setLoadingView(newView);
+      setTimeout(() => {
+        setViewInternal(newView);
+        setLoadingView(null);
+      }, 100);
+    };
+
     if (viewRef.current === 'admin-demo-projects') {
       if (newView === 'admin-demo-projects') return;
-      if (demoDirtyRef.current && typeof window !== 'undefined' && !window.confirm('ผังยังไม่ได้บันทึก ต้องการออกและทิ้งการแก้ไขหรือไม่?')) {
+      if (demoDirtyRef.current) {
+        void appConfirm('ผังยังไม่ได้บันทึก ต้องการออกและทิ้งการแก้ไขหรือไม่?').then((ok) => {
+          if (!ok) return;
+          demoDirtyRef.current = false;
+          proceed();
+        });
         return;
       }
       demoDirtyRef.current = false;
     }
-    if (newView === 'sales-dashboard-excel') setHasOpenedSalesDashboard(true);
-    if (newView === 'global-feed' || newView === 'daily-activities') {
-      setSelectedProject(null);
-    }
-    if (newView === 'project-detail') {
-      setViewInternal(newView); // No skeleton for map visualizer
-      return;
-    }
-    setLoadingView(newView);
-    setTimeout(() => {
-      setViewInternal(newView);
-      setLoadingView(null);
-    }, 100);
+    proceed();
   }, []);
   const [taskReturnView, setTaskReturnView] = useState('house-detail');
   const [defectReturnView, setDefectReturnView] = useState('dashboard');
@@ -339,10 +360,25 @@ export default function ConstructionApp() {
   const [confirmDialog, setConfirmDialog] = useState<any>({ isOpen: false, title: '', message: '', onConfirm: null, isDestructive: true });
   const [errorDialog, setErrorDialog] = useState<any>({ isOpen: false, title: '', message: '' });
 
-  const [toastConfig, setToastConfig] = useState<{message: string, type: 'success'|'error', visible: boolean}>({ message: '', type: 'success', visible: false });
-  const showToast = useCallback((message: string, type: 'success'|'error' = 'success') => {
+  const [toastConfig, setToastConfig] = useState<{message: string, type: 'success'|'error'|'festive', visible: boolean}>({ message: '', type: 'success', visible: false });
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToastConfig(prev => ({ ...prev, visible: false }));
+  }, []);
+  const showToast = useCallback((message: string, type: 'success'|'error'|'festive' = 'success', durationMs?: number) => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
     setToastConfig({ message, type, visible: true });
-    setTimeout(() => setToastConfig(prev => ({ ...prev, visible: false })), 4000);
+    const timeout = durationMs ?? (type === 'festive' ? 6000 : 4000);
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
+      setToastConfig(prev => ({ ...prev, visible: false }));
+    }, timeout);
   }, []);
 
   // 🌟 State สำหรับ Popup Upload
@@ -414,6 +450,7 @@ export default function ConstructionApp() {
   // Extracted: [notifications,
   const [showNotifs, setShowNotifs] = useState(false);
   const [houseReturnView, setHouseReturnView] = useState<string>('');
+  const [transferMatrixState, setTransferMatrixState] = useState<any>(null);
   // Extracted: [contractors,
 
   const [inputText, setInputText] = useState('');
@@ -618,9 +655,6 @@ export default function ConstructionApp() {
   const [newProjectName, setNewProjectName] = useState('');
   const [batchPlots, setBatchPlots] = useState([{ id: '', house_type_id: '', foreman_name: '' }]);
   const [newUser, setNewUser] = useState({ name: '', role: 'Foreman' });
-  const [newContractor, setNewContractor] = useState({ name: '', phone: '' });
-  const [editingContractorId, setEditingContractorId] = useState<any>(null);
-  const [editingContractor, setEditingContractor] = useState({ name: '', phone: '' });
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [searchPlot, setSearchPlot] = useState('');
@@ -884,6 +918,7 @@ export default function ConstructionApp() {
           await supabase.auth.signOut();
           setLoggedInUser(null);
           localStorage.removeItem('buildtrack_last_active');
+          void clearAllDeviceCaches();
         }
       } catch (err) {
         console.warn('Session check warning:', err);
@@ -924,6 +959,7 @@ export default function ConstructionApp() {
         await supabase.auth.signOut();
         setLoggedInUser(null);
         localStorage.removeItem('buildtrack_last_active');
+        void clearAllDeviceCaches();
         showAlert('เซสชันหมดอายุ', 'เนื่องจากไม่ได้ใช้งานเกิน 24 ชั่วโมง กรุณาล็อกอินใหม่ครับ 🔒');
       }
     }, 60000);
@@ -1042,11 +1078,36 @@ export default function ConstructionApp() {
   // 4. HANDLERS
   // ==========================================
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const pendingChristmasGreetingRef = useRef(false);
+  const {
+    isChristmas: isChristmasTheme,
+    snowEnabled: christmasSnowEnabled,
+    toggleSnow: toggleChristmasSnow,
+  } = useChristmasSnowPreference();
+  const [headerNewYearGreeting, setHeaderNewYearGreeting] = useState<string>(NEW_YEAR_WORK_GREETINGS[0]);
+  const [mobileGreetingDismissed, setMobileGreetingDismissed] = useState(false);
+
+  useEffect(() => {
+    if (!isChristmasTheme) return;
+    setHeaderNewYearGreeting((prev) => pickRandomNewYearGreeting(prev));
+  }, [isChristmasTheme]);
+
+  useEffect(() => {
+    if (!pendingChristmasGreetingRef.current || !loggedInUser?.username) return;
+    pendingChristmasGreetingRef.current = false;
+    if (isChristmasTheme) {
+      const greeting = pickRandomNewYearGreeting();
+      setHeaderNewYearGreeting(greeting);
+      setMobileGreetingDismissed(false);
+      showToast(`🎄 ยินดีต้อนรับคุณ ${loggedInUser.username}!\n${greeting}`, 'festive', 6500);
+    }
+  }, [loggedInUser?.username, isChristmasTheme, showToast]);
 
   const handleLogin = async () => {
     if (logoutPendingRef.current || isLoggingIn) return;
     if (LEGACY_AUTHORIZATION_CUTOVER_ENABLED) {
       if (!loginData.username || !/^\d{4}$/.test(loginData.pin)) return;
+      pendingChristmasGreetingRef.current = true;
       const request = trustedSession.login(loginData.username, loginData.pin);
       logoutLockedRef.current = false;
       setLogoutLocked(false);
@@ -1054,6 +1115,7 @@ export default function ConstructionApp() {
       return;
     }
     if (!loginData.username || !loginData.pin) return;
+    pendingChristmasGreetingRef.current = true;
     const ticket = ++legacyAuthEpoch.current;
     setIsLoggingIn(true);
     try {
@@ -1178,7 +1240,7 @@ export default function ConstructionApp() {
     // Check if current house type already has tasks
     const existingTasks = taskTemplates.filter((t:any) => t.house_type_id === editingTaskHouseId);
     if (existingTasks.length > 0) {
-      if (!confirm('แบบบ้านนี้มีงวดงานอยู่แล้ว การคัดลอกจะเพิ่มต่อท้ายงวดงานที่มีอยู่ ยืนยันดำเนินการต่อหรือไม่?')) return;
+      if (!(await appConfirm('แบบบ้านนี้มีงวดงานอยู่แล้ว การคัดลอกจะเพิ่มต่อท้ายงวดงานที่มีอยู่ ยืนยันดำเนินการต่อหรือไม่?'))) return;
     }
 
     setIsSubmitting(true);
@@ -1424,6 +1486,8 @@ export default function ConstructionApp() {
       logoutPendingRef.current = true;
       logoutLockedRef.current = true;
       legacyAuthEpoch.current++;
+      setTransferMatrixState(null);
+      void clearAllDeviceCaches();
       setLogoutLocked(true);
       setIsLoggingOut(true);
       
@@ -1610,7 +1674,11 @@ export default function ConstructionApp() {
 
   const handleEditUsername = async (id: string, oldUsername: string) => {
     if (!canManageAccounts) return showAlert('ยืนยันสิทธิ์', TRUSTED_AUTH_ERROR);
-    const newUsername = window.prompt(`เปลี่ยนชื่อ ID สำหรับ ${oldUsername}:`, oldUsername);
+    const newUsername = await appPrompt(`เปลี่ยนชื่อ ID สำหรับ ${oldUsername}:`, {
+      title: 'เปลี่ยนชื่อผู้ใช้งาน (ID)',
+      defaultValue: oldUsername,
+      placeholder: 'ระบุชื่อผู้ใช้งานใหม่',
+    });
     if (!newUsername || newUsername.trim() === '' || newUsername.trim() === oldUsername) return;
     
     setIsSubmitting(true);
@@ -1636,7 +1704,10 @@ export default function ConstructionApp() {
 
   const handleEditPassword = async (id: string, username: string) => {
     if (!canManageAccounts) return showAlert('ยืนยันสิทธิ์', TRUSTED_AUTH_ERROR);
-    const newPin = window.prompt(`ตั้งรหัสผ่านใหม่ (PIN 4 หลัก) สำหรับ ${username}:`);
+    const newPin = await appPrompt(`ตั้งรหัสผ่านใหม่ (PIN 4 หลัก) สำหรับ ${username}:`, {
+      title: 'ตั้งรหัสผ่านใหม่ (PIN 4 หลัก)',
+      placeholder: 'ตัวเลข 4 หลัก',
+    });
     if (!newPin) return;
     if (!/^\d{4}$/.test(newPin)) return showAlert('แจ้งเตือน', 'รหัสผ่านต้องเป็นตัวเลข 4 หลักเท่านั้น');
     
@@ -1814,28 +1885,7 @@ export default function ConstructionApp() {
     } catch (e: any) { showAlert('Error', (e as Error).message); } finally { setIsSubmitting(false); }
   };
 
-  const handleAddContractor = async () => {
-    if (!newContractor.name.trim() || !newContractor.phone.trim()) return showAlert('แจ้งเตือน', 'กรุณากรอกข้อมูลช่างให้ครบ'); setIsSubmitting(true);
-    try {
-      await supabase.from('contractors').insert([{ name: newContractor.name.trim(), phone: newContractor.phone.trim() }]);
-      setNewContractor({ name: '', phone: '' }); await fetchAllData(); showToast('เพิ่มรายชื่อช่างใหม่เรียบร้อยแล้ว', "success");
-    } catch (e: any) { showAlert('Error', (e as Error).message); } finally { setIsSubmitting(false); }
-  };
-
-  const handleUpdateContractor = async () => {
-    if (!editingContractorId) return;
-    if (!editingContractor.name.trim() || !editingContractor.phone.trim()) return showAlert('แจ้งเตือน', 'กรุณากรอกข้อมูลช่างให้ครบ'); setIsSubmitting(true);
-    try {
-      await supabase.from('contractors').update({ name: editingContractor.name.trim(), phone: editingContractor.phone.trim() }).eq('id', editingContractorId);
-      setEditingContractorId(null); setEditingContractor({ name: '', phone: '' }); await fetchAllData(); showToast('แก้ไขรายชื่อช่างเรียบร้อยแล้ว', "success");
-    } catch (e: any) { showAlert('Error', (e as Error).message); } finally { setIsSubmitting(false); }
-  };
-
-  const handleDeleteContractor = (id: any, name: any) => {
-    showConfirm('ยืนยันลบ', `ลบรายชื่อช่าง ${name} ออกจากระบบ?`, async () => {
-      try { await supabase.from('contractors').delete().eq('id', id); await fetchAllData(); closeDialog(); } catch (e: any) { showAlert('Error', (e as Error).message); }
-    });
-  };
+  // Contractor CRUD & Contract Issuance is handled cleanly by components/contractors/ContractorManagement.tsx + Server APIs.
 
   const handleAssignContractor = async () => {
     setIsSubmitting(true);
@@ -1931,7 +1981,13 @@ export default function ConstructionApp() {
   // 🌟 ฟังก์ชันลบแปลงบ้าน 🌟
   const handleLegacyProjectComplete = async () => {
     if (!selectedProject) return;
-    const confirmName = window.prompt(`ยืนยันการตั้งค่าให้ทุกแปลงในโครงการ "${selectedProject.name}" เป็น "พร้อมขาย" และปิดงานก่อสร้างทั้งหมด 100% ใช่หรือไม่?\n\nคำเตือน: การกระทำนี้ไม่สามารถย้อนกลับได้ทีละหลายแปลง จะไม่มีการแจ้งเตือนและไม่แสดงใน Live Feed\n\nพิมพ์ชื่อโครงการ "${selectedProject.name}" เพื่อยืนยัน:`);
+    const confirmName = await appPrompt(
+      `ยืนยันการตั้งค่าให้ทุกแปลงในโครงการ "${selectedProject.name}" เป็น "พร้อมขาย" และปิดงานก่อสร้างทั้งหมด 100% ใช่หรือไม่?\n\nคำเตือน: การกระทำนี้ไม่สามารถย้อนกลับได้ทีละหลายแปลง จะไม่มีการแจ้งเตือนและไม่แสดงใน Live Feed\n\nพิมพ์ชื่อโครงการ "${selectedProject.name}" เพื่อยืนยัน:`,
+      {
+        title: 'ยืนยันการปิดงานทั้งโครงการ',
+        placeholder: selectedProject.name,
+      },
+    );
     if (confirmName !== selectedProject.name) {
       if (confirmName !== null) showAlert('แจ้งเตือน', 'ชื่อโครงการไม่ตรงกัน ยกเลิกการทำรายการ');
       return;
@@ -1984,7 +2040,7 @@ export default function ConstructionApp() {
 
   const handleLegacyProjectUndoTransfer = async () => {
     if (!selectedProject) return;
-    if (!window.confirm(`ยืนยันการยกเลิกสถานะ "โอนแล้ว" ของทุกแปลงในโครงการ "${selectedProject.name}" ใช่หรือไม่?`)) return;
+    if (!(await appConfirm(`ยืนยันการยกเลิกสถานะ "โอนแล้ว" ของทุกแปลงในโครงการ "${selectedProject.name}" ใช่หรือไม่?`))) return;
 
     setIsSubmitting(true);
     try {
@@ -3388,10 +3444,10 @@ export default function ConstructionApp() {
                       {/* รายการ Dropdown ที่จะโผล่มาตอนคลิกหรือพิมพ์ */}
                       {assignModal.showDropdown && (
                         <div className="absolute z-[700] w-full mt-2 bg-white border border-slate-200 rounded-xl shadow-2xl max-h-48 overflow-y-auto py-2 animate-in fade-in slide-in-from-top-2 custom-scrollbar">
-                          {contractors.filter(c => c.name.toLowerCase().includes((assignModal.name || '').toLowerCase())).length === 0 ? (
+                          {contractors.filter(c => c.status !== 'inactive' && c.status !== 'pending_contract' && c.name.toLowerCase().includes((assignModal.name || '').toLowerCase())).length === 0 ? (
                             <div className="px-4 py-3 text-sm font-bold text-slate-400 text-center">ไม่พบชื่อช่างที่ค้นหา</div>
                           ) : (
-                            contractors.filter(c => c.name.toLowerCase().includes((assignModal.name || '').toLowerCase())).map(c => (
+                            contractors.filter(c => c.status !== 'inactive' && c.status !== 'pending_contract' && c.name.toLowerCase().includes((assignModal.name || '').toLowerCase())).map(c => (
                               <div
                                 key={c.id}
                                 onClick={() => setAssignModal({ ...assignModal, name: c.name, phone: c.phone, showDropdown: false })}
@@ -3660,6 +3716,51 @@ export default function ConstructionApp() {
 
 
 
+        {/* 🎄 Festive Seasonal Accents (Auto Dec 1 – Jan 5, ultra-lightweight) */}
+        {isChristmasTheme && <ChristmasWorkspaceTopBar />}
+        {isChristmasTheme && christmasSnowEnabled && <ChristmasWorkspaceSnowOverlay />}
+
+        {/* 🔔 Global Toast Banner (Success / Error / Festive Login Greeting) */}
+        {toastConfig.visible && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="global-toast-banner"
+            className="fixed top-4 left-1/2 -translate-x-1/2 z-[9990] w-[calc(100%-1.5rem)] max-w-lg animate-in fade-in slide-in-from-top-3 duration-200 pointer-events-auto"
+          >
+            <div
+              className={`rounded-2xl px-4 py-3.5 shadow-2xl border flex items-start gap-3 backdrop-blur-md ${
+                toastConfig.type === 'festive'
+                  ? 'bg-gradient-to-r from-emerald-900 via-emerald-800 to-rose-800 text-white border-amber-300/60 shadow-emerald-950/30'
+                  : toastConfig.type === 'error'
+                    ? 'bg-rose-600 text-white border-rose-400/50'
+                    : 'bg-slate-900 text-white border-slate-700/80'
+              }`}
+            >
+              <div className="shrink-0 mt-0.5">
+                {toastConfig.type === 'festive' ? (
+                  <span className="text-lg leading-none" aria-hidden="true">🎄</span>
+                ) : toastConfig.type === 'error' ? (
+                  <AlertCircle size={18} className="text-rose-100" />
+                ) : (
+                  <CheckCircle size={18} className="text-emerald-400" />
+                )}
+              </div>
+              <p className="flex-1 min-w-0 text-sm font-bold leading-relaxed whitespace-pre-line break-words">
+                {toastConfig.message.replace(/^🎄\s*/, '')}
+              </p>
+              <button
+                type="button"
+                onClick={dismissToast}
+                aria-label="ปิดการแจ้งเตือน"
+                className="p-1 -mr-1 -mt-0.5 rounded-lg text-white/75 hover:text-white hover:bg-white/15 transition-colors shrink-0"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* 🧭 Left Sidebar (Desktop Only) - ฉบับพับเก็บได้ */}
         {!isMobileLayout && (
           <Sidebar 
@@ -3678,6 +3779,9 @@ export default function ConstructionApp() {
             isStore={isStore}
             isMobilePreview={isMobilePreview}
             setIsMobilePreview={setIsMobilePreview}
+            isChristmas={isChristmasTheme}
+            christmasSnowEnabled={christmasSnowEnabled}
+            onToggleChristmasSnow={toggleChristmasSnow}
           />
         )}
 
@@ -3692,7 +3796,11 @@ export default function ConstructionApp() {
                      <button onClick={() => {
                         if (view === 'project-detail') { setView('dashboard'); setSelectedProject(null); }
                         else if (view === 'house-detail') {
-                          if (houseReturnView) { setView(houseReturnView); setHouseReturnView(''); }
+                          if (houseReturnView) {
+                            if (houseReturnView === 'transfer-tracking-matrix') setSelectedProject(null);
+                            setView(houseReturnView);
+                            setHouseReturnView('');
+                          }
                           else setView('project-detail');
                         }
                         else if (view === 'task-progress') setView(taskReturnView);
@@ -3702,12 +3810,31 @@ export default function ConstructionApp() {
                      </button>
                   ) : (
                     <div className="flex items-center gap-2 cursor-pointer" onClick={() => { setView('dashboard'); setSelectedProject(null); }}>
-                      <div className="bg-blue-600 p-1.5 rounded-lg"><LayoutDashboard size={18} /></div>
+                      <div className="relative bg-blue-600 p-1.5 rounded-lg">
+                        {isChristmasTheme && <ChristmasSantaHat className="w-6 h-5 -top-2.5 -right-2 rotate-[14deg]" />}
+                        <LayoutDashboard size={18} />
+                      </div>
                       <h1 className="font-black text-base sm:text-lg tracking-tighter uppercase italic">BuildTrack</h1>
                     </div>
                   )}
                 </div>
                 <div className="flex items-center gap-2 sm:gap-3">
+                  {isChristmasTheme && (
+                    <button
+                      type="button"
+                      onClick={toggleChristmasSnow}
+                      aria-pressed={christmasSnowEnabled}
+                      aria-label={christmasSnowEnabled ? 'ปิดหิมะคริสต์มาส' : 'เปิดหิมะคริสต์มาส'}
+                      title={christmasSnowEnabled ? 'ปิดหิมะคริสต์มาส' : 'เปิดหิมะคริสต์มาส'}
+                      className={`p-2 rounded-full transition-colors ${
+                        christmasSnowEnabled
+                          ? 'bg-sky-500/25 text-sky-200 ring-1 ring-sky-400/50'
+                          : 'bg-slate-800 text-slate-300 hover:text-sky-200'
+                      }`}
+                    >
+                      <Snowflake size={18} />
+                    </button>
+                  )}
                   <div className="relative">
                     <button onClick={() => setShowNotifs(!showNotifs)} className="relative p-2 bg-slate-800 text-slate-300 rounded-full hover:text-white"><Bell size={18} />{unreadNotifs.length > 0 && <span className="absolute top-0 right-0 w-2.5 h-2.5 sm:w-3 sm:h-3 bg-rose-500 rounded-full border border-slate-900"></span>}</button>
                     {showNotifs && (
@@ -3732,12 +3859,21 @@ export default function ConstructionApp() {
             </header>
           )}
 
+          {/* 🎄 Mobile New Year Greeting Bar (Full text wrap, tap to re-roll, dismissible) */}
+          {isMobileLayout && isChristmasTheme && !mobileGreetingDismissed && (
+            <ChristmasMobileGreetingBar
+              greeting={headerNewYearGreeting}
+              onNextGreeting={() => setHeaderNewYearGreeting((prev) => pickRandomNewYearGreeting(prev))}
+              onDismiss={() => setMobileGreetingDismissed(true)}
+            />
+          )}
+
           {/* 💻 Top Header (Desktop) */}
           {!isMobileLayout && (
             <header className="bg-white border-b border-slate-200 p-3 sm:p-4 shrink-0 shadow-sm z-[100] flex justify-between items-center gap-4 relative">
 
               {/* 👈 BACK BUTTON AREA (Left Side) */}
-              <div className="flex items-center">
+              <div className="flex items-center shrink-0">
                  {view === 'project-detail' && (
                     <button onClick={() => { setView('dashboard'); setSelectedProject(null); }} className="text-sm font-bold text-slate-500 hover:text-blue-600 flex items-center gap-1.5 hover:-translate-x-1 transition-transform">
                        <ArrowLeft size={16}/> BACK TO PROJECTS
@@ -3745,10 +3881,14 @@ export default function ConstructionApp() {
                  )}
                  {view === 'house-detail' && (
                     <button onClick={() => {
-                      if (houseReturnView) { setView(houseReturnView); setHouseReturnView(''); }
+                      if (houseReturnView) {
+                        if (houseReturnView === 'transfer-tracking-matrix') setSelectedProject(null);
+                        setView(houseReturnView);
+                        setHouseReturnView('');
+                      }
                       else setView('project-detail');
                     }} className="text-sm font-bold text-slate-500 hover:text-blue-600 flex items-center gap-1.5 hover:-translate-x-1 transition-transform cursor-pointer">
-                       <ArrowLeft size={16}/> BACK TO {houseReturnView === 'daily-activities' ? 'DAILY ACTIVITIES' : houseReturnView === 'sales-dashboard-excel' ? 'SALES DASHBOARD' : houseReturnView === 'global-feed' ? 'LIVE FEED' : selectedProject?.name || 'PROJECT'}
+                       <ArrowLeft size={16}/> BACK TO {houseReturnView === 'daily-activities' ? 'DAILY ACTIVITIES' : houseReturnView === 'sales-dashboard-excel' ? 'SALES DASHBOARD' : houseReturnView === 'transfer-tracking-matrix' ? 'ตารางติดตามบ้านรอโอน' : houseReturnView === 'global-feed' ? 'LIVE FEED' : selectedProject?.name || 'PROJECT'}
                     </button>
                  )}
                  {view === 'task-progress' && (
@@ -3763,8 +3903,18 @@ export default function ConstructionApp() {
                  )}
               </div>
 
+              {/* 🎄 Center New Year Greeting Pill (Full text, no truncation) */}
+              {isChristmasTheme && (
+                <div className="flex-1 min-w-0 flex justify-center px-2">
+                  <ChristmasHeaderGreetingPill
+                    greeting={headerNewYearGreeting}
+                    onNextGreeting={() => setHeaderNewYearGreeting((prev) => pickRandomNewYearGreeting(prev))}
+                  />
+                </div>
+              )}
+
               {/* 🔔 Notifications & Right Menu */}
-              <div className="flex items-center gap-4 relative">
+              <div className="flex items-center gap-4 relative shrink-0">
                 <div className="relative">
                   <button onClick={() => setShowNotifs(!showNotifs)} className="relative p-2.5 bg-slate-100 text-slate-500 rounded-full hover:text-blue-600 hover:bg-blue-50 transition-colors"><Bell size={20} />{unreadNotifs.length > 0 && <span className="absolute top-0 right-0 w-3.5 h-3.5 bg-rose-500 rounded-full border-2 border-white"></span>}</button>
                   {showNotifs && (
@@ -4390,6 +4540,7 @@ export default function ConstructionApp() {
                   plots={plots}
                   projects={projects}
                   taskTemplates={taskTemplates}
+                  plotTaskAssignments={assignments}
                   allUsers={allUsers}
                   currentUser={loggedInUser}
                   selectedProject={selectedProject}
@@ -4400,6 +4551,7 @@ export default function ConstructionApp() {
                   getPlotOverallStatus={getPlotOverallStatus}
                   houseTypes={houseTypes}
                   plotsActiveToday={plotsActiveToday}
+                  weatherInfo={weatherInfo}
                   setSelectedPlot={setSelectedPlot}
                   setSelectedTask={setSelectedTask}
                   setView={setView}
@@ -4445,6 +4597,7 @@ export default function ConstructionApp() {
                   isOwner={isOwner}
                   isProjectPlanner={isProjectPlanner}
                   currentUserName={loggedInUser?.username || loggedInUser?.name || currentUserRole}
+                  cacheUserScope={String(loggedInUser?.authUserId || loggedInUser?.id || loggedInUser?.username || '')}
                   fetchAllData={fetchAllData}
                   onSelectPlot={(plot: any) => {
                     setSelectedPlot(plot);
@@ -5169,6 +5322,7 @@ export default function ConstructionApp() {
                     isAdmin={isAdmin}
                     isOwner={isOwner}
                     inspectionQueue={inspectionQueue}
+                    cacheUserScope={String(loggedInUser?.authUserId || loggedInUser?.id || loggedInUser?.username || '')}
                   />
                 </div>
               )}
@@ -5372,6 +5526,7 @@ export default function ConstructionApp() {
                   projects={projects}
                   plots={plots}
                   user={loggedInUser}
+                  cacheUserScope={String(loggedInUser?.authUserId || loggedInUser?.id || loggedInUser?.username || '')}
                   onBack={() => { setView('dashboard'); setSelectedProject(null); }}
                   onSelectPlot={(plot: any) => {
                     const foundProj = projects.find((p: any) => p.name === plot.project_name || p.project_name === plot.project_name);
@@ -5389,6 +5544,8 @@ export default function ConstructionApp() {
                   selectedProjectName={selectedProject?.name || 'all'}
                   projects={projects}
                   plots={plots}
+                  user={loggedInUser}
+                  cacheUserScope={String(loggedInUser?.authUserId || loggedInUser?.id || loggedInUser?.username || '')}
                   onBack={() => { setView('dashboard'); setSelectedProject(null); }}
                 />
               )}
@@ -5411,15 +5568,36 @@ export default function ConstructionApp() {
 
               {/* 🏢 View: Sales Summary Table */}
               {view === 'sales-summary-table' && (
-                <SalesSummaryTable />
+                <SalesSummaryTable
+                  cacheUserScope={String(loggedInUser?.authUserId || loggedInUser?.id || loggedInUser?.username || '')}
+                />
               )}
 
               {/* 📊 View: ตารางติดตามบ้านรอโอน (Transfer Tracking Matrix) */}
               {view === 'transfer-tracking-matrix' && (
                 <TransferTrackingMatrixView
                   onBack={() => { setView('dashboard'); setSelectedProject(null); }}
+                  savedState={transferMatrixState}
+                  onSaveState={setTransferMatrixState}
+                  cacheUserScope={String(loggedInUser?.authUserId || loggedInUser?.id || loggedInUser?.username || 'default')}
                   onViewPlot={(p) => {
-                    setSelectedPlot(p);
+                    const rawPlot = p?.rawPlot || p;
+                    const plotId = rawPlot?.id ?? p?.id;
+                    const matchedPlot =
+                      plots.find((item: any) => String(item.id) === String(plotId)) || rawPlot;
+                    const projectName = matchedPlot?.project_name || p?.projectName;
+                    const matchedProject = projects.find(
+                      (proj: any) => proj.name === projectName || proj.project_name === projectName
+                    );
+                    if (matchedProject) {
+                      setSelectedProject(matchedProject);
+                    } else if (projectName && projectName !== '-') {
+                      setSelectedProject({ name: projectName });
+                    }
+                    houseDetailScrollPos.current = 0;
+                    setSelectedPlot(matchedPlot);
+                    setActiveHouseTab('construction');
+                    setHouseReturnView('transfer-tracking-matrix');
                     setView('house-detail');
                   }}
                   initialProjectName="all"
@@ -5434,6 +5612,7 @@ export default function ConstructionApp() {
                     key={JSON.stringify([loggedInUser?.username, loggedInUser?.role])}
                     loadStartupData={loadSalesStartupData}
                     currentUser={loggedInUser}
+                    cacheUserScope={String(loggedInUser?.authUserId || loggedInUser?.id || loggedInUser?.username || '')}
                     projects={projects}
                     plots={plots}
                     initialStage={isSalesStaffRole(loggedInUser?.role) || isSales ? 'active' : 'all'}
@@ -5489,6 +5668,7 @@ export default function ConstructionApp() {
                   <SalesFunnelAnalytics
                     projects={projects}
                     selectedProjectName={selectedProject?.name || 'all'}
+                    cacheUserScope={String(loggedInUser?.authUserId || loggedInUser?.id || loggedInUser?.username || '')}
                   />
                 </div>
               )}
@@ -5522,6 +5702,7 @@ export default function ConstructionApp() {
                   projects={projects}
                   plots={plots}
                   user={loggedInUser}
+                  cacheUserScope={String(loggedInUser?.authUserId || loggedInUser?.id || loggedInUser?.username || '')}
                   selectedProjectName={selectedProject?.name}
                   onNavigateToAnalytics={() => setView('rental-analytics')}
                   onNavigateToAlerts={() => setView('rental-alerts')}
@@ -5565,7 +5746,10 @@ export default function ConstructionApp() {
                     </div>
                   </div>
 
-                  <RentalPortfolioAnalytics projectName={selectedProject?.name || 'all'} />
+                  <RentalPortfolioAnalytics
+                    projectName={selectedProject?.name || 'all'}
+                    cacheUserScope={String(loggedInUser?.authUserId || loggedInUser?.id || loggedInUser?.username || '')}
+                  />
                 </div>
               )}
 
@@ -5608,6 +5792,7 @@ export default function ConstructionApp() {
 
                   <RentalAlertsWidget 
                     projectName={selectedProject?.name || 'all'} 
+                    cacheUserScope={String(loggedInUser?.authUserId || loggedInUser?.id || loggedInUser?.username || '')}
                     onOpenContractAction={(contractId, plotId, leadId) => {
                       setView('rental-contracts');
                     }}
@@ -5767,44 +5952,16 @@ export default function ConstructionApp() {
                   fetchAllData={fetchAllData}
                 />
               )}
-              {view === 'procurement-contractors' && (isAdmin || isProcurement) && (
-                <div className="animate-in slide-in-from-bottom duration-300 max-w-3xl mx-auto mt-4 sm:mt-8 px-4 sm:px-0">
-                  <button onClick={() => { setView('dashboard'); setSelectedProject(null); }} className="mb-4 sm:mb-6 text-xs sm:text-base font-bold text-blue-600 flex items-center gap-1.5">← {isMobileLayout ? 'BACK' : 'BACK TO DASHBOARD'}</button>
-                  <div className="bg-white p-5 sm:p-10 rounded-2xl sm:rounded-[2.5rem] border border-slate-200 shadow-xl">
-                    <h2 className="text-xl sm:text-3xl font-black text-slate-800 uppercase italic tracking-tight mb-6 sm:mb-8 flex items-center gap-2"><Wrench className="text-emerald-500" /> Contractors DB</h2>
-                    <div className="flex flex-col sm:flex-row gap-3 mb-8">
-                      <input type="text" value={newContractor.name} onChange={(e) => setNewContractor({ ...newContractor, name: e.target.value })} placeholder="ชื่อช่างผู้รับเหมา..." className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-emerald-500" />
-                      <input type="text" value={newContractor.phone} onChange={(e) => setNewContractor({ ...newContractor, phone: e.target.value })} placeholder="เบอร์โทรศัพท์..." className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-sm font-bold outline-none focus:border-emerald-500" />
-                      <button onClick={handleAddContractor} disabled={isSubmitting} className="bg-emerald-600 text-white px-6 py-3 rounded-xl font-black shadow-lg hover:bg-emerald-700 flex justify-center items-center gap-2">{isSubmitting ? <Loader2 className="animate-spin" size={18} /> : 'เพิ่มช่าง'}</button>
-                    </div>
-                    <div className="space-y-3">
-                      <h3 className="text-xs sm:text-sm font-black text-slate-500 uppercase tracking-widest mb-4">รายชื่อช่างในระบบ</h3>
-                      {contractors.length === 0 ? <p className="text-sm text-slate-400 italic">ยังไม่มีข้อมูลช่างในระบบ</p> : null}
-                      {contractors.map(c => (
-                        <div key={c.id} className="flex justify-between items-center p-4 bg-slate-50 rounded-xl border border-slate-100">
-                          {editingContractorId === c.id ? (
-                            <div className="flex flex-col sm:flex-row gap-2 w-full">
-                              <input type="text" value={editingContractor.name} onChange={(e) => setEditingContractor({ ...editingContractor, name: e.target.value })} placeholder="ชื่อช่าง..." className="flex-1 bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm font-bold outline-none focus:border-emerald-500" />
-                              <input type="text" value={editingContractor.phone} onChange={(e) => setEditingContractor({ ...editingContractor, phone: e.target.value })} placeholder="เบอร์โทรศัพท์..." className="flex-[0.7] bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm font-bold outline-none focus:border-emerald-500" />
-                              <div className="flex gap-2 justify-end mt-2 sm:mt-0">
-                                <button onClick={handleUpdateContractor} disabled={isSubmitting} className="bg-emerald-600 text-white p-2 rounded-lg hover:bg-emerald-700 shadow-sm"><Check size={16} /></button>
-                                <button onClick={() => setEditingContractorId(null)} className="bg-slate-200 text-slate-600 p-2 rounded-lg hover:bg-slate-300 shadow-sm"><X size={16} /></button>
-                              </div>
-                            </div>
-                          ) : (
-                            <>
-                              <div><span className="font-bold text-slate-700 block text-sm sm:text-base">{c.name}</span><span className="text-xs text-slate-500 flex items-center gap-1"><Phone size={12} /> {c.phone}</span></div>
-                              <div className="flex gap-2">
-                                <button onClick={() => { setEditingContractorId(c.id); setEditingContractor({ name: c.name, phone: c.phone || '' }); }} className="text-slate-400 hover:text-blue-500 p-2 bg-white rounded-lg shadow-sm"><Edit2 size={16} /></button>
-                                <button onClick={() => handleDeleteContractor(c.id, c.name)} className="text-slate-400 hover:text-rose-500 p-2 bg-white rounded-lg shadow-sm"><Trash2 size={16} /></button>
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
+              {view === 'procurement-contractors' && (isAdmin || isProcurement || isOwner) && (
+                <ContractorManagement
+                  projects={projects}
+                  plots={plots}
+                  taskTemplates={taskTemplates}
+                  loggedInUser={loggedInUser}
+                  isMobileLayout={isMobileLayout}
+                  onBackToDashboard={() => { setView('dashboard'); setSelectedProject(null); }}
+                  onGlobalRefresh={async () => { await fetchAllData(); }}
+                />
               )}
 
               {view === 'store-dashboard' && (isStore || isAdmin) && (
@@ -5915,6 +6072,12 @@ export default function ConstructionApp() {
                 <AdminDemoProjects
                   key={loggedInUser?.authUserId || loggedInUser?.id || loggedInUser?.username}
                   isAdmin={isAdmin}
+                  isMobileLayout={isMobileLayout}
+                  currentUserRole={currentUserRole}
+                  referenceProjects={projects}
+                  referencePlots={plots}
+                  houseTypes={houseTypes}
+                  foremenList={foremenList}
                   onDirtyChange={(isDirty) => { demoDirtyRef.current = isDirty; }}
                   onBack={() => { demoDirtyRef.current = false; setView('dashboard'); setSelectedProject(null); }}
                 />
@@ -5963,6 +6126,7 @@ export default function ConstructionApp() {
                   dataRevision={salesDataRevision}
                   isActive={!loadingView && view === 'sales-dashboard-excel'}
                   isAdmin={isAdmin}
+                  cacheUserScope={String(loggedInUser?.authUserId || loggedInUser?.id || loggedInUser?.username || '')}
                   project={null}
                   onViewDefects={(plot: any) => {
                     const foundProj = projects.find((p: any) => p.name === plot.project_name || p.project_name === plot.project_name);
@@ -6035,15 +6199,17 @@ export default function ConstructionApp() {
                   <span className="text-[9px] font-black mt-1">QC</span>
                 </button>
               )}
+              {(isAdmin || isProcurement || isOwner) && (
+                <button onClick={() => setView('procurement-contractors')} className={`flex flex-col items-center p-2 rounded-xl w-16 ${activeView === 'procurement-contractors' ? 'text-emerald-600' : 'text-slate-400 hover:text-slate-600'}`}>
+                  <Wrench size={20} className={activeView === 'procurement-contractors' ? 'fill-emerald-100' : ''} />
+                  <span className="text-[9px] font-black mt-1">ช่าง/สัญญา</span>
+                </button>
+              )}
               {(isAdmin || isProcurement) && (
                 <>
                   <button onClick={() => setView('billing-queue')} className={`flex flex-col items-center p-2 rounded-xl w-16 ${activeView === 'billing-queue' ? 'text-indigo-600' : 'text-slate-400 hover:text-slate-600'}`}>
                     <FileSpreadsheet size={20} className={activeView === 'billing-queue' ? 'fill-indigo-100' : ''} />
                     <span className="text-[9px] font-black mt-1">คิวเบิก</span>
-                  </button>
-                  <button onClick={() => setView('procurement-contractors')} className={`flex flex-col items-center p-2 rounded-xl w-16 ${activeView === 'procurement-contractors' ? 'text-emerald-600' : 'text-slate-400 hover:text-slate-600'}`}>
-                    <Wrench size={20} className={activeView === 'procurement-contractors' ? 'fill-emerald-100' : ''} />
-                    <span className="text-[9px] font-black mt-1">ช่าง</span>
                   </button>
                   <button onClick={() => setView('procurement-dashboard')} className={`flex flex-col items-center p-2 rounded-xl w-16 ${activeView === 'procurement-dashboard' ? 'text-emerald-600' : 'text-slate-400 hover:text-slate-600'}`}>
                     <Users size={20} className={activeView === 'procurement-dashboard' ? 'fill-emerald-100' : ''} />

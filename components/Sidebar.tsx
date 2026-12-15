@@ -1,8 +1,9 @@
 'use client';
 import React, { useState, useEffect } from 'react';
-import { LayoutDashboard, ClipboardList, Home, PieChart, BarChartHorizontal, TrendingUp, Building2, Users, Lightbulb, Grid, Calendar, Activity, ShieldAlert, PlusCircle, MapIcon, Building, DollarSign, Monitor, FileSpreadsheet, Wrench, FolderOpen, Smartphone, ChevronRight, Gift, CalendarDays, FileText, ShieldCheck, Key, User, Award, Target, Clock, HardHat } from 'lucide-react';
+import { LayoutDashboard, ClipboardList, Home, PieChart, BarChartHorizontal, TrendingUp, Building2, Users, Lightbulb, Grid, Calendar, Activity, ShieldAlert, PlusCircle, MapIcon, Building, DollarSign, Monitor, FileSpreadsheet, Wrench, FolderOpen, Smartphone, ChevronRight, Gift, CalendarDays, FileText, ShieldCheck, Key, User, Award, Target, Clock, HardHat, Snowflake } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import Link from 'next/link';
+import { ChristmasSantaHat } from '@/components/ui/ChristmasLoginDecorations';
 
 const Sidebar = React.memo(({
   activeView,
@@ -20,7 +21,10 @@ const Sidebar = React.memo(({
   isStore,
   isMobilePreview,
   setIsMobilePreview,
-  isMobileLayout
+  isMobileLayout,
+  isChristmas,
+  christmasSnowEnabled,
+  onToggleChristmasSnow
 }: any) => {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(true);
   const [todayVisitsCount, setTodayVisitsCount] = useState<number>(0);
@@ -111,7 +115,10 @@ const Sidebar = React.memo(({
 
             <div className={`flex-1 overflow-y-auto dark-scrollbar p-8 pb-4 ${isSidebarCollapsed ? 'px-4' : ''}`}>
               <div className={`flex items-center mb-10 text-white cursor-pointer hover:scale-105 transition-transform shrink-0 ${isSidebarCollapsed ? 'justify-center gap-0' : 'gap-3'}`} onClick={() => { setView('dashboard'); setSelectedProject(null); }}>
-                <div className="bg-blue-600 p-2 rounded-xl shadow-lg shadow-blue-500/50 shrink-0"><LayoutDashboard size={28} /></div>
+                <div className="relative bg-blue-600 p-2 rounded-xl shadow-lg shadow-blue-500/50 shrink-0">
+                  {isChristmas && <ChristmasSantaHat className="w-8 h-6 -top-3 -right-2.5 rotate-[14deg]" />}
+                  <LayoutDashboard size={28} />
+                </div>
                 {!isSidebarCollapsed && <h1 className="font-black text-2xl tracking-tighter uppercase italic">BuildTrack</h1>}
               </div>
 
@@ -424,7 +431,7 @@ const Sidebar = React.memo(({
                   )}
                 </div>
 
-                {(isAdmin || isProcurement || isStore) && (
+                {(isAdmin || isProcurement || isOwner || isStore) && (
                   <div>
                     <p className="text-[10px] font-black uppercase tracking-widest text-slate-500 mb-3 px-2">Management</p>
                     <nav className="space-y-1">
@@ -444,10 +451,12 @@ const Sidebar = React.memo(({
                           <button onClick={() => setView('admin-visualizer')} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeView === 'admin-visualizer' ? 'bg-rose-600 text-white shadow-md' : 'hover:bg-slate-800 hover:text-white'}`}><Monitor size={18} /> ตั้งค่า 2.5D แบบบ้าน</button>
                         </>
                       )}
+                      {(isAdmin || isProcurement || isOwner) && (
+                        <button onClick={() => setView('procurement-contractors')} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeView === 'procurement-contractors' ? 'bg-emerald-600 text-white shadow-md' : 'hover:bg-slate-800 hover:text-white'}`}><Wrench size={18} /> จัดการช่างและสัญญา</button>
+                      )}
                       {(isAdmin || isProcurement) && (
                         <>
                           <button onClick={() => setView('billing-queue')} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeView === 'billing-queue' ? 'bg-indigo-600 text-white shadow-md' : 'hover:bg-slate-800 hover:text-white'}`}><FileSpreadsheet size={18} /> คิวตั้งเบิก (Billing Queue)</button>
-                          <button onClick={() => setView('procurement-contractors')} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeView === 'procurement-contractors' ? 'bg-emerald-600 text-white shadow-md' : 'hover:bg-slate-800 hover:text-white'}`}><Wrench size={18} /> จัดการรายชื่อช่าง</button>
                           <button onClick={() => setView('procurement-dashboard')} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeView === 'procurement-dashboard' ? 'bg-emerald-600 text-white shadow-md' : 'hover:bg-slate-800 hover:text-white'}`}><Users size={18} /> ระบุช่างแบบรวดเร็ว</button>
                         </>
                       )}
@@ -459,10 +468,28 @@ const Sidebar = React.memo(({
                 )}
               </div>
 
-            <div className="p-8 pt-4 mt-auto">
+            <div className={`mt-auto space-y-2 ${isSidebarCollapsed ? 'px-4 pb-6 pt-3' : 'p-8 pt-4'}`}>
+              {isChristmas && onToggleChristmasSnow && (
+                <button
+                  type="button"
+                  onClick={onToggleChristmasSnow}
+                  aria-pressed={Boolean(christmasSnowEnabled)}
+                  title={christmasSnowEnabled ? 'ปิดหิมะคริสต์มาส' : 'เปิดหิมะคริสต์มาส'}
+                  className={`w-full flex items-center justify-center gap-2 p-3 rounded-xl font-bold text-xs transition-colors ${
+                    christmasSnowEnabled
+                      ? 'bg-sky-500/20 text-sky-200 border border-sky-400/40 hover:bg-sky-500/30'
+                      : 'bg-slate-800/80 text-slate-400 hover:text-sky-200 hover:bg-slate-800'
+                  }`}
+                >
+                  <Snowflake size={16} className={christmasSnowEnabled ? 'text-sky-300' : ''} />
+                  {!isSidebarCollapsed && (
+                    <span>{christmasSnowEnabled ? 'หิมะคริสต์มาส: เปิด' : 'หิมะคริสต์มาส: ปิด'}</span>
+                  )}
+                </button>
+              )}
               {isAdmin && (
                 <button onClick={() => setIsMobilePreview(!isMobilePreview)} className="w-full flex items-center justify-center gap-2 p-3 bg-slate-800 rounded-xl font-bold text-xs text-slate-400 hover:text-white hover:bg-slate-700 transition-colors">
-                  <Smartphone size={16} /> จำลองมือถือ (Mobile View)
+                  <Smartphone size={16} /> {!isSidebarCollapsed && 'จำลองมือถือ (Mobile View)'}
                 </button>
               )}
             </div>

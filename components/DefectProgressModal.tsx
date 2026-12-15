@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Send, Image as ImageIcon, Loader2, Calendar, HardHat, Pickaxe } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { appAlert } from '@/lib/ui/appDialog';
 
 export default function DefectProgressModal({ 
     isOpen, 
@@ -53,10 +54,10 @@ export default function DefectProgressModal({
                 contractor_id: contractorId || null
             }).eq('id', defect.id);
             if (error) throw error;
-            alert('บันทึกแผนงานและช่างเรียบร้อยแล้ว');
+            appAlert('บันทึกแผนงานและช่างเรียบร้อยแล้ว');
             onDefectUpdated();
         } catch (e: any) {
-            alert('Error: ' + e.message);
+            appAlert('Error: ' + e.message);
         } finally {
             setIsSavingPlan(false);
         }
@@ -104,7 +105,7 @@ export default function DefectProgressModal({
                 onClose();
             }
         } catch (e: any) {
-            alert('Error updating: ' + e.message);
+            appAlert('Error updating: ' + e.message);
         } finally {
             setIsSubmitting(false);
         }

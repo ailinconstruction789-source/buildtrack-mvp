@@ -67,3 +67,70 @@ body {
 /* Hidden Scrollbar */
 .hidden-scrollbar::-webkit-scrollbar { display: none; }
 .hidden-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+/* Festive Christmas Login Animations */
+@keyframes bt-snow-fall {
+  0% {
+    transform: translate3d(0, -10vh, 0);
+  }
+  50% {
+    transform: translate3d(16px, 50vh, 0);
+  }
+  100% {
+    transform: translate3d(-10px, 108vh, 0);
+  }
+}
+
+@keyframes bt-snow-fall-spin {
+  0% {
+    transform: translate3d(0, -10vh, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(18px, 50vh, 0) rotate(180deg);
+  }
+  100% {
+    transform: translate3d(-12px, 108vh, 0) rotate(360deg);
+  }
+}
+
+@keyframes bt-twinkle {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.88);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+.bt-snowflake {
+  animation-name: bt-snow-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+
+.bt-snowflake-spin {
+  animation-name: bt-snow-fall-spin;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+
+.bt-fairy-bulb {
+  animation: bt-twinkle 2.6s ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bt-snowflake,
+  .bt-snowflake-spin,
+  .bt-fairy-bulb {
+    animation: none !important;
+  }
+  .bt-snowflake,
+  .bt-snowflake-spin {
+    display: none !important;
+  }
+}

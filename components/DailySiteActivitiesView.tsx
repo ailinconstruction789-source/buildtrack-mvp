@@ -37,6 +37,7 @@ import {
   PhotoAuditStatus
 } from '@/lib/photoAudit';
 import { ProjectMap3DColonySim } from './ProjectMap3DColonySim';
+import { appAlert } from '@/lib/ui/appDialog';
 
 export interface DailySiteActivitiesViewProps {
   allUpdatesRecord?: any[];
@@ -45,6 +46,7 @@ export interface DailySiteActivitiesViewProps {
   plots?: any[];
   projects?: any[];
   taskTemplates?: any[];
+  plotTaskAssignments?: any[];
   allUsers?: any[];
   currentUser?: any;
   onSelectPlot?: (plot: any) => void;
@@ -57,6 +59,7 @@ export interface DailySiteActivitiesViewProps {
   getPlotOverallStatus?: (plotId: any) => any;
   houseTypes?: any[];
   plotsActiveToday?: Set<string>;
+  weatherInfo?: any;
   setSelectedPlot?: (plot: any) => void;
   setSelectedTask?: (task: any) => void;
   setView?: (v: string) => void;
@@ -85,6 +88,7 @@ export const DailySiteActivitiesView: React.FC<DailySiteActivitiesViewProps> = (
   plots = [],
   projects = [],
   taskTemplates = [],
+  plotTaskAssignments = [],
   allUsers = [],
   currentUser,
   onSelectPlot,
@@ -97,6 +101,7 @@ export const DailySiteActivitiesView: React.FC<DailySiteActivitiesViewProps> = (
   getPlotOverallStatus,
   houseTypes = [],
   plotsActiveToday = new Set(),
+  weatherInfo,
   setSelectedPlot,
   setSelectedTask,
   setView
@@ -395,7 +400,7 @@ export const DailySiteActivitiesView: React.FC<DailySiteActivitiesViewProps> = (
     }
 
     if (unscanned.length === 0) {
-      alert('รูปภาพทั้งหมดในวันนี้ได้รับการสแกนและตรวจสอบเรียบร้อยแล้ว');
+      appAlert('รูปภาพทั้งหมดในวันนี้ได้รับการสแกนและตรวจสอบเรียบร้อยแล้ว');
       return;
     }
 
@@ -697,10 +702,12 @@ export const DailySiteActivitiesView: React.FC<DailySiteActivitiesViewProps> = (
             getPlotOverallStatus={getPlotOverallStatus}
             plotsActiveToday={plotsActiveToday}
             allUpdatesRecord={allUpdatesRecord}
+            plotTaskAssignments={plotTaskAssignments}
             defects={defects}
             taskTemplates={taskTemplates}
             houseTypes={houseTypes || []}
             selectedDate={selectedDate}
+            weatherInfo={weatherInfo}
             setSelectedPlot={setSelectedPlot || onSelectPlot}
             setSelectedTask={setSelectedTask}
             setView={setView}

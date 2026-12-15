@@ -9,7 +9,7 @@ vi.mock('@/hooks/useSalesStaffOptions', () => ({ useSalesStaffOptions: () => [] 
 vi.mock('../DailyVisitsScheduleView', () => ({ default: () => null }));
 vi.mock('../SalesMap', () => ({ default: ({ onPlotClick, leads }: any) => <><button onClick={() => onPlotClick('plot-1', 'Available')}>Open vacant plot</button><button onClick={() => onPlotClick('plot-1', 'Reserved', leads?.[0])}>Open occupied plot</button></> }));
 vi.mock('../LeadPicker', () => ({ default: ({ onSelectLead }: any) => <button onClick={() => onSelectLead(mocks.chosen)}>Pick fixture lead</button> }));
-vi.mock('../SalesDealStatusModal', () => ({ default: ({ lead, onSaved }: any) => <div data-testid="shared-customer-editor" data-lead-id={lead.leadId || ''} data-sale-id={lead.saleId || ''}><button onClick={() => onSaved('Shared update completed')}>Complete shared update</button></div> }));
+vi.mock('../SalesDealStatusModal', () => ({ default: ({ lead, onSaved }: any) => <div data-testid="shared-customer-editor" data-lead-id={lead.leadId || ''} data-sale-id={lead.saleId || ''}><button onClick={() => onSaved('Shared update completed')}>Complete shared update</button><button onClick={() => onSaved('ยกเลิกการจองและคืนแปลงแล้ว')}>Cancel shared booking</button></div> }));
 vi.mock('../CentralLeadBookingModal', () => ({ default: () => <div>Booking form opened</div> }));
 vi.mock('@/lib/sales/sampleHouseHelper', () => ({
   isSampleHouse: () => false, isPlotEligibleForSampleHouse: () => false,
@@ -107,15 +107,19 @@ describe('Kanban actions target valid deal stages', () => {
     expect(screen.getByTestId('shared-customer-editor')).toHaveAttribute('data-sale-id', 'sale-1');
     expect(mocks.mutation).not.toHaveBeenCalled();
   });
-  it('reloads both customer and sale data after the shared editor saves', async () => {
+  it('reloads both customer and sale data after the shared editor saves and keeps the right panel open with updated data', async () => {
     mocks.read.mockImplementation(async (table: string) => table === 'plots' ? [plot] : table === 'leads' ? [{ ...interested, status: 'Booked' }] : []);
     render(<SalesKanban project={{ name: 'Project A' }} user={{ id: 'U1', role: 'Sales' }} initialTab="list" />);
     fireEvent.click(await screen.findByRole('button', { name: /Edit Profile/ }));
     const reads = mocks.read.mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: 'Complete shared update' }));
     await waitFor(() => expect(mocks.read.mock.calls.length).toBeGreaterThan(reads));
-    expect(screen.queryByTestId('shared-customer-editor')).not.toBeInTheDocument();
+    expect(screen.getByTestId('shared-customer-editor')).toBeInTheDocument();
     expect(window.alert).toHaveBeenCalledWith('Shared update completed');
+
+    // Cancellation releases the plot and closes the right panel
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel shared booking' }));
+    await waitFor(() => expect(screen.queryByTestId('shared-customer-editor')).not.toBeInTheDocument());
   });
 
 });

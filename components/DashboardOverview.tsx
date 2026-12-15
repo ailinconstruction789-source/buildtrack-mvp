@@ -91,7 +91,7 @@ const DashboardOverview = function DashboardOverview({
         </div>
         {isMobileLayout && (
             <div className="flex flex-wrap gap-2 shrink-0 w-full">
-            {isProcurement && (<button onClick={() => setView('procurement-contractors')} className="flex-1 items-center justify-center gap-1.5 bg-emerald-500 text-white px-3 py-2.5 rounded-xl font-medium text-[12px] shadow-sm flex active:scale-95 transition-all"><Wrench size={16} /> ช่าง</button>)}
+            {(isProcurement || isAdmin || isOwner) && (<button onClick={() => setView('procurement-contractors')} className="flex-1 items-center justify-center gap-1.5 bg-emerald-500 text-white px-3 py-2.5 rounded-xl font-medium text-[12px] shadow-sm flex whitespace-nowrap active:scale-95 transition-all"><Wrench size={16} /> ช่างและสัญญา</button>)}
             {(isStore || isAdmin) && (<button onClick={() => setView('store-dashboard')} className="flex-1 items-center justify-center gap-1.5 bg-blue-500 text-white px-3 py-2.5 rounded-xl font-medium text-[12px] shadow-sm flex active:scale-95 transition-all"><FolderOpen size={16} /> สโตร์</button>)}
             {isAdmin && (
                 <>

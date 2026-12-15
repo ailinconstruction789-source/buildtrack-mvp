@@ -33,7 +33,8 @@ import {
   ChevronRight,
   ChevronUp,
   ChevronDown,
-  Image as ImageIcon
+  Image as ImageIcon,
+  MessageCircle
 } from 'lucide-react';
 import {
   HousePlot,
@@ -43,8 +44,11 @@ import {
   SiteDisplayMode,
   SiteActivityEvent,
   AttentionPoint,
-  InspectionQueueItem
+  InspectionQueueItem,
+  PrototypeExperimentConfig,
+  PrototypeModelKey
 } from '@/lib/livingSite/types';
+import type { TimeLapseMilestone, TimeLapseSummary } from '@/lib/livingSite/timeLapse';
 
 export interface LivingSiteUIProps {
   projectName: string;
@@ -103,6 +107,49 @@ export interface LivingSiteUIProps {
   onOpenFullPlotDetail?: (plotId: string) => void;
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
+  houses?: HousePlot[];
+  prototypeConfig?: PrototypeExperimentConfig;
+  onChangePrototypeConfig?: React.Dispatch<React.SetStateAction<PrototypeExperimentConfig>>;
+  prototypeLoadStatus?: {
+    isLoading: boolean;
+    loadedKeys: PrototypeModelKey[];
+    failedKeys: Array<{ key: PrototypeModelKey; error: string }>;
+  };
+  showActiveWorkers?: boolean;
+  onToggleActiveWorkers?: () => void;
+  showThoughtBubbles?: boolean;
+  onToggleThoughtBubbles?: () => void;
+  showPlotLabels?: boolean;
+  onTogglePlotLabels?: () => void;
+  isAmbientAudioEnabled?: boolean;
+  onToggleAmbientAudio?: () => void;
+  isAutoOrbit?: boolean;
+  onToggleAutoOrbit?: () => void;
+  lightingOverride?: 'auto' | 'evening' | 'night' | 'midday';
+  onCycleLightingOverride?: () => void;
+  weatherOverride?: 'live' | 'rain' | 'storm' | 'clear';
+  onCycleWeatherOverride?: () => void;
+  isPlacingGate?: boolean;
+  hasCustomGate?: boolean;
+  onTogglePlacingGate?: () => void;
+  onRotateGate?: () => void;
+  onRemoveGate?: () => void;
+  isTimeLapseOpen?: boolean;
+  isTimeLapsePlaying?: boolean;
+  timeLapseSpeed?: number;
+  timeLapseMilestones?: TimeLapseMilestone[];
+  timeLapseIndex?: number;
+  timeLapseSummary?: TimeLapseSummary | null;
+  onToggleTimeLapse?: () => void;
+  onToggleTimeLapsePlay?: () => void;
+  onChangeTimeLapseIndex?: (idx: number) => void;
+  onChangeTimeLapseSpeed?: (speed: number) => void;
+  isSunPanelOpen?: boolean;
+  sunHour?: number;
+  sunTimeStr?: string;
+  cameraRotationRad?: number;
+  onToggleSunPanel?: () => void;
+  onChangeSunHour?: (hour: number) => void;
 }
 
 export const LivingSiteUI: React.FC<LivingSiteUIProps> = ({
@@ -161,7 +208,46 @@ export const LivingSiteUI: React.FC<LivingSiteUIProps> = ({
   onZoomOut,
   onOpenFullPlotDetail,
   isFullscreen = false,
-  onToggleFullscreen
+  onToggleFullscreen,
+  houses = [],
+  prototypeConfig,
+  onChangePrototypeConfig,
+  prototypeLoadStatus,
+  showActiveWorkers = true,
+  onToggleActiveWorkers,
+  showThoughtBubbles = true,
+  onToggleThoughtBubbles,
+  showPlotLabels = true,
+  onTogglePlotLabels,
+  isAmbientAudioEnabled = false,
+  onToggleAmbientAudio,
+  isAutoOrbit = false,
+  onToggleAutoOrbit,
+  lightingOverride = 'auto',
+  onCycleLightingOverride,
+  weatherOverride = 'live',
+  onCycleWeatherOverride,
+  isPlacingGate = false,
+  hasCustomGate = false,
+  onTogglePlacingGate,
+  onRotateGate,
+  onRemoveGate,
+  isTimeLapseOpen = false,
+  isTimeLapsePlaying = false,
+  timeLapseSpeed = 1,
+  timeLapseMilestones = [],
+  timeLapseIndex = 0,
+  timeLapseSummary = null,
+  onToggleTimeLapse,
+  onToggleTimeLapsePlay,
+  onChangeTimeLapseIndex,
+  onChangeTimeLapseSpeed,
+  isSunPanelOpen = false,
+  sunHour = 10.5,
+  sunTimeStr = '10:30',
+  cameraRotationRad = Math.PI / 4,
+  onToggleSunPanel,
+  onChangeSunHour
 }) => {
   // Local state for Timeline slide-over drawer and photo modal
   const [isTimelineOpen, setIsTimelineOpen] = useState<boolean>(false);
@@ -242,11 +328,12 @@ export const LivingSiteUI: React.FC<LivingSiteUIProps> = ({
 
   return (
     <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-3 sm:p-4 z-10 overflow-hidden">
-      {/* 🌟 Slim Top Floating Control Bar 🌟 */}
-      <div
-        className="pointer-events-auto flex items-center justify-between gap-2.5 max-w-full bg-slate-900/90 backdrop-blur-md px-3.5 py-2 sm:py-2.5 rounded-2xl border border-slate-700/60 shadow-xl text-white"
-        onClick={e => e.stopPropagation()}
-      >
+      {/* 🌟 Top Stack: Slim Floating Control Bar + Left Flank below it (zero overlap at any width) 🌟 */}
+      <div className="pointer-events-none flex flex-col gap-2 w-full">
+        <div
+          className="pointer-events-auto flex flex-wrap items-center justify-between gap-2 max-w-full bg-slate-900/90 backdrop-blur-md px-3.5 py-2 rounded-2xl border border-slate-700/60 shadow-xl text-white"
+          onClick={e => e.stopPropagation()}
+        >
         {/* Title & Colony Sim Badge */}
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-amber-500 to-indigo-600 flex items-center justify-center shadow-md shadow-indigo-500/20 shrink-0">
@@ -272,25 +359,96 @@ export const LivingSiteUI: React.FC<LivingSiteUIProps> = ({
           </div>
         </div>
 
-        {/* Center: Mode Switch (Inspection vs Presentation) */}
-        <div className="flex items-center gap-1.5">
+        {/* Center: Mode Switch (Inspection vs Presentation), Prototype Experiment & Active Workers Toggle */}
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             onClick={() => onChangeDisplayMode?.(displayMode === 'inspection' ? 'presentation' : 'inspection')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black transition-all shadow-sm ${
+            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-black transition-all shadow-sm whitespace-nowrap ${
               displayMode === 'inspection'
                 ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30'
                 : 'bg-slate-800 text-slate-300 border border-slate-700 hover:text-white'
             }`}
             title="สลับโหมดตรวจงาน (แสดงป้ายรอตรวจ ดีเฟกต์ หมุดกิจกรรม) และโหมดนำเสนอ (สวยงาม คลีนตา)"
           >
-            <Target size={14} className={displayMode === 'inspection' ? 'text-amber-400' : 'text-slate-400'} />
-            <span className="hidden sm:inline">
+            <Target size={13} className={displayMode === 'inspection' ? 'text-amber-400' : 'text-slate-400'} />
+            <span className="hidden 2xl:inline">
               {displayMode === 'inspection' ? 'โหมดตรวจงาน (Inspection)' : 'โหมดนำเสนอ (Presentation)'}
             </span>
-            <span className="sm:hidden">
+            <span className="2xl:hidden">
               {displayMode === 'inspection' ? 'ตรวจงาน' : 'นำเสนอ'}
             </span>
           </button>
+
+          {prototypeConfig && onChangePrototypeConfig && (
+            <button
+              type="button"
+              data-testid="toggle-prototype-experiment-btn"
+              onClick={() =>
+                onChangePrototypeConfig(prev => ({
+                  ...prev,
+                  enabled: !prev.enabled
+                }))
+              }
+              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-black transition-all shadow-sm whitespace-nowrap ${
+                prototypeConfig.enabled
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50 hover:bg-emerald-500/30'
+                  : 'bg-slate-800 text-slate-300 border border-slate-700 hover:text-white'
+              }`}
+              title="เปิด/ปิดการทดลองจับคู่โมเดลบ้านต้นแบบ 3D (GLB) ย้อนกลับเป็นโมเดลมาตรฐานได้ทันที"
+            >
+              <Building size={13} className={prototypeConfig.enabled ? 'text-emerald-400' : 'text-slate-400'} />
+              <span className="hidden 2xl:inline">
+                {prototypeConfig.enabled ? 'ทดลองบ้านต้นแบบ 3D: เปิด' : 'ทดลองบ้านต้นแบบ 3D: ปิด'}
+              </span>
+              <span className="2xl:hidden">
+                {prototypeConfig.enabled ? 'บ้านต้นแบบ: เปิด' : 'บ้านต้นแบบ: ปิด'}
+              </span>
+            </button>
+          )}
+
+          {onToggleActiveWorkers && (
+            <button
+              type="button"
+              data-testid="toggle-active-workers-btn"
+              onClick={onToggleActiveWorkers}
+              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-black transition-all shadow-sm whitespace-nowrap ${
+                showActiveWorkers
+                  ? 'bg-sky-500/20 text-sky-300 border border-sky-500/50 hover:bg-sky-500/30'
+                  : 'bg-slate-800 text-slate-300 border border-slate-700 hover:text-white'
+              }`}
+              title="เปิด/ปิดโมเดลคนงาน 3D ที่กำลังปฏิบัติงานตามหมวดงานจริง (ซ่อนคนพักและแปลงที่สร้างเสร็จ)"
+            >
+              <HardHat size={13} className={showActiveWorkers ? 'text-sky-400' : 'text-slate-400'} />
+              <span className="hidden 2xl:inline">
+                {showActiveWorkers ? 'คนงานตามหมวดงาน: เปิด' : 'คนงานตามหมวดงาน: ปิด'}
+              </span>
+              <span className="2xl:hidden">
+                {showActiveWorkers ? 'คนงาน 3D: เปิด' : 'คนงาน 3D: ปิด'}
+              </span>
+            </button>
+          )}
+
+          {onToggleThoughtBubbles && showActiveWorkers && (
+            <button
+              type="button"
+              data-testid="toggle-thought-bubbles-btn"
+              onClick={onToggleThoughtBubbles}
+              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-black transition-all shadow-sm whitespace-nowrap ${
+                showThoughtBubbles
+                  ? 'bg-amber-500/20 text-amber-200 border border-amber-400/50 hover:bg-amber-500/30'
+                  : 'bg-slate-800 text-slate-300 border border-slate-700 hover:text-white'
+              }`}
+              title="เปิด/ปิดฟองความคิดคนงานสไตล์ The Sims (สลับขึ้นทีละ 1–2 คน ไม่รกฉาก)"
+            >
+              <MessageCircle size={13} className={showThoughtBubbles ? 'text-amber-300' : 'text-slate-400'} />
+              <span className="hidden 2xl:inline">
+                {showThoughtBubbles ? 'ความคิดคนงาน: เปิด' : 'ความคิดคนงาน: ปิด'}
+              </span>
+              <span className="2xl:hidden">
+                {showThoughtBubbles ? '💬 เปิด' : '💬 ปิด'}
+              </span>
+            </button>
+          )}
         </div>
 
         {/* Right Tools: Data Mode, Quality Tier, View Switch & Fullscreen */}
@@ -354,8 +512,8 @@ export const LivingSiteUI: React.FC<LivingSiteUIProps> = ({
         </div>
       </div>
 
-      {/* 🧭 Collapsible Left Flank (Search, Role Filters & Attention Points) 🧭 */}
-      <div className="pointer-events-auto absolute left-3 sm:left-4 top-16 sm:top-18 z-20 flex flex-col gap-2 max-w-sm w-76 sm:w-84">
+      {/* 🧭 Collapsible Left Flank (flows cleanly beneath Top Bar — never overlaps project title) 🧭 */}
+      <div className="pointer-events-auto z-20 flex flex-col gap-2 max-w-sm w-76 sm:w-84 self-start">
         {isLeftPanelOpen ? (
           <div
             className="bg-slate-900/90 backdrop-blur-md p-3 rounded-2xl border border-slate-700/70 shadow-2xl flex flex-col gap-2.5 text-white animate-in fade-in duration-150"
@@ -420,6 +578,103 @@ export const LivingSiteUI: React.FC<LivingSiteUIProps> = ({
                 </button>
               ))}
             </div>
+
+            {/* Embedded Prototype 3D Model Experiment Control Widget */}
+            {prototypeConfig && onChangePrototypeConfig && prototypeConfig.enabled && (
+              <div
+                data-testid="prototype-experiment-panel"
+                className="mt-1 pt-2 border-t border-slate-800 flex flex-col gap-1.5 text-[11px]"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-black text-emerald-400 flex items-center gap-1">
+                    <Building size={13} />
+                    <span>โหมดทดลองบ้านต้นแบบ 3D (GLB)</span>
+                  </span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold">
+                    สัดส่วนประมาณการ
+                  </span>
+                </div>
+
+                {/* Match Counts Summary */}
+                <div className="grid grid-cols-3 gap-1 bg-slate-950/70 p-1.5 rounded-xl border border-slate-800 text-center text-[10px]">
+                  <div>
+                    <span className="block font-black text-emerald-300">
+                      {houses.filter(h => h.prototypeMatch?.matched).length}
+                    </span>
+                    <span className="text-slate-400">จับคู่ได้</span>
+                  </div>
+                  <div>
+                    <span className="block font-black text-amber-300">
+                      {houses.filter(h => h.prototypeMatch?.shouldRenderInScene).length}
+                    </span>
+                    <span className="text-slate-400">แสดง GLB</span>
+                  </div>
+                  <div>
+                    <span className="block font-black text-slate-300">
+                      {houses.filter(h => !h.prototypeMatch?.matched).length}
+                    </span>
+                    <span className="text-slate-400">ยังไม่จับคู่</span>
+                  </div>
+                </div>
+
+                {/* Stage Display Mode Switch */}
+                <div className="grid grid-cols-2 gap-1 p-1 bg-slate-950/70 rounded-xl border border-slate-800 text-[10px]">
+                  <button
+                    type="button"
+                    data-testid="prototype-stage-completed-only-btn"
+                    onClick={() =>
+                      onChangePrototypeConfig(prev => ({ ...prev, stageMode: 'completed_only' }))
+                    }
+                    className={`py-1 px-1.5 rounded-lg font-bold transition ${
+                      prototypeConfig.stageMode === 'completed_only'
+                        ? 'bg-emerald-600 text-white shadow'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                    title="แสดงไฟล์ GLB เฉพาะแปลงที่สร้างเสร็จ 100% ส่วนแปลงที่กำลังก่อสร้างคงโมเดลตามขั้นตอนจริง"
+                  >
+                    เฉพาะสร้างเสร็จ 100%
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="prototype-stage-preview-btn"
+                    onClick={() =>
+                      onChangePrototypeConfig(prev => ({ ...prev, stageMode: 'prototype_preview' }))
+                    }
+                    className={`py-1 px-1.5 rounded-lg font-bold transition ${
+                      prototypeConfig.stageMode === 'prototype_preview'
+                        ? 'bg-indigo-600 text-white shadow'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                    title="ทดลองดูรูปทรงบ้านต้นแบบในทุกแปลงที่จับคู่ได้ (ไม่เปลี่ยนค่าความคืบหน้าจริง)"
+                  >
+                    Preview ทุกแปลงที่จับคู่
+                  </button>
+                </div>
+
+                {/* Provisional Floor Count Matching Toggle */}
+                <label className="flex items-center justify-between gap-2 px-1 py-0.5 cursor-pointer text-[10px] text-slate-300">
+                  <span>อนุญาตจับคู่ชั่วคราวตามจำนวนชั้น (floor_count):</span>
+                  <input
+                    type="checkbox"
+                    data-testid="prototype-provisional-floor-checkbox"
+                    checked={prototypeConfig.allowProvisionalFloorCountMatch}
+                    onChange={e =>
+                      onChangePrototypeConfig(prev => ({
+                        ...prev,
+                        allowProvisionalFloorCountMatch: e.target.checked
+                      }))
+                    }
+                    className="accent-emerald-500 rounded cursor-pointer"
+                  />
+                </label>
+
+                {prototypeLoadStatus?.failedKeys && prototypeLoadStatus.failedKeys.length > 0 && (
+                  <div className="p-1.5 rounded-lg bg-rose-950/50 border border-rose-700/60 text-rose-200 text-[10px]">
+                    ⚠️ โหลดไฟล์ GLB ไม่สำเร็จ ({prototypeLoadStatus.failedKeys.map(f => f.key).join(', ')}) — ระบบใช้โมเดลมาตรฐานแทนอัตโนมัติ
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Embedded Attention Queue Widget */}
             {attentionPoints.length > 0 && activeAttention && (
@@ -489,6 +744,7 @@ export const LivingSiteUI: React.FC<LivingSiteUIProps> = ({
             <ChevronDown size={14} className="text-slate-400" />
           </button>
         )}
+      </div>
       </div>
 
       {/* 🎯 Follow Character Active Pill */}
@@ -657,6 +913,44 @@ export const LivingSiteUI: React.FC<LivingSiteUIProps> = ({
 
       {/* 🧭 Bottom Section: Floating Camera & Exploration Dock 🧭 */}
       <div className="pointer-events-none absolute bottom-3 sm:bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-2 max-w-[calc(100vw-24px)]">
+        {/* 🚧 Entrance Guardhouse Placement Bar */}
+        {isPlacingGate && (
+          <div
+            className="pointer-events-auto bg-slate-900/95 backdrop-blur-xl px-3.5 py-2 rounded-2xl border border-amber-500/70 shadow-2xl flex flex-wrap items-center gap-2 text-white text-xs animate-in slide-in-from-bottom duration-200"
+            onClick={e => e.stopPropagation()}
+          >
+            <span className="font-bold text-amber-300">
+              🚧 คลิกบนถนนปากทางเพื่อวางป้อม รปภ.
+            </span>
+            {hasCustomGate && onRotateGate && (
+              <button
+                onClick={onRotateGate}
+                className="px-2.5 py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold transition"
+                title="หมุนซุ้มทางเข้า 90°"
+              >
+                🔄 หมุน 90°
+              </button>
+            )}
+            {hasCustomGate && onRemoveGate && (
+              <button
+                onClick={onRemoveGate}
+                className="px-2.5 py-1 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white font-bold transition"
+                title="ลบป้อม รปภ."
+              >
+                🗑️ ลบป้อม
+              </button>
+            )}
+            {onTogglePlacingGate && (
+              <button
+                onClick={onTogglePlacingGate}
+                className="px-2.5 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold transition"
+              >
+                ✅ เสร็จ
+              </button>
+            )}
+          </div>
+        )}
+
         {/* ⏪ Day Replay Scrubber Controller (floats directly above bottom dock) ⏪ */}
         {isReplayActive && (
           <div
@@ -724,6 +1018,168 @@ export const LivingSiteUI: React.FC<LivingSiteUIProps> = ({
               onClick={onToggleReplay}
               className="p-1 hover:bg-slate-800 text-slate-400 hover:text-white rounded-lg transition shrink-0"
               title="ออกจากโหมด Replay"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        )}
+
+        {/* 🎬 4D Construction Time-Lapse Scrubber Bar */}
+        {isTimeLapseOpen && timeLapseMilestones.length > 0 && (
+          <div
+            data-testid="timelapse-scrubber-bar"
+            className="pointer-events-auto flex flex-wrap sm:flex-nowrap items-center gap-2 sm:gap-3 bg-slate-900/95 backdrop-blur-xl px-3 sm:px-4 py-2 rounded-2xl border border-emerald-500/60 shadow-2xl text-white w-full max-w-2xl animate-in slide-in-from-bottom duration-200"
+            onClick={e => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={onToggleTimeLapsePlay}
+              className="p-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl shadow transition shrink-0"
+              title={isTimeLapsePlaying ? 'หยุดพัก Time-Lapse' : 'เล่น 4D Time-Lapse การก่อสร้าง'}
+            >
+              {isTimeLapsePlaying ? <Pause size={15} /> : <Play size={15} />}
+            </button>
+
+            <div className="flex flex-col min-w-[92px] shrink-0">
+              <span className="text-[10px] font-black text-emerald-300 uppercase tracking-wider">
+                4D Time-Lapse
+              </span>
+              <span className="text-xs font-black text-white">
+                {timeLapseMilestones[Math.min(timeLapseIndex, timeLapseMilestones.length - 1)]?.label}
+              </span>
+              {timeLapseSummary && (
+                <span className="text-[10px] text-slate-300 font-mono">
+                  เสร็จ {timeLapseSummary.completedCount} • เฉลี่ย {timeLapseSummary.averageProgress}%
+                </span>
+              )}
+            </div>
+
+            <div className="flex-1 min-w-[140px]">
+              <input
+                type="range"
+                aria-label="สไลเดอร์ 4D Time-Lapse"
+                min={0}
+                max={Math.max(0, timeLapseMilestones.length - 1)}
+                step={1}
+                value={Math.min(timeLapseIndex, Math.max(0, timeLapseMilestones.length - 1))}
+                onChange={e => onChangeTimeLapseIndex?.(Number(e.target.value))}
+                className="w-full accent-emerald-500 cursor-pointer"
+              />
+              <div className="flex justify-between text-[9px] font-mono text-slate-400">
+                <span>{timeLapseMilestones[0]?.label}</span>
+                <span>
+                  ขั้นที่ {Math.min(timeLapseIndex + 1, timeLapseMilestones.length)}/{timeLapseMilestones.length}
+                </span>
+                <span>{timeLapseMilestones[timeLapseMilestones.length - 1]?.label}</span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-0.5 bg-slate-800 p-0.5 rounded-lg border border-slate-700 text-[10px] font-bold shrink-0">
+              {[1, 2, 4].map(s => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => onChangeTimeLapseSpeed?.(s)}
+                  className={`px-1.5 py-0.5 rounded transition ${
+                    timeLapseSpeed === s ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {s}x
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={onToggleTimeLapse}
+              className="p-1 hover:bg-slate-800 text-slate-400 hover:text-white rounded-lg transition shrink-0"
+              title="ปิด 4D Time-Lapse"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        )}
+
+        {/* 🧭 Sun & Shadow Path Analyzer (06:00 - 18:00) + Live Rotating Compass */}
+        {isSunPanelOpen && (
+          <div
+            data-testid="sun-shadow-bar"
+            className="pointer-events-auto flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3 bg-slate-900/95 backdrop-blur-xl px-3 sm:px-4 py-2 rounded-2xl border border-amber-400/60 shadow-2xl text-white w-full max-w-2xl animate-in slide-in-from-bottom duration-200"
+            onClick={e => e.stopPropagation()}
+          >
+            {/* Live Rotating North Compass Rose synced to 3D camera yaw */}
+            <div
+              data-testid="live-compass-rose"
+              className="relative w-10 h-10 rounded-full bg-slate-800 border border-amber-400/50 flex items-center justify-center shrink-0 shadow-inner"
+              title="เข็มทิศทิศเหนือ (N) หมุนตามมุมกล้อง 3D แบบเรียลไทม์"
+            >
+              <div
+                className="w-full h-full flex items-center justify-center transition-transform duration-100"
+                style={{ transform: `rotate(${Math.round((cameraRotationRad * 180) / Math.PI)}deg)` }}
+              >
+                <span className="absolute top-0.5 text-[9px] font-black text-rose-400">N</span>
+                <span className="absolute bottom-0.5 text-[8px] font-bold text-slate-400">S</span>
+                <span className="absolute right-1 text-[8px] font-bold text-amber-300">E</span>
+                <span className="absolute left-1 text-[8px] font-bold text-sky-300">W</span>
+                <div className="w-1 h-4 rounded-full bg-gradient-to-b from-rose-500 via-white to-slate-500" />
+              </div>
+            </div>
+
+            <div className="flex flex-col min-w-[95px] shrink-0">
+              <span className="text-[10px] font-black text-amber-300 uppercase tracking-wider">
+                ทิศแดด-เงาจริง
+              </span>
+              <span className="text-sm font-black font-mono text-white">{sunTimeStr} น.</span>
+              <span className="text-[10px] text-slate-300">
+                {sunHour < 10.5 ? '☀️ แดดเช้า (ทิศตะวันออก)' : sunHour <= 13.5 ? '☀️ แดดเที่ยง (ตรงศีรษะ)' : '🌅 แดดบ่าย (ทิศตะวันตก)'}
+              </span>
+            </div>
+
+            <div className="flex-1 min-w-[130px]">
+              <input
+                type="range"
+                aria-label="สไลเดอร์เวลาดวงอาทิตย์"
+                min={6}
+                max={18}
+                step={0.25}
+                value={sunHour}
+                onChange={e => onChangeSunHour?.(Number(e.target.value))}
+                className="w-full accent-amber-400 cursor-pointer"
+              />
+              <div className="flex justify-between text-[9px] font-mono text-slate-400">
+                <span>06:00 (E)</span>
+                <span>12:00</span>
+                <span>18:00 (W)</span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0 text-[10px] font-bold">
+              {[
+                { label: 'เช้า', h: 7.5 },
+                { label: 'เที่ยง', h: 12 },
+                { label: 'บ่าย', h: 15.5 },
+                { label: 'เย็น', h: 17.5 }
+              ].map(preset => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => onChangeSunHour?.(preset.h)}
+                  className={`px-2 py-1 rounded-lg transition ${
+                    Math.abs(sunHour - preset.h) < 0.3
+                      ? 'bg-amber-500 text-slate-950 font-black shadow'
+                      : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={onToggleSunPanel}
+              className="p-1 hover:bg-slate-800 text-slate-400 hover:text-white rounded-lg transition shrink-0"
+              title="ปิดตัววิเคราะห์แดด-เงา"
             >
               <X size={15} />
             </button>
@@ -820,6 +1276,178 @@ export const LivingSiteUI: React.FC<LivingSiteUIProps> = ({
             <History size={15} className="text-violet-400" />
             <span className="hidden sm:inline">เล่นย้อนหลัง</span>
           </button>
+
+          {/* 4D Construction Time-Lapse Toggle */}
+          {onToggleTimeLapse && (
+            <button
+              type="button"
+              data-testid="toggle-timelapse-btn"
+              onClick={onToggleTimeLapse}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold transition shrink-0 ${
+                isTimeLapseOpen
+                  ? 'bg-emerald-600 text-white shadow'
+                  : 'hover:bg-slate-800 text-slate-300 hover:text-white'
+              }`}
+              title="ดู 4D Time-Lapse การเติบโตของบ้านทั้งโครงการตั้งแต่วันเริ่มสร้างจนถึงปัจจุบัน"
+            >
+              <span>🎬</span>
+              <span className="hidden sm:inline">Time-Lapse</span>
+            </button>
+          )}
+
+          {/* Sun & Shadow Path Analyzer Toggle */}
+          {onToggleSunPanel && (
+            <button
+              type="button"
+              data-testid="toggle-sun-panel-btn"
+              onClick={onToggleSunPanel}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold transition shrink-0 ${
+                isSunPanelOpen
+                  ? 'bg-amber-500 text-slate-950 font-black shadow'
+                  : 'hover:bg-slate-800 text-slate-300 hover:text-white'
+              }`}
+              title="วิเคราะห์ทิศแดดและเงาจริง 06:00–18:00 พร้อมเข็มทิศทิศเหนือ"
+            >
+              <span>🧭</span>
+              <span className="hidden sm:inline">แดด-เงา</span>
+            </button>
+          )}
+
+          {/* Cinematic Drone Auto-Orbit Toggle */}
+          {onToggleAutoOrbit && (
+            <button
+              onClick={onToggleAutoOrbit}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold transition shrink-0 ${
+                isAutoOrbit
+                  ? 'bg-emerald-600 text-white shadow'
+                  : 'hover:bg-slate-800 text-slate-300 hover:text-white'
+              }`}
+              title={isAutoOrbit ? 'หยุดหมุนชมโครงการอัตโนมัติ' : 'เปิดโหมดกล้องหมุนชมโครงการอัตโนมัติ'}
+            >
+              <span>🎥</span>
+              <span className="hidden sm:inline">{isAutoOrbit ? 'กำลังหมุนชม' : 'หมุนชม'}</span>
+            </button>
+          )}
+
+          {/* Quick Daylight / Evening / Night Lights Switcher */}
+          {onCycleLightingOverride && (
+            <button
+              onClick={onCycleLightingOverride}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold transition shrink-0 ${
+                lightingOverride === 'night'
+                  ? 'bg-indigo-700 text-white shadow'
+                  : lightingOverride === 'evening'
+                  ? 'bg-amber-600 text-white shadow'
+                  : lightingOverride === 'midday'
+                  ? 'bg-sky-600 text-white shadow'
+                  : 'hover:bg-slate-800 text-slate-300 hover:text-white'
+              }`}
+              title="สลับแสง: อัตโนมัติ (ตามเวลาจริง) → เย็นเปิดไฟ → กลางคืนเปิดหน้าต่าง → กลางวันสว่าง"
+            >
+              <span>
+                {lightingOverride === 'night' ? '🌙' : lightingOverride === 'evening' ? '🌅' : '☀️'}
+              </span>
+              <span className="hidden sm:inline">
+                {lightingOverride === 'night'
+                  ? 'กลางคืน'
+                  : lightingOverride === 'evening'
+                  ? 'เย็นเปิดไฟ'
+                  : lightingOverride === 'midday'
+                  ? 'กลางวัน'
+                  : 'แสงอัตโนมัติ'}
+              </span>
+            </button>
+          )}
+
+          {/* Quick Weather Forecast Preview Switcher */}
+          {onCycleWeatherOverride && (
+            <button
+              onClick={onCycleWeatherOverride}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold transition shrink-0 ${
+                weatherOverride === 'rain'
+                  ? 'bg-blue-600 text-white shadow'
+                  : weatherOverride === 'storm'
+                  ? 'bg-slate-700 text-amber-300 border border-amber-400/40 shadow'
+                  : weatherOverride === 'clear'
+                  ? 'bg-amber-500/80 text-white shadow'
+                  : 'hover:bg-slate-800 text-slate-300 hover:text-white'
+              }`}
+              title="สลับดูสภาพอากาศ: อากาศจริง (จากแถบด้านบน) → ทดลองฝนตก → ทดลองพายุฝน → ทดลองฟ้าใส"
+            >
+              <span>
+                {weatherOverride === 'rain'
+                  ? '🌧️'
+                  : weatherOverride === 'storm'
+                  ? '⛈️'
+                  : weatherOverride === 'clear'
+                  ? '☀️'
+                  : '🌤️'}
+              </span>
+              <span className="hidden sm:inline">
+                {weatherOverride === 'rain'
+                  ? 'ฝนตก'
+                  : weatherOverride === 'storm'
+                  ? 'พายุฝน'
+                  : weatherOverride === 'clear'
+                  ? 'ฟ้าใส'
+                  : 'อากาศจริง'}
+              </span>
+            </button>
+          )}
+
+          {/* Entrance Guardhouse Placement Toggle */}
+          {onTogglePlacingGate && (
+            <button
+              onClick={onTogglePlacingGate}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold transition shrink-0 ${
+                isPlacingGate
+                  ? 'bg-amber-500 text-slate-950 shadow'
+                  : hasCustomGate
+                  ? 'bg-slate-800 text-amber-300 hover:bg-slate-700'
+                  : 'hover:bg-slate-800 text-slate-300 hover:text-white'
+              }`}
+              title="วาง / หมุน / ลบซุ้มทางเข้าและป้อม รปภ. บนถนนปากทางโครงการ"
+            >
+              <span>🚧</span>
+              <span className="hidden sm:inline">{isPlacingGate ? 'กำลังวางป้อม' : 'ป้อมยาม'}</span>
+            </button>
+          )}
+
+          {/* Plot Labels Visibility Toggle */}
+          {onTogglePlotLabels && (
+            <button
+              type="button"
+              data-testid="toggle-plot-labels-btn"
+              onClick={onTogglePlotLabels}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold transition shrink-0 ${
+                showPlotLabels
+                  ? 'hover:bg-slate-800 text-slate-300 hover:text-white'
+                  : 'bg-cyan-600 text-white shadow'
+              }`}
+              title={showPlotLabels ? 'ซ่อนป้ายชื่อแปลงลอยชั่วคราว เพื่อชมบ้านและบรรยากาศ 3D เต็มตา' : 'แสดงป้ายชื่อแปลงและสถานะความคืบหน้า'}
+            >
+              <span>🏷️</span>
+              <span className="hidden sm:inline">{showPlotLabels ? 'ซ่อนป้ายแปลง' : 'แสดงป้ายแปลง'}</span>
+            </button>
+          )}
+
+          {/* Ambient Site Audio Toggle (Off by default) */}
+          {onToggleAmbientAudio && (
+            <button
+              type="button"
+              data-testid="toggle-ambient-audio-btn"
+              onClick={onToggleAmbientAudio}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold transition shrink-0 ${
+                isAmbientAudioEnabled
+                  ? 'bg-teal-600 text-white shadow'
+                  : 'hover:bg-slate-800 text-slate-300 hover:text-white'
+              }`}
+              title={isAmbientAudioEnabled ? 'ปิดเสียงบรรยากาศไซต์งาน' : 'เปิดเสียงบรรยากาศไซต์งานเบา ๆ (นกร้อง/ฝนตก/จิ้งหรีดกลางคืน)'}
+            >
+              <span>{isAmbientAudioEnabled ? '🔊' : '🔇'}</span>
+              <span className="hidden sm:inline">{isAmbientAudioEnabled ? 'เปิดเสียงอยู่' : 'เสียงบรรยากาศ'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -867,7 +1495,7 @@ export const LivingSiteUI: React.FC<LivingSiteUIProps> = ({
                       <span>แปลง {selectedHouse.plotName}</span>
                     </h3>
                     <p className="text-xs text-slate-300 font-medium">{selectedHouse.houseType}</p>
-                    {/* Floor count badge */}
+                    {/* Floor count & plot lifecycle status badges */}
                     <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
                       {selectedHouse.floorCount === 1 ? (
                         <span className="px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-black">
@@ -880,6 +1508,52 @@ export const LivingSiteUI: React.FC<LivingSiteUIProps> = ({
                       ) : (
                         <span className="px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-black">
                           ⚠️ ยังไม่ระบุจำนวนชั้น
+                        </span>
+                      )}
+
+                      {selectedHouse.occupancyStatus === 'transferred' && (
+                        <span className="px-2 py-0.5 rounded-lg bg-amber-500/25 text-amber-200 border border-amber-400/50 text-[10px] font-black">
+                          🔑 โอนกรรมสิทธิ์แล้ว
+                        </span>
+                      )}
+                      {selectedHouse.occupancyStatus === 'handover' && (
+                        <span className="px-2 py-0.5 rounded-lg bg-amber-500/25 text-amber-200 border border-amber-400/50 text-[10px] font-black">
+                          🔑 รับมอบบ้านแล้ว
+                        </span>
+                      )}
+                      {selectedHouse.occupancyStatus === 'booked' && (
+                        <span className="px-2 py-0.5 rounded-lg bg-yellow-500/20 text-yellow-200 border border-yellow-400/50 text-[10px] font-black">
+                          👤 มีลูกค้าจองแล้ว
+                        </span>
+                      )}
+                      {selectedHouse.occupancyStatus === 'rented' && (
+                        <span className="px-2 py-0.5 rounded-lg bg-teal-500/25 text-teal-200 border border-teal-400/50 text-[10px] font-black">
+                          🏷️ บ้านเช่า (มีผู้เช่า)
+                        </span>
+                      )}
+                      {selectedHouse.occupancyStatus === 'rental_pending' && (
+                        <span className="px-2 py-0.5 rounded-lg bg-cyan-500/20 text-cyan-200 border border-cyan-400/50 text-[10px] font-black">
+                          🏷️ จองเช่า / รอทำสัญญา
+                        </span>
+                      )}
+                      {selectedHouse.occupancyStatus === 'available' && (
+                        <span className="px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-200 border border-emerald-400/50 text-[10px] font-black">
+                          🏡 พร้อมขาย
+                        </span>
+                      )}
+                      {selectedHouse.isSampleHouse && (
+                        <span className="px-2 py-0.5 rounded-lg bg-indigo-500/25 text-indigo-200 border border-indigo-400/50 text-[10px] font-black">
+                          ✨ บ้านตัวอย่าง
+                        </span>
+                      )}
+                      {selectedHouse.hasGrassLandscaped && (
+                        <span className="px-2 py-0.5 rounded-lg bg-green-500/20 text-green-300 border border-green-500/40 text-[10px] font-black">
+                          🌿 ปูหญ้าแล้ว
+                        </span>
+                      )}
+                      {(selectedHouse.hasPunchListPlan || selectedHouse.defectCount > 0) && (
+                        <span className="px-2 py-0.5 rounded-lg bg-orange-500/20 text-orange-300 border border-orange-500/40 text-[10px] font-black">
+                          🚧 แผนเก็บงาน/แก้ไข
                         </span>
                       )}
                     </div>
@@ -956,6 +1630,96 @@ export const LivingSiteUI: React.FC<LivingSiteUIProps> = ({
                     </div>
                   )}
                 </div>
+
+                {/* 🏠 Prototype 3D House Model Matching & Anchor Inspector Card */}
+                {selectedHouse.prototypeMatch && (
+                  <div
+                    data-testid="selected-house-prototype-card"
+                    className="bg-slate-800/85 p-2.5 rounded-2xl border border-emerald-700/40 text-xs space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-black text-emerald-400 flex items-center gap-1.5">
+                        <Building size={13} />
+                        <span>การจับคู่โมเดลบ้านต้นแบบ 3D</span>
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-black ${
+                          selectedHouse.prototypeMatch.confidence === 'high_explicit_id'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                            : selectedHouse.prototypeMatch.confidence === 'provisional_floor_count'
+                            ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                            : 'bg-slate-700 text-slate-300'
+                        }`}
+                      >
+                        {selectedHouse.prototypeMatch.confidence === 'high_explicit_id'
+                          ? 'จับคู่ตรงด้วย house_type_id'
+                          : selectedHouse.prototypeMatch.confidence === 'provisional_floor_count'
+                          ? 'จับคู่ชั่วคราวตามจำนวนชั้น'
+                          : 'ยังไม่จับคู่'}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1 text-[11px]">
+                      <div className="flex justify-between">
+                        <span className="text-slate-400">รหัสแบบบ้าน (house_type_id):</span>
+                        <span className="font-mono font-bold text-slate-200">
+                          {selectedHouse.prototypeMatch.houseTypeId || 'ไม่มี'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400 shrink-0">โมเดลที่เสนอใช้:</span>
+                        <span className="font-bold text-amber-300 text-right">
+                          {selectedHouse.prototypeMatch.modelLabel}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-300 leading-snug bg-slate-900/60 p-1.5 rounded-lg border border-slate-700/60">
+                        {selectedHouse.prototypeMatch.reason}
+                      </p>
+
+                      {selectedHouse.prototypeMatch.stageDeferredReason && (
+                        <p className="text-[10px] text-amber-300 leading-snug bg-amber-950/40 p-1.5 rounded-lg border border-amber-700/50">
+                          ℹ️ {selectedHouse.prototypeMatch.stageDeferredReason}
+                        </p>
+                      )}
+
+                      {selectedHouse.prototypeWorldAnchors && (
+                        <div className="pt-1 border-t border-slate-700/60 space-y-0.5 text-[10px] font-mono text-slate-300">
+                          <div className="flex justify-between">
+                            <span className="text-slate-400">entrance_anchor (โลก):</span>
+                            <span>
+                              ({selectedHouse.prototypeWorldAnchors.entranceWorld.x.toFixed(2)},{' '}
+                              {selectedHouse.prototypeWorldAnchors.entranceWorld.z.toFixed(2)})
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-slate-400">foreman_anchor (จุดยืนคน):</span>
+                            <span className="text-emerald-300 font-bold">
+                              ({selectedHouse.prototypeWorldAnchors.foremanWorld.x.toFixed(2)},{' '}
+                              {selectedHouse.prototypeWorldAnchors.foremanWorld.z.toFixed(2)})
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {selectedHouse.prototypePlotFit && (
+                        <div
+                          className={`p-1.5 rounded-lg border text-[10px] leading-snug ${
+                            selectedHouse.prototypePlotFit.fitsSlabInParcel &&
+                            selectedHouse.prototypePlotFit.fitsEnvelopeInParcel
+                              ? 'bg-emerald-950/30 border-emerald-800/50 text-emerald-200'
+                              : 'bg-amber-950/40 border-amber-700/60 text-amber-200'
+                          }`}
+                        >
+                          {selectedHouse.prototypePlotFit.fitStatusText}
+                        </div>
+                      )}
+
+                      <p className="text-[9px] text-slate-400 italic">
+                        * โมเดลต้นแบบใช้เพื่อแสดงผล สัดส่วนเป็นค่าประมาณการ ไม่ใช่ขนาดก่อสร้างที่ยืนยันแล้ว
+                      </p>
+                    </div>
+                  </div>
+                )}
 
                 {/* 🧭 House Placement & Orientation Controls */}
                 <div className="bg-slate-800/80 p-2.5 rounded-2xl border border-slate-700/60 text-xs space-y-2">

@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { normalizeDateStr } from '@/lib/foremanDuty';
+import { appAlert, appConfirm } from '@/lib/ui/appDialog';
 
 export const ADHOC_TAGS = [
   { id: 'material', label: 'รับส่งวัสดุ', icon: '📦', color: 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100' },
@@ -570,7 +571,7 @@ export default function ForemanAdhocChatView({
 
   // Delete report
   const handleDeleteReport = async (reportId: string) => {
-    if (!window.confirm('คุณแน่ใจหรือไม่ว่าต้องการลบรายงานนี้?')) return;
+    if (!(await appConfirm('คุณแน่ใจหรือไม่ว่าต้องการลบรายงานนี้?'))) return;
 
     try {
       setLocalOptimisticUpdates(prev => prev.filter(r => r.id !== reportId));
@@ -580,7 +581,7 @@ export default function ForemanAdhocChatView({
         fetchAllData().catch(() => {});
       }
     } catch (err: any) {
-      alert('ไม่สามารถลบรายงานได้: ' + (err?.message || 'เกิดข้อผิดพลาด'));
+      appAlert('ไม่สามารถลบรายงานได้: ' + (err?.message || 'เกิดข้อผิดพลาด'));
     }
   };
 

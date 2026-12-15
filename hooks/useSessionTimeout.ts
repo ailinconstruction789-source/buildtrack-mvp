@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
+import { appAlert } from '@/lib/ui/appDialog';
 
 export function useSessionTimeout(setLoggedInUser: (user: any) => void) {
   useEffect(() => {
@@ -69,7 +70,10 @@ export function useSessionTimeout(setLoggedInUser: (user: any) => void) {
         await supabase.auth.signOut();
         setLoggedInUser(null);
         localStorage.removeItem('buildtrack_last_active');
-        alert('เซสชันหมดอายุเนื่องจากไม่ได้ใช้งานเกิน 60 นาที กรุณาล็อกอินใหม่ครับ 🔒');
+        void appAlert('เซสชันหมดอายุเนื่องจากไม่ได้ใช้งานเกิน 60 นาที กรุณาล็อกอินใหม่ครับ 🔒', {
+          title: 'เซสชันหมดอายุ',
+          variant: 'warning',
+        });
       }
     }, 60000);
 

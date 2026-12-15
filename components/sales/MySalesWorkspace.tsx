@@ -19,6 +19,7 @@ import { supabase } from '@/lib/supabase';
 import { fetchSalesWithoutLimit } from '@/lib/sales/fetchWithoutLimit';
 import { isSalesStaffRole } from '@/lib/sales/salesStaff';
 import dynamic from 'next/dynamic';
+import { appAlert, appConfirm } from '@/lib/ui/appDialog';
 const CentralLeadBookingModal = dynamic(() => import('./CentralLeadBookingModal'));
 const CentralLeadFollowUpModal = dynamic(() => import('./CentralLeadFollowUpModal'));
 const CentralVisitAppointmentModal = dynamic(() => import('./CentralVisitAppointmentModal'));
@@ -42,12 +43,20 @@ import { broadcastSalesSync, subscribeToSalesSync } from '@/lib/sales/salesSyncB
 import { formatExpectedTransferError, saveExpectedTransferDate } from '@/lib/sales/expectedTransferDate';
 import ExpectedTransferDateControl from './ExpectedTransferDateControl';
 import { stageToKanbanStatus, parseStageFromNoteText } from './SalesKanban';
+import { getDeviceSwrMemory, readDeviceSwrCache, writeDeviceSwrCache } from '@/lib/cache/deviceSwrCache';
 const RentalActionModal = dynamic(() => import('./RentalActionModal'));
 const SalesDealStatusModal = dynamic(() => import('./SalesDealStatusModal'));
+
+interface MySalesWorkspaceCachePayload {
+  leads: any[];
+  dbPlots: any[];
+  salesOwners: { userId: string; displayName: string }[];
+}
 
 interface Props {
   currentUser?: {
     userId?: string;
+    authUserId?: string;
     id?: string;
     username?: string;
     displayName?: string;
@@ -59,6 +68,7 @@ interface Props {
   onBack?: () => void;
   loadStartupData?: LoadSalesStartupData;
   initialStage?: string;
+  cacheUserScope?: string;
 }
 
 function formatAppointmentDate(value: any): string {
@@ -106,12 +116,18 @@ export default function MySalesWorkspace({
   plots = [],
   onBack,
   loadStartupData,
-  initialStage
+  initialStage,
+  cacheUserScope = '',
 }: Props) {
   // 👤 User identity determination
   const myUsername = currentUser?.username || '';
   const myDisplayName = currentUser?.displayName || currentUser?.name || currentUser?.username || 'พนักงานขาย';
   const myUserId = currentUser?.userId || currentUser?.id || '';
+  const initialWsCache = useMemo(
+    () => (cacheUserScope ? getDeviceSwrMemory<MySalesWorkspaceCachePayload>('my_sales_workspace', cacheUserScope, 'all') : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
 
   const plotsRef = useRef(plots);
   const fetchVersionRef = useRef(0);
@@ -128,11 +144,11 @@ export default function MySalesWorkspace({
   const [actionFilter, setActionFilter] = useState<'due' | 'upcoming' | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
 
-  // 📦 Data State
-  const [leads, setLeads] = useState<any[]>([]);
-  const [dbPlots, setDbPlots] = useState<any[]>(plots || []);
-  const [salesOwners, setSalesOwners] = useState<{ userId: string; displayName: string }[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  // 📦 Data State (hydrated immediately from per-device SWR cache when cacheUserScope is active)
+  const [leads, setLeads] = useState<any[]>(() => initialWsCache?.data.leads ?? []);
+  const [dbPlots, setDbPlots] = useState<any[]>(() => initialWsCache?.data.dbPlots ?? (plots || []));
+  const [salesOwners, setSalesOwners] = useState<{ userId: string; displayName: string }[]>(() => initialWsCache?.data.salesOwners ?? []);
+  const [isLoading, setIsLoading] = useState<boolean>(() => !initialWsCache);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -504,10 +520,19 @@ export default function MySalesWorkspace({
       setLeads(mergedLeads);
 
       // The deployed users table identifies staff by username.
-      setSalesOwners(usersData.filter((u: { role?: unknown }) => isSalesStaffRole(u.role)).map((u: { id: number; username: string }) => ({
+      const mappedOwners = usersData.filter((u: { role?: unknown }) => isSalesStaffRole(u.role)).map((u: { id: number; username: string }) => ({
         userId: String(u.id),
         displayName: u.username
-      })));
+      }));
+      setSalesOwners(mappedOwners);
+
+      if (cacheUserScope) {
+        void writeDeviceSwrCache<MySalesWorkspaceCachePayload>('my_sales_workspace', cacheUserScope, 'all', {
+          leads: mergedLeads,
+          dbPlots: combinedPlots,
+          salesOwners: mappedOwners,
+        });
+      }
     } catch (err: any) {
       if (version === fetchVersionRef.current) {
         console.error('Error fetching sales workspace data:', err);
@@ -519,13 +544,30 @@ export default function MySalesWorkspace({
         setIsRefreshing(false);
       }
     }
-  }, [loadStartupData]);
+  }, [loadStartupData, cacheUserScope]);
 
   useEffect(() => {
     const requests = fetchVersionRef;
-    fetchData();
-    return () => { requests.current++; };
-  }, [fetchData, myUsername, myUserId, currentUser?.role]);
+    let cancelled = false;
+    void (async () => {
+      if (cacheUserScope) {
+        const cached = await readDeviceSwrCache<MySalesWorkspaceCachePayload>('my_sales_workspace', cacheUserScope, 'all');
+        if (!cancelled && cached) {
+          setLeads(cached.data.leads);
+          if (cached.data.dbPlots.length > 0) setDbPlots(cached.data.dbPlots);
+          setSalesOwners(cached.data.salesOwners);
+          setIsLoading(false);
+          void fetchData(true);
+          return;
+        }
+      }
+      if (!cancelled) void fetchData(false);
+    })();
+    return () => {
+      cancelled = true;
+      requests.current++;
+    };
+  }, [fetchData, myUsername, myUserId, currentUser?.role, cacheUserScope]);
 
   // Keep My Sales Hub in sync when SalesKanban or Dashboard updates sales/expected transfer dates
   useEffect(() => {
@@ -569,7 +611,7 @@ export default function MySalesWorkspace({
       );
     } catch (err) {
       console.error('Failed to update expected transfer date from MySalesWorkspace', err);
-      alert(`บันทึกวันคาดโอนไม่สำเร็จ: ${formatExpectedTransferError(err)}`);
+      appAlert(`บันทึกวันคาดโอนไม่สำเร็จ: ${formatExpectedTransferError(err)}`);
     } finally {
       setSavingExpectedTransferIds(prev => prev.filter(id => id !== rowKey));
     }
@@ -987,7 +1029,7 @@ export default function MySalesWorkspace({
       fetchData(true);
     } catch (err: any) {
       console.error('Error creating lead:', err);
-      alert('เกิดข้อผิดพลาดในการบันทึก Lead: ' + (err.message || ''));
+      appAlert('เกิดข้อผิดพลาดในการบันทึก Lead: ' + (err.message || ''));
     } finally {
       setIsSavingLead(false);
     }
@@ -1070,7 +1112,7 @@ export default function MySalesWorkspace({
   const handleCheckInLead = async (lead: any) => {
     const targetLeadId = lead?.leadId || (lead?.sourceKind === 'lead' ? lead?.id : null);
     if (!canWrite || !targetLeadId || lead?.actual_visit_date || checkingInLeadId) return;
-    if (typeof window !== 'undefined' && !window.confirm(`ยืนยันการเช็คอินเข้าชมโครงการสำหรับคุณ ${lead.customer_name}?`)) return;
+    if (!(await appConfirm(`ยืนยันการเช็คอินเข้าชมโครงการสำหรับคุณ ${lead.customer_name}?`))) return;
 
     setCheckingInLeadId(targetLeadId);
     try {
@@ -1110,7 +1152,7 @@ export default function MySalesWorkspace({
       fetchData(true);
     } catch (err: any) {
       console.error('Error checking in lead:', err);
-      alert('เช็คอินเข้าชมไม่สำเร็จ: ' + (err?.message || ''));
+      appAlert('เช็คอินเข้าชมไม่สำเร็จ: ' + (err?.message || ''));
     } finally {
       setCheckingInLeadId(null);
     }

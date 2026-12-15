@@ -16,7 +16,13 @@ import { LeadTrackerHeader } from './LeadTrackerPresentation';
 import { EMPTY_TRACKER_FILTERS } from '@/lib/sales/centralTracker';
 import SalesOverlay from './SalesOverlay';
 import { getLeadStage } from '@/lib/sales/leadStage';
-type CurrentSalesActor = { id?: string | number; userId?: string; username?: string; role?: string };
+import {
+  getDeviceSwrMemory,
+  invalidateDeviceSwrNamespace,
+  readDeviceSwrCache,
+  writeDeviceSwrCache,
+} from '@/lib/cache/deviceSwrCache';
+type CurrentSalesActor = { id?: string | number; authUserId?: string; userId?: string; username?: string; role?: string };
 
 const snapshotCache = new Map<string, CentralSearchSnapshot>();
 
@@ -250,10 +256,19 @@ export default function CentralLeadsView({
   const [showForm, setShowForm] = useState(false);
   const [notice, setNotice] = useState('');
   const actorKey = `${currentUser?.userId || currentUser?.id || 'server'}:${currentUser?.role || ''}`;
+  const deviceCacheUserScope =
+    api === centralApi
+      ? String(currentUser?.authUserId || currentUser?.userId || currentUser?.id || currentUser?.username || '')
+      : '';
+  const deviceCacheSubKey = `${page}:${JSON.stringify(appliedFilters)}`;
   useEffect(() => { setShowForm(false); setNotice(''); }, [actorKey]);
   const key = `${actorKey}:${page}:${revision}:${JSON.stringify(appliedFilters)}`;
   const [state, setState] = useState<{ key: string; api?: CentralApi; data: CentralSearchSnapshot | null; error: Error | null }>(() => {
-    const cached = snapshotCache.get(key);
+    const cached =
+      snapshotCache.get(key) ||
+      (deviceCacheUserScope
+        ? getDeviceSwrMemory<CentralSearchSnapshot>('central_leads', deviceCacheUserScope, deviceCacheSubKey)?.data
+        : undefined);
     return cached ? { key, api, data: cached, error: null } : { key: '', data: null, error: null };
   });
   const current = state.key === key && state.api === api;
@@ -291,10 +306,25 @@ export default function CentralLeadsView({
   useEffect(() => {
     let cancelled = false;
     const epoch = identityEpoch.current;
+
+    if (deviceCacheUserScope) {
+      void readDeviceSwrCache<CentralSearchSnapshot>('central_leads', deviceCacheUserScope, deviceCacheSubKey).then((cached) => {
+        if (!cancelled && epoch === identityEpoch.current && cached) {
+          snapshotCache.set(key, cached.data);
+          setState((prev) =>
+            prev.key === key && prev.data ? prev : { key, api, data: cached.data, error: null }
+          );
+        }
+      });
+    }
+
     fetchCentralLeadsSnapshot(page, appliedFilters, api, currentUser).then(data => {
       if (!cancelled && epoch === identityEpoch.current) {
         snapshotCache.set(key, data);
         setState({ key, api, data, error: null });
+        if (deviceCacheUserScope) {
+          void writeDeviceSwrCache('central_leads', deviceCacheUserScope, deviceCacheSubKey, data);
+        }
       }
     }).catch(failure => {
       if (!cancelled && epoch === identityEpoch.current) {
@@ -302,10 +332,12 @@ export default function CentralLeadsView({
       }
     });
     return () => { cancelled = true; };
-  }, [api, page, key, appliedFilters, actorKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, page, key, appliedFilters, actorKey, deviceCacheUserScope]);
 
   useEffect(() => api.watchIdentity?.(() => {
     snapshotCache.clear();
+    invalidateDeviceSwrNamespace('central_leads');
     identityEpoch.current += 1;
     setShowForm(false); setNotice('บัญชีเปลี่ยนแล้ว แบบฟอร์มที่ยังไม่ส่งถูกปิด หากเคยส่งคำขอค้าง ให้กลับบัญชีเดิมและเปิดบันทึก Lead ใหม่เพื่อตรวจคำขอเดิม'); setFilterError(''); setFilters({ ...EMPTY_TRACKER_FILTERS });
     setAppliedFilters({ ...EMPTY_TRACKER_FILTERS }); setPage(0); setRevision(n => n + 1);

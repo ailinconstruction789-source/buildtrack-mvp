@@ -9,6 +9,7 @@ import {
 import * as XLSX from 'xlsx';
 import { supabase } from '@/lib/supabase';
 import SalesOverlay from './SalesOverlay';
+import { appAlert } from '@/lib/ui/appDialog';
 
 interface Props {
   isOpen: boolean;
@@ -435,7 +436,7 @@ export default function AdminCustomerImportExportModal({
       XLSX.writeFile(wb, fileName);
     } catch (err: any) {
       console.error('Error exporting data:', err);
-      alert('เกิดข้อผิดพลาดในการส่งออกไฟล์ Excel: ' + (err.message || ''));
+      appAlert('เกิดข้อผิดพลาดในการส่งออกไฟล์ Excel: ' + (err.message || ''));
     } finally {
       setIsExporting(false);
     }

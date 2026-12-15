@@ -7,6 +7,7 @@ import {
 import { Plot } from '@/types/database.types';
 import MeterPhotoConfirmationModal from '../MeterPhotoConfirmationModal';
 import SalesOverlay from './SalesOverlay';
+import { appAlert } from '@/lib/ui/appDialog';
 
 interface AdminDocsManagerProps {
   plots: Plot[];
@@ -123,7 +124,7 @@ export default function AdminDocsManager({
       onUpdate(); // refresh data
     } catch (err) {
       console.error('Error updating document status:', err);
-      alert('เกิดข้อผิดพลาดในการบันทึกข้อมูล');
+      appAlert('เกิดข้อผิดพลาดในการบันทึกข้อมูล');
     } finally {
       setSavingId(null);
     }

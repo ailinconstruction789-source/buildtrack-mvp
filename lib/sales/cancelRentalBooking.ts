@@ -1,3 +1,4 @@
+import { appConfirm } from '@/lib/ui/appDialog';
 import { canEditSalesRole } from './leadStage';
 import { classifySalesDeal } from './dealClassification';
 import {
@@ -15,7 +16,7 @@ export interface CancelRentalBookingParams {
   reason?: string | null;
   requestId?: string;
   skipConfirm?: boolean;
-  confirm?: (message: string) => boolean;
+  confirm?: (message: string) => boolean | Promise<boolean>;
 }
 
 export interface CancelRentalBookingResult {
@@ -121,10 +122,8 @@ export async function cancelRentalBooking({
 
   const customerDisplayName = lead.customer_name || lead.name || 'ลูกค้า';
   if (!skipConfirm) {
-    const confirmFn =
-      confirm ??
-      ((msg: string) => (typeof window !== 'undefined' ? window.confirm(msg) : false));
-    const ok = confirmFn(`ยืนยันยกเลิกการจองเช่าของคุณ "${customerDisplayName}" และคืนแปลงใช่หรือไม่?`);
+    const confirmFn = confirm ?? ((msg: string) => appConfirm(msg));
+    const ok = await confirmFn(`ยืนยันยกเลิกการจองเช่าของคุณ "${customerDisplayName}" และคืนแปลงใช่หรือไม่?`);
     if (!ok) {
       return { status: 'aborted', message: '', shouldRefresh: false };
     }

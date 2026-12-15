@@ -1149,11 +1149,23 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
       if (typeof window !== 'undefined') {
         broadcastSalesSync({ type: 'sales_deal_saved', timestamp: Date.now() });
       }
-      progress.current.payload = null;
-      progress.current.effectiveValues = null;
+      progress.current = { lead: false, sale: false, history: false, payload: null, effectiveValues: null };
       dirtyFieldsRef.current.clear();
       originalBaseline.current = { ...submitted.draft };
       setBaselineState({ ...submitted.draft });
+      setInitial(submitted.target);
+      setTarget(submitted.target);
+      setNote('');
+      setReason('');
+      setConfirmed(false);
+      setConflictNotice(null);
+      if (serverSnapshot.current) {
+        serverSnapshot.current = {
+          ...serverSnapshot.current,
+          stage: submitted.target,
+          values: { ...submitted.draft },
+        };
+      }
       initialEventDateRef.current = submitted.eventDate;
       isEventDateDirtyRef.current = false;
       initialHandoverDateRef.current = submitted.handoverDate;
@@ -1165,6 +1177,7 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
       setExtraTransferDiscountNote('');
       appliedExtraDiscountRef.current = 0;
       setAppliedTransferDiscountIds([]);
+      setRefreshTrigger(n => n + 1);
       if (mounted.current) onSaved(`อัปเดตข้อมูลลูกค้าและการขายแล้ว${stageChanged ? ` — ${option.label}` : ''}`);
     } catch (failure) {
       if (!mounted.current) return;
@@ -1697,7 +1710,11 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
         <p className="text-xs text-slate-500">ลูกค้าเก่าเก็บประวัติจากดีลเดิมได้ แม้ไม่มี Lead หรือวันที่บางขั้นตอน</p>
         {editingCrmDetails ? <>
           <CustomerDealDetailsEditor saleId={protectedSale.id} projectName={projectName} currentUserId={actorId}
-            onBusyChange={setBusy} onSaved={() => onSaved('อัปเดตข้อมูลลูกค้าและดีล CRM แล้ว')} />
+            onBusyChange={setBusy} onSaved={() => {
+              setEditingCrmDetails(false);
+              setRefreshTrigger(n => n + 1);
+              onSaved('อัปเดตข้อมูลลูกค้าและดีล CRM แล้ว');
+            }} />
           <button type="button" disabled={busy} onClick={() => setEditingCrmDetails(false)} className="text-sm font-semibold disabled:opacity-50">ปิดการแก้ข้อมูล</button>
         </> : <>
           {protectedSale.editingAvailable === true && canEditSalesRole(currentUser?.role) && <button type="button" disabled={loading || busy || !projectName || !actorId}

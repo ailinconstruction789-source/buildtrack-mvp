@@ -8,6 +8,7 @@ import {
   Calendar, Check, User, Loader2, Camera, ImageIcon, XCircle
 } from 'lucide-react';
 import ReceiptUploadModal from './ReceiptUploadModal';
+import { appAlert, appConfirm } from '@/lib/ui/appDialog';
 
 interface MaterialStoreDashboardProps {
   view: string;
@@ -61,7 +62,7 @@ export default function MaterialStoreDashboard({
 
   const handleCompleteReceipt = async (req: any) => {
     const isCurrentStore = captureStoreScope();
-    if (!window.confirm('ยืนยันว่าได้รับของครบถ้วนแล้ว?')) return;
+    if (!(await appConfirm('ยืนยันว่าได้รับของครบถ้วนแล้ว?'))) return;
     setIsProcessing(req.id);
     try {
       const { error: dbError } = await supabase
@@ -81,9 +82,9 @@ export default function MaterialStoreDashboard({
           prev.map((r: any) => r.id === req.id ? { ...r, status: 'received', updated_by: loggedInUser?.username || 'Store', updated_at: new Date().toISOString() } : r)
         );
       }
-      alert('ยืนยันการรับของครบถ้วนสำเร็จ!');
+      appAlert('ยืนยันการรับของครบถ้วนสำเร็จ!');
     } catch (error: any) {
-      if (isCurrentStore()) alert('เกิดข้อผิดพลาด: ' + (error.message || JSON.stringify(error)));
+      if (isCurrentStore()) appAlert('เกิดข้อผิดพลาด: ' + (error.message || JSON.stringify(error)));
     } finally {
       if (isCurrentStore()) setIsProcessing(current => current === req.id ? null : current);
     }
@@ -157,11 +158,11 @@ export default function MaterialStoreDashboard({
           prev.map((r: any) => r.id === reqId ? { ...r, ...updatePayload } : r)
         );
       } else {
-        alert('ปรับสถานะสำเร็จ');
+        appAlert('ปรับสถานะสำเร็จ');
       }
     } catch (err: any) {
       console.error('Error updating material request:', err);
-      if (isCurrentStore()) alert('เกิดข้อผิดพลาด: ' + err.message);
+      if (isCurrentStore()) appAlert('เกิดข้อผิดพลาด: ' + err.message);
     } finally {
       if (isCurrentStore()) setIsProcessing(current => current === reqId ? null : current);
     }
@@ -369,8 +370,8 @@ export default function MaterialStoreDashboard({
                 
                 {(req.status === 'ordered' || req.status === 'received') && (
                   <button 
-                    onClick={() => {
-                      if(window.confirm('คุณต้องการย้อนสถานะกลับไปเป็น "รอดำเนินการสั่งซื้อ" หรือไม่?')) {
+                    onClick={async () => {
+                      if (await appConfirm('คุณต้องการย้อนสถานะกลับไปเป็น "รอดำเนินการสั่งซื้อ" หรือไม่?')) {
                         handleUpdateStatus(req.id, 'requested');
                       }
                     }}
@@ -402,7 +403,7 @@ export default function MaterialStoreDashboard({
             if (setMaterialReceipts) {
               setMaterialReceipts((previous: any[]) => [newReceipt, ...(previous || []).filter(receipt => receipt.id !== newReceipt.id)]);
             }
-            alert('บันทึกรูปรับของเรียบร้อยแล้ว');
+            appAlert('บันทึกรูปรับของเรียบร้อยแล้ว');
           }}
           plotId={receiptUploadTask.plot?.id || ''}
           taskId={receiptUploadTask.task?.id || ''}
@@ -508,7 +509,7 @@ export default function MaterialStoreDashboard({
               <button 
                 onClick={() => {
                   if (!prNumberInput.trim()) {
-                    alert('กรุณาระบุหมายเลข PR');
+                    appAlert('กรุณาระบุหมายเลข PR');
                     return;
                   }
                   executeStatusUpdate(prPromptTask, 'ordered', prNumberInput.trim());

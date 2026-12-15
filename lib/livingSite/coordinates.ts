@@ -294,9 +294,10 @@ export function validateBuildingPlacement(params: {
   const sinR = Math.sin(rotation);
 
   for (const pt of localSamples) {
-    // Rotated point
-    const rotX = pt.x * cosR - pt.z * sinR;
-    const rotZ = pt.x * sinR + pt.z * cosR;
+    // Three.js right-handed rotation around +Y axis (rotation.y = rotation):
+    // local +Z (front) rotates to +X (East) at +PI/2 and -X (West) at -PI/2
+    const rotX = pt.x * cosR + pt.z * sinR;
+    const rotZ = -pt.x * sinR + pt.z * cosR;
 
     const sampleWorldX = bWorldX + rotX;
     const sampleWorldZ = bWorldZ + rotZ;
@@ -358,11 +359,16 @@ export function suggestFacingFromRoads(
   }
 
   // Priority order by count of bordering road cells
+  // In Three.js (rotation.y):
+  // - 0 rad faces South (+Z)
+  // - +PI/2 rad faces East (+X)
+  // - PI rad faces North (-Z)
+  // - -PI/2 (or 3*PI/2) rad faces West (-X)
   const counts = [
     { facing: 'south' as const, rotation: 0, count: southRoads },
     { facing: 'north' as const, rotation: Math.PI, count: northRoads },
-    { facing: 'east' as const, rotation: -Math.PI / 2, count: eastRoads },
-    { facing: 'west' as const, rotation: Math.PI / 2, count: westRoads }
+    { facing: 'east' as const, rotation: Math.PI / 2, count: eastRoads },
+    { facing: 'west' as const, rotation: -Math.PI / 2, count: westRoads }
   ];
 
   counts.sort((a, b) => b.count - a.count);
@@ -373,4 +379,26 @@ export function suggestFacingFromRoads(
 
   // Default facing south (rotation 0)
   return { facing: 'south', rotation: 0 };
+}
+
+/**
+ * Converts a Three.js Y-axis rotation angle (in radians) to a cardinal facing direction.
+ * Local +Z is the front of the house:
+ * - 0 rad -> 'south' (+Z)
+ * - +PI/2 rad (90°) -> 'east' (+X)
+ * - PI rad (180°) -> 'north' (-Z)
+ * - 3*PI/2 or -PI/2 rad (270° / -90°) -> 'west' (-X)
+ */
+export function rotationToCardinalFacing(rotationRad: number): 'north' | 'east' | 'south' | 'west' {
+  const normAngle = ((rotationRad % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+  if (normAngle >= Math.PI * 0.25 && normAngle < Math.PI * 0.75) {
+    return 'east';
+  }
+  if (normAngle >= Math.PI * 0.75 && normAngle < Math.PI * 1.25) {
+    return 'north';
+  }
+  if (normAngle >= Math.PI * 1.25 && normAngle < Math.PI * 1.75) {
+    return 'west';
+  }
+  return 'south';
 }

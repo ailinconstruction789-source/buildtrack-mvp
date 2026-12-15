@@ -4,35 +4,73 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { classifyPlotOccupancy } from '@/lib/sales/plotAvailability';
 import { Loader2, Search, Building2, UserCircle, DollarSign, Home, CheckCircle2, Clock } from 'lucide-react';
+import { getDeviceSwrMemory, readDeviceSwrCache, writeDeviceSwrCache } from '@/lib/cache/deviceSwrCache';
 
-export default function SalesSummaryTable() {
-  const [loading, setLoading] = useState(true);
-  const [projects, setProjects] = useState<any[]>([]);
-  const [selectedProject, setSelectedProject] = useState<string>('');
+interface SalesSummaryCachePayload {
+  plots: any[];
+  sales: any[];
+  rentalContracts: any[];
+  leads: any[];
+}
+
+export default function SalesSummaryTable({ cacheUserScope = '' }: { cacheUserScope?: string }) {
+  const initialProjCache = useMemo(
+    () => getDeviceSwrMemory<any[]>('sales_summary_projects', cacheUserScope, 'all'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const defaultProject = initialProjCache?.data?.[0]?.name || '';
+  const initialSummaryCache = useMemo(
+    () => (defaultProject ? getDeviceSwrMemory<SalesSummaryCachePayload>('sales_summary_table', cacheUserScope, defaultProject) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const [loading, setLoading] = useState<boolean>(() => !initialSummaryCache);
+  const [projects, setProjects] = useState<any[]>(() => initialProjCache?.data ?? []);
+  const [selectedProject, setSelectedProject] = useState<string>(() => defaultProject);
   
-  const [plots, setPlots] = useState<any[]>([]);
-  const [sales, setSales] = useState<any[]>([]);
-  const [rentalContracts, setRentalContracts] = useState<any[]>([]);
-  const [leads, setLeads] = useState<any[]>([]);
+  const [plots, setPlots] = useState<any[]>(() => initialSummaryCache?.data.plots ?? []);
+  const [sales, setSales] = useState<any[]>(() => initialSummaryCache?.data.sales ?? []);
+  const [rentalContracts, setRentalContracts] = useState<any[]>(() => initialSummaryCache?.data.rentalContracts ?? []);
+  const [leads, setLeads] = useState<any[]>(() => initialSummaryCache?.data.leads ?? []);
 
-  // Fetch projects on mount
+  // Fetch projects on mount (with device SWR cache)
   useEffect(() => {
+    let cancelled = false;
     const fetchProjects = async () => {
+      const cachedProjs = await readDeviceSwrCache<any[]>('sales_summary_projects', cacheUserScope, 'all');
+      if (!cancelled && cachedProjs && cachedProjs.data.length > 0) {
+        setProjects(cachedProjs.data);
+        setSelectedProject(prev => prev || cachedProjs.data[0].name);
+      }
       const { data } = await supabase.from('projects').select('name').order('name');
-      if (data && data.length > 0) {
+      if (!cancelled && data && data.length > 0) {
         setProjects(data);
-        setSelectedProject(data[0].name);
+        setSelectedProject(prev => prev || data[0].name);
+        await writeDeviceSwrCache('sales_summary_projects', cacheUserScope, 'all', data);
       }
     };
-    fetchProjects();
-  }, []);
+    void fetchProjects();
+    return () => { cancelled = true; };
+  }, [cacheUserScope]);
 
-  // Fetch data when project changes
+  // Fetch data when project changes (Stale-While-Revalidate via Memory + IndexedDB)
   useEffect(() => {
     if (!selectedProject) return;
+    let cancelled = false;
     
     const fetchData = async () => {
-      setLoading(true);
+      const cached = await readDeviceSwrCache<SalesSummaryCachePayload>('sales_summary_table', cacheUserScope, selectedProject);
+      if (cancelled) return;
+      if (cached) {
+        setPlots(cached.data.plots);
+        setSales(cached.data.sales);
+        setRentalContracts(cached.data.rentalContracts);
+        setLeads(cached.data.leads);
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
       try {
         // 1. Fetch plots excluding infra
         const { data: pData } = await supabase
@@ -41,7 +79,6 @@ export default function SalesSummaryTable() {
           .eq('project_name', selectedProject);
         
         const validPlots = (pData || []).filter(p => p.house_types?.type_name !== 'สาธารณูปโภค');
-        setPlots(validPlots);
 
         // 2. Fetch sales & rental contracts for these plots
         const plotIds = validPlots.map(p => p.id);
@@ -59,8 +96,6 @@ export default function SalesSummaryTable() {
             if (rcChunk) rcData = [...rcData, ...rcChunk];
           }
         }
-        setSales(sData);
-        setRentalContracts(rcData);
 
         // 3. Fetch leads for these sales
         const leadIds = sData.map(s => s.lead_id).filter(Boolean);
@@ -73,16 +108,27 @@ export default function SalesSummaryTable() {
             if (data) lData = [...lData, ...data];
           }
         }
+        if (cancelled) return;
+        setPlots(validPlots);
+        setSales(sData);
+        setRentalContracts(rcData);
         setLeads(lData);
+        await writeDeviceSwrCache<SalesSummaryCachePayload>('sales_summary_table', cacheUserScope, selectedProject, {
+          plots: validPlots,
+          sales: sData,
+          rentalContracts: rcData,
+          leads: lData,
+        });
 
       } catch (e) {
         console.error(e);
       }
-      setLoading(false);
+      if (!cancelled) setLoading(false);
     };
 
-    fetchData();
-  }, [selectedProject]);
+    void fetchData();
+    return () => { cancelled = true; };
+  }, [selectedProject, cacheUserScope]);
 
   // Combine data using unified plot occupancy rules
   const tableData = useMemo(() => {

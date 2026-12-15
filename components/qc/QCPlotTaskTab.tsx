@@ -12,6 +12,7 @@ import { QCPlotTaskConfig, QCFormTemplate, QCReferenceDrawing } from '@/types/qc
 import { resolveTaskInspectionConfig } from '@/lib/qc/qcConfigService';
 import QCFormLibraryModal from './QCFormLibraryModal';
 import QCDrawingLibraryModal from './QCDrawingLibraryModal';
+import { appAlert, appConfirm } from '@/lib/ui/appDialog';
 
 interface QCPlotTaskTabProps {
   plot: any;
@@ -90,7 +91,7 @@ export default function QCPlotTaskTab({
       await loadPlotTasksQC();
       setActiveTaskTarget(null);
     } catch (err: any) {
-      alert(err.message || 'บันทึกการปรับเฉพาะแปลงไม่สำเร็จ');
+      appAlert(err.message || 'บันทึกการปรับเฉพาะแปลงไม่สำเร็จ');
     }
   };
 
@@ -114,13 +115,13 @@ export default function QCPlotTaskTab({
       await loadPlotTasksQC();
       setActiveTaskTarget(null);
     } catch (err: any) {
-      alert(err.message || 'บันทึกแบบเฉพาะแปลงไม่สำเร็จ');
+      appAlert(err.message || 'บันทึกแบบเฉพาะแปลงไม่สำเร็จ');
     }
   };
 
   // Revert Plot Override to Standard
   const handleRevertToStandard = async (task: any) => {
-    if (!confirm(`คุณต้องการลบการปรับแต่งเฉพาะแปลงของงาน "${task.task_name}" และกลับไปใช้มาตรฐานโครงการหรือไม่?`)) return;
+    if (!(await appConfirm(`คุณต้องการลบการปรับแต่งเฉพาะแปลงของงาน "${task.task_name}" และกลับไปใช้มาตรฐานโครงการหรือไม่?`))) return;
 
     try {
       await supabase
@@ -131,7 +132,7 @@ export default function QCPlotTaskTab({
 
       await loadPlotTasksQC();
     } catch (err: any) {
-      alert(err.message || 'ไม่สามารถคืนค่าเป็นมาตรฐานได้');
+      appAlert(err.message || 'ไม่สามารถคืนค่าเป็นมาตรฐานได้');
     }
   };
 

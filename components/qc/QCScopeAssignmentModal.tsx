@@ -14,6 +14,7 @@ import {
   SmartPlotQCPreview 
 } from '@/lib/qc/qcConfigService';
 import { supabase } from '@/lib/supabase';
+import { appAlert } from '@/lib/ui/appDialog';
 
 interface QCScopeAssignmentModalProps {
   isOpen: boolean;
@@ -166,7 +167,7 @@ export default function QCScopeAssignmentModal({
   // Execution: Smart Activation
   const handleExecuteActivation = async () => {
     if (selectedPlotIds.length === 0) {
-      alert('กรุณาเลือกแปลงที่ต้องการเปิดใช้งานอย่างน้อย 1 แปลง');
+      appAlert('กรุณาเลือกแปลงที่ต้องการเปิดใช้งานอย่างน้อย 1 แปลง');
       return;
     }
 
@@ -183,7 +184,7 @@ export default function QCScopeAssignmentModal({
       setActivationResult(result);
     } catch (err: any) {
       console.error('Error executing smart activation:', err);
-      alert(err.message || 'เกิดข้อผิดพลาดในการเปิดใช้งานระบบฟอร์ม');
+      appAlert(err.message || 'เกิดข้อผิดพลาดในการเปิดใช้งานระบบฟอร์ม');
     } finally {
       setIsActivating(false);
     }

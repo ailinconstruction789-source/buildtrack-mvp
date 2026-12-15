@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { Plot } from '@/types/database.types';
 import SalesOverlay from './sales/SalesOverlay';
+import { appAlert } from '@/lib/ui/appDialog';
 
 interface MeterPhotoConfirmationModalProps {
   isOpen: boolean;
@@ -162,7 +163,7 @@ export default function MeterPhotoConfirmationModal({
       onClose();
     } catch (err: any) {
       console.error('Error saving meter confirmation:', err);
-      alert('บันทึกข้อมูลไม่สำเร็จ: ' + (err.message || 'โปรดลองอีกครั้ง'));
+      appAlert('บันทึกข้อมูลไม่สำเร็จ: ' + (err.message || 'โปรดลองอีกครั้ง'));
     } finally {
       setIsSubmitting(false);
     }

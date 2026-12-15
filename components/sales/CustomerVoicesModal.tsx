@@ -5,6 +5,7 @@ import { X, Star, Save, MessageSquare, Check, User, Heart, Sparkles, Building, L
 import { supabase } from '@/lib/supabase';
 import { CustomerVoice, Lead } from '@/types/sales';
 import SalesOverlay from './SalesOverlay';
+import { appAlert } from '@/lib/ui/appDialog';
 
 interface CustomerVoicesModalProps {
   isOpen: boolean;
@@ -178,7 +179,7 @@ export default function CustomerVoicesModal({
       onClose();
     } catch (err) {
       console.error('Save survey error:', err);
-      alert('บันทึกแบบสำรวจไม่สำเร็จ');
+      appAlert('บันทึกแบบสำรวจไม่สำเร็จ');
     } finally {
       setLoading(false);
     }

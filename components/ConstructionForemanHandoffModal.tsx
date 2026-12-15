@@ -17,6 +17,7 @@ import {
   executeConstructionForemanHandoff,
 } from '@/lib/foremanHandoff';
 import { supabase } from '@/lib/supabase';
+import { appAlert } from '@/lib/ui/appDialog';
 
 interface ConstructionForemanHandoffModalProps {
   isOpen: boolean;
@@ -73,7 +74,7 @@ export default function ConstructionForemanHandoffModal({
   const handleSubmit = async () => {
     if (!selectedForeman) {
       if (showAlert) showAlert('แจ้งเตือน', 'กรุณาเลือกโฟร์แมนคนใหม่ที่จะรับผิดชอบแปลงนี้');
-      else alert('กรุณาเลือกโฟร์แมนคนใหม่');
+      else appAlert('กรุณาเลือกโฟร์แมนคนใหม่');
       return;
     }
 
@@ -105,7 +106,7 @@ export default function ConstructionForemanHandoffModal({
       onClose();
     } catch (err: any) {
       if (showAlert) showAlert('ข้อผิดพลาด', err.message || 'บันทึกการส่งมอบไม่สำเร็จ');
-      else alert(err.message || 'บันทึกการส่งมอบไม่สำเร็จ');
+      else appAlert(err.message || 'บันทึกการส่งมอบไม่สำเร็จ');
     } finally {
       setIsSubmitting(false);
     }

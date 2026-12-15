@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { backfillUnassignedSnapshotsForPlot, isUnassignedForemanName } from '@/lib/handoverForeman';
+import { appAlert } from '@/lib/ui/appDialog';
 
 interface AdminPlotViewProps {
   setView: (view: string) => void;
@@ -237,9 +238,9 @@ export default function AdminPlotView({
       setShowBulkEditModal(false);
       const count = selectedPlotIds.size;
       setSelectedPlotIds(new Set());
-      alert(`บันทึกการเปลี่ยนแปลง ${count} แปลงเรียบร้อยแล้ว`);
+      appAlert(`บันทึกการเปลี่ยนแปลง ${count} แปลงเรียบร้อยแล้ว`);
     } catch (err: any) {
-      alert(err.message || 'บันทึกการเปลี่ยนแปลงไม่สำเร็จ');
+      appAlert(err.message || 'บันทึกการเปลี่ยนแปลงไม่สำเร็จ');
     } finally {
       setIsUpdating(false);
     }
@@ -258,7 +259,7 @@ export default function AdminPlotView({
   const handleSavePlotEdit = async () => {
     if (!editingPlot) return;
     if (!editHouseTypeId) {
-      alert('กรุณาเลือกแบบบ้านหรือสาธารณูปโภคครับ');
+      appAlert('กรุณาเลือกแบบบ้านหรือสาธารณูปโภคครับ');
       return;
     }
 
@@ -304,7 +305,7 @@ export default function AdminPlotView({
       if (fetchAllData) await fetchAllData();
       setEditingPlot(null);
     } catch (err: any) {
-      alert(err.message || 'บันทึกการแก้ไขไม่สำเร็จ');
+      appAlert(err.message || 'บันทึกการแก้ไขไม่สำเร็จ');
     } finally {
       setIsUpdating(false);
     }
@@ -340,11 +341,11 @@ export default function AdminPlotView({
   // Submit Bulk Create
   const handleConfirmBulkCreate = async () => {
     if (!selectedProject?.name) {
-      alert('กรุณาเลือกโครงการก่อนครับ');
+      appAlert('กรุณาเลือกโครงการก่อนครับ');
       return;
     }
     if (!bulkHouseTypeId) {
-      alert('กรุณาเลือกแบบบ้านเริ่มต้นสำหรับแปลงที่จะสร้างครับ');
+      appAlert('กรุณาเลือกแบบบ้านเริ่มต้นสำหรับแปลงที่จะสร้างครับ');
       return;
     }
     if (generatedBulkList.length === 0) return;
@@ -374,9 +375,9 @@ export default function AdminPlotView({
 
       if (fetchAllData) await fetchAllData();
       setShowBulkModal(false);
-      alert(`เพิ่มแปลงสำเร็จ ${plotsToInsert.length} แปลงเข้าสู่โครงการ ${selectedProject.name}`);
+      appAlert(`เพิ่มแปลงสำเร็จ ${plotsToInsert.length} แปลงเข้าสู่โครงการ ${selectedProject.name}`);
     } catch (err: any) {
-      alert(err.message || 'สร้างแปลงเป็นชุดไม่สำเร็จ');
+      appAlert(err.message || 'สร้างแปลงเป็นชุดไม่สำเร็จ');
     } finally {
       setIsUpdating(false);
     }
@@ -385,11 +386,11 @@ export default function AdminPlotView({
   // Submit Single Plot
   const handleSaveSinglePlot = async () => {
     if (!selectedProject?.name) {
-      alert('กรุณาเลือกโครงการก่อนครับ');
+      appAlert('กรุณาเลือกโครงการก่อนครับ');
       return;
     }
     if (!singlePlotName.trim() || !singleHouseTypeId) {
-      alert('กรุณาระบุรหัสแปลงและเลือกแบบบ้านครับ');
+      appAlert('กรุณาระบุรหัสแปลงและเลือกแบบบ้านครับ');
       return;
     }
 
@@ -421,7 +422,7 @@ export default function AdminPlotView({
       setShowAddSingleModal(false);
       setSinglePlotName('');
     } catch (err: any) {
-      alert(err.message || 'เพิ่มแปลงไม่สำเร็จ');
+      appAlert(err.message || 'เพิ่มแปลงไม่สำเร็จ');
     } finally {
       setIsUpdating(false);
     }

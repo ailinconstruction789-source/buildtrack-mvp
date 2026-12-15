@@ -8,10 +8,26 @@ import QCDailyInspectionPlanSlideOver from './qc/QCDailyInspectionPlanSlideOver'
 import QCInspectionAuditCalendar from './qc/QCInspectionAuditCalendar';
 import { getMonthlyQCPlanItems, getQCTaskWeights, type QCPlanItem } from '@/lib/qc/qcInspectionPlanService';
 import { getQCLeaveRequests, type QCLeaveRequest } from '@/lib/qc/qcLeaveAndStandInService';
+import { getDeviceSwrMemory, readDeviceSwrCache, writeDeviceSwrCache } from '@/lib/cache/deviceSwrCache';
+
+interface QcPerfAuxCache {
+  qcPlanItems: QCPlanItem[];
+  qcLeaves: QCLeaveRequest[];
+}
 
 export default function QCPerformanceDashboard({
-  plots, taskTemplates, defects, allUpdatesRecord, assignments, isAdmin, isOwner, inspectionQueue
+  plots, taskTemplates, defects, allUpdatesRecord, assignments, isAdmin, isOwner, inspectionQueue, cacheUserScope = 'default'
 }: any) {
+  const nowRef = useMemo(() => {
+    const d = new Date();
+    return { year: d.getFullYear(), month: d.getMonth() + 1 };
+  }, []);
+  const qcCacheSubKey = `${nowRef.year}-${nowRef.month}`;
+  const initialQcAux = useMemo(
+    () => getDeviceSwrMemory<QcPerfAuxCache>('qc_performance', cacheUserScope, qcCacheSubKey),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
   const [qcFilterStartDate, setQcFilterStartDate] = useState<string>(() => constructionQueueDate());
   const [qcFilterEndDate, setQcFilterEndDate] = useState<string>(() => constructionQueueDate());
   const [showQCDailyModal, setShowQCDailyModal] = useState(false);
@@ -20,28 +36,42 @@ export default function QCPerformanceDashboard({
   const [valueChartRange, setValueChartRange] = useState<number>(14);
   const [suspectPage, setSuspectPage] = useState(1);
   const [showQCPlanSlideOver, setShowQCPlanSlideOver] = useState(false);
-  const [qcPlanItems, setQcPlanItems] = useState<QCPlanItem[]>([]);
-  const [qcLeaves, setQcLeaves] = useState<QCLeaveRequest[]>([]);
+  const [qcPlanItems, setQcPlanItems] = useState<QCPlanItem[]>(() => initialQcAux?.data.qcPlanItems ?? []);
+  const [qcLeaves, setQcLeaves] = useState<QCLeaveRequest[]>(() => initialQcAux?.data.qcLeaves ?? []);
 
   useEffect(() => {
-    const now = new Date();
-    getQCTaskWeights().then(wMap => {
-      getMonthlyQCPlanItems({
-        year: now.getFullYear(),
-        month: now.getMonth() + 1,
+    let active = true;
+    void (async () => {
+      const cached = await readDeviceSwrCache<QcPerfAuxCache>('qc_performance', cacheUserScope, qcCacheSubKey);
+      if (active && cached) {
+        setQcPlanItems(cached.data.qcPlanItems);
+        setQcLeaves(cached.data.qcLeaves);
+      }
+
+      const [wMap, reqs] = await Promise.all([
+        getQCTaskWeights(),
+        getQCLeaveRequests(),
+      ]);
+      const items = await getMonthlyQCPlanItems({
+        year: nowRef.year,
+        month: nowRef.month,
         inspectionQueue,
         allUpdatesRecord,
         plots,
         weightsMap: wMap,
-      }).then(items => {
-        if (items) setQcPlanItems(items);
       });
-    });
-
-    getQCLeaveRequests().then(reqs => {
-      if (reqs) setQcLeaves(reqs);
-    });
-  }, [inspectionQueue, allUpdatesRecord, plots]);
+      if (!active) return;
+      const nextItems = items || [];
+      const nextLeaves = reqs || [];
+      setQcPlanItems(nextItems);
+      setQcLeaves(nextLeaves);
+      await writeDeviceSwrCache<QcPerfAuxCache>('qc_performance', cacheUserScope, qcCacheSubKey, {
+        qcPlanItems: nextItems,
+        qcLeaves: nextLeaves,
+      });
+    })();
+    return () => { active = false; };
+  }, [inspectionQueue, allUpdatesRecord, plots, cacheUserScope, qcCacheSubKey, nowRef.year, nowRef.month]);
 
   const projectNames = useMemo(() => {
     const s = new Set<string>();

@@ -3,6 +3,33 @@ import { supabase } from '@/lib/supabase';
 import { buildPlotLeadLookup, orderPlotMatchingLeads, type PlotLeadMatchInput } from '@/lib/plotLeadLookup';
 import { fetchPaginatedRows } from '@/lib/fetchPaginatedRows';
 import type { SalesStartupData, LoadSalesStartupData } from '@/types/salesStartup';
+import { readDeviceSwrCache, writeDeviceSwrCache } from '@/lib/cache/deviceSwrCache';
+
+interface CoreDeviceCacheSnapshot {
+  projects: any[];
+  houseTypes: any[];
+  taskTemplates: any[];
+  plots: any[];
+  contractors: any[];
+  assignments?: any[];
+  schedules?: Record<string, any>;
+  defects?: any[];
+  latestUpdatesMap?: Record<string, any>;
+  taskDates?: Record<string, any>;
+  plotStatuses?: any[];
+  plotOverallStatuses?: any[];
+  qcSePerformance?: any[];
+  inspectionQueueView?: any[];
+}
+
+interface OwnerAnalyticsCacheSnapshot {
+  assignments: any[];
+  schedules: Record<string, any>;
+  latestUpdatesMap: Record<string, any>;
+  taskDates: Record<string, any>;
+  allUpdatesRecord: any[];
+  defects: any[];
+}
 
 const REFERENCE_DATA_MAX_AGE_MS = 30_000;
 const SALES_STARTUP_MAX_AGE_MS = 5_000;
@@ -347,9 +374,38 @@ export function useBuildTrackData(loggedInUser: any, selectedProjectName?: strin
     // A refresh after a write must never reuse details read before that write.
     if (!options.reuseReferenceData) plotDetailsRef.current.clear();
     const isCurrentRequest = () => mountedRef.current && requestVersionRef.current === requestVersion;
-    
+    const coreCacheSubKey = `${loadProfileKey}::${projectToLoad || 'all'}`;
+    const canUseDeviceCache = typeof window !== 'undefined' && typeof indexedDB !== 'undefined';
+
     try {
-      setLoading(true);
+      let hydratedFromCache = false;
+      if (options.reuseReferenceData && canUseDeviceCache) {
+        const cachedCore = await readDeviceSwrCache<CoreDeviceCacheSnapshot>('buildtrack_core', dataIdentity, coreCacheSubKey);
+        if (!isCurrentRequest()) return;
+        if (cachedCore && cachedCore.data.projects.length > 0) {
+          hydratedFromCache = true;
+          const d = cachedCore.data;
+          setProjects(d.projects);
+          setHouseTypes(d.houseTypes);
+          if (!salesWorkspaceOnly) setTaskTemplates(d.taskTemplates);
+          setPlots(d.plots);
+          if (!salesWorkspaceOnly) setContractors(d.contractors);
+          if (d.assignments) setAssignments(d.assignments);
+          if (d.schedules) setSchedules((prev: any) => ({ ...prev, ...d.schedules }));
+          if (d.defects) setDefects(d.defects);
+          if (!constructionOverviewOnly && d.latestUpdatesMap) setLatestUpdatesMap(d.latestUpdatesMap);
+          if (!constructionOverviewOnly && d.taskDates) setTaskDates(d.taskDates);
+          if (d.plotStatuses) setPlotStatuses(d.plotStatuses);
+          if (d.plotOverallStatuses) setPlotOverallStatuses(d.plotOverallStatuses);
+          if (d.qcSePerformance) setQcSePerformance(d.qcSePerformance);
+          if (d.inspectionQueueView) setInspectionQueueView(d.inspectionQueueView);
+          setLoadedProfileKey(loadProfileKey);
+          setLoading(false);
+        }
+      }
+      if (!hydratedFromCache) {
+        setLoading(true);
+      }
 
       let referenceCache = referenceCacheRef.current;
       if (!options.reuseReferenceData || !referenceCache || referenceCache.identity !== referenceProfileKey
@@ -443,6 +499,10 @@ export function useBuildTrackData(loggedInUser: any, selectedProjectName?: strin
       if (!options.reuseReferenceData && !salesWorkspaceOnly) setSalesDataRevision(revision => revision + 1);
 
       setNotifications(notifData || []);
+      let cachedCoreSchedules: Record<string, any> | undefined;
+      let cachedCoreLatestUpdates: Record<string, any> | undefined;
+      let cachedCoreTaskDates: Record<string, any> | undefined;
+
       // Sales Hub does not consume these construction snapshots. Keep an already
       // loaded snapshot on return, and fetch fresh data when leaving Sales Hub.
       if (!salesWorkspaceOnly) {
@@ -526,6 +586,9 @@ export function useBuildTrackData(loggedInUser: any, selectedProjectName?: strin
       });
       
       if (!constructionOverviewOnly) {
+        cachedCoreSchedules = newSched;
+        cachedCoreLatestUpdates = latestUpdates;
+        cachedCoreTaskDates = tDates;
         setLatestUpdatesMap(latestUpdates);
         setTaskDates(tDates);
       }
@@ -574,6 +637,25 @@ export function useBuildTrackData(loggedInUser: any, selectedProjectName?: strin
       setProjects(formattedProjects || []); 
       setLoadedProfileKey(loadProfileKey);
       setLoading(false);
+
+      if (canUseDeviceCache) {
+        void writeDeviceSwrCache<CoreDeviceCacheSnapshot>('buildtrack_core', dataIdentity, coreCacheSubKey, {
+          projects: formattedProjects || [],
+          houseTypes: types || [],
+          taskTemplates: salesWorkspaceOnly ? [] : (tasks || []),
+          plots: formattedPlots || [],
+          contractors: salesWorkspaceOnly ? [] : (contData || []),
+          assignments: (!salesWorkspaceOnly && !constructionOverviewOnly) ? (assignData || []) : undefined,
+          schedules: cachedCoreSchedules,
+          defects: (!salesWorkspaceOnly && !constructionOverviewOnly) ? (defectsData || []) : undefined,
+          latestUpdatesMap: cachedCoreLatestUpdates,
+          taskDates: cachedCoreTaskDates,
+          plotStatuses: plotStatusesData || [],
+          plotOverallStatuses: plotOverallStatusesData || [],
+          qcSePerformance: qcSePerformanceData || [],
+          inspectionQueueView: (!salesWorkspaceOnly && !constructionOverviewOnly) ? (inspectionQueueData || []) : undefined,
+        });
+      }
 
       // ข้อมูลประวัติงานฉบับเต็มจะถูกโหลดแบบ On-Demand เฉพาะเมื่อเปิดดูแปลงนั้นๆ (fetchPlotDetails)
       // หรือเมื่อเข้าหน้ารายงานผู้บริหาร (fetchOwnerAnalyticsData) เพื่อประหยัด RAM และเน็ตมือถือหน้างาน
@@ -708,7 +790,27 @@ export function useBuildTrackData(loggedInUser: any, selectedProjectName?: strin
     const isCurrentRequest = () => mountedRef.current
       && activeContextRef.current.identity === dataIdentity
       && analyticsRequestVersionRef.current === requestVersion;
-    setIsAnalyticsLoading(true);
+    const canUseDeviceCache = typeof window !== 'undefined' && typeof indexedDB !== 'undefined';
+
+    let hydratedAnalytics = false;
+    if (!forceRefresh && canUseDeviceCache) {
+      const cachedAnalytics = await readDeviceSwrCache<OwnerAnalyticsCacheSnapshot>('owner_analytics', dataIdentity, 'all');
+      if (!isCurrentRequest()) return;
+      if (cachedAnalytics) {
+        hydratedAnalytics = true;
+        setAssignments(cachedAnalytics.data.assignments);
+        setSchedules(cachedAnalytics.data.schedules);
+        setLatestUpdatesMap(cachedAnalytics.data.latestUpdatesMap);
+        setTaskDates(cachedAnalytics.data.taskDates);
+        setAllUpdatesRecord(cachedAnalytics.data.allUpdatesRecord);
+        setDefects(cachedAnalytics.data.defects);
+        setIsAnalyticsLoading(false);
+      }
+    }
+
+    if (!hydratedAnalytics) {
+      setIsAnalyticsLoading(true);
+    }
     setIsArchiveSyncing(true);
     setArchiveSyncSuccess(false);
 
@@ -779,6 +881,17 @@ export function useBuildTrackData(loggedInUser: any, selectedProjectName?: strin
       setDefects(defData || []);
       isAnalyticsFetchedRef.current = true;
       setIsAnalyticsLoading(false); // แสดงผลหน้าจอพร้อมตัวเลขและผลวิเคราะห์ทันที!
+
+      if (canUseDeviceCache) {
+        void writeDeviceSwrCache<OwnerAnalyticsCacheSnapshot>('owner_analytics', dataIdentity, 'all', {
+          assignments: assignData || [],
+          schedules: newSched,
+          latestUpdatesMap: latestUpdates,
+          taskDates: tDates,
+          allUpdatesRecord: recentUpdData || [],
+          defects: defData || [],
+        });
+      }
 
       // 🔄 สเต็ปที่ 2 (Background Sync): ทยอยดึงประวัติย้อนหลังส่วนที่เหลือเงียบๆ ในพื้นหลัง
       (async () => {

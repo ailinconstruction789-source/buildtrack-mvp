@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
 import {
   FileSpreadsheet, Search, Filter, Calendar, Building2, Download,
@@ -12,25 +12,61 @@ import SalesOverlay from './SalesOverlay';
 import { fetchSalesWithoutLimit } from '@/lib/sales/fetchWithoutLimit';
 import { extractExpectedTransferDate } from '@/lib/sales/customerDealDetails';
 import { customerExpectedTransferDay, customerBusinessDay } from '@/lib/sales/customerBusinessDate';
+import {
+  getTransferMatrixMemoryCache,
+  patchTransferMatrixCachedPlot,
+  readTransferMatrixDeviceCache,
+  writeTransferMatrixCache,
+  type TransferMatrixCachePayload,
+} from '@/lib/sales/transferMatrixCache';
+
+export interface TransferTrackingMatrixSavedState {
+  selectedProject: string;
+  searchTerm: string;
+  statusFilter: 'all' | 'waiting' | 'transferred' | 'rental';
+  fromMonth: number;
+  fromYear: number;
+  toMonth: number;
+  toYear: number;
+  filterAllMonths: boolean;
+}
 
 interface TransferTrackingMatrixViewProps {
   onBack?: () => void;
   onViewPlot?: (plot: any) => void;
   initialProjectName?: string;
   projects?: any[];
+  savedState?: TransferTrackingMatrixSavedState | null;
+  onSaveState?: (state: TransferTrackingMatrixSavedState) => void;
+  cacheUserScope?: string;
 }
 
 export default function TransferTrackingMatrixView({
   onBack,
   onViewPlot,
   initialProjectName,
-  projects: propProjects
+  projects: propProjects,
+  savedState,
+  onSaveState,
+  cacheUserScope = 'default',
 }: TransferTrackingMatrixViewProps) {
-  const [loading, setLoading] = useState(true);
+  const initialProj = savedState?.selectedProject || initialProjectName || 'all';
+  const initialMemCache = useMemo(
+    () => getTransferMatrixMemoryCache(cacheUserScope, initialProj),
+    // Only evaluate once on initial mount for instant zero-flash hydration
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
+  const [loading, setLoading] = useState<boolean>(() => !initialMemCache);
+  const [isRevalidating, setIsRevalidating] = useState<boolean>(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(() => initialMemCache?.updatedAt ?? null);
+  const fetchEpochRef = useRef<number>(0);
+
   const [projects, setProjects] = useState<any[]>(propProjects || []);
-  const [selectedProject, setSelectedProject] = useState<string>(initialProjectName || 'all');
-  const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'waiting' | 'transferred' | 'rental'>('all');
+  const [selectedProject, setSelectedProject] = useState<string>(initialProj);
+  const [searchTerm, setSearchTerm] = useState(savedState?.searchTerm || '');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'waiting' | 'transferred' | 'rental'>(savedState?.statusFilter || 'all');
 
   // Date Range: Month to Month (defaults to current Thailand month/year)
   const { currentYear, currentMonth } = useMemo(() => {
@@ -44,22 +80,22 @@ export default function TransferTrackingMatrixView({
     return { currentYear: year, currentMonth: month };
   }, []);
 
-  const [fromMonth, setFromMonth] = useState<number>(currentMonth);
-  const [fromYear, setFromYear] = useState<number>(currentYear);
-  const [toMonth, setToMonth] = useState<number>(currentMonth);
-  const [toYear, setToYear] = useState<number>(currentYear);
-  const [filterAllMonths, setFilterAllMonths] = useState<boolean>(false);
+  const [fromMonth, setFromMonth] = useState<number>(savedState?.fromMonth ?? currentMonth);
+  const [fromYear, setFromYear] = useState<number>(savedState?.fromYear ?? currentYear);
+  const [toMonth, setToMonth] = useState<number>(savedState?.toMonth ?? currentMonth);
+  const [toYear, setToYear] = useState<number>(savedState?.toYear ?? currentYear);
+  const [filterAllMonths, setFilterAllMonths] = useState<boolean>(savedState?.filterAllMonths ?? false);
 
-  // Raw data collections
-  const [plots, setPlots] = useState<any[]>([]);
-  const [sales, setSales] = useState<any[]>([]);
-  const [leads, setLeads] = useState<any[]>([]);
-  const [taskAssignments, setTaskAssignments] = useState<any[]>([]);
-  const [taskTemplates, setTaskTemplates] = useState<any[]>([]);
-  const [defects, setDefects] = useState<any[]>([]);
-  const [promotions, setPromotions] = useState<any[]>([]);
-  const [plotOverallProgress, setPlotOverallProgress] = useState<any[]>([]);
-  const [rentalContracts, setRentalContracts] = useState<any[]>([]);
+  // Raw data collections (hydrated synchronously from memory cache if present!)
+  const [plots, setPlots] = useState<any[]>(() => initialMemCache?.data.plots ?? []);
+  const [sales, setSales] = useState<any[]>(() => initialMemCache?.data.sales ?? []);
+  const [leads, setLeads] = useState<any[]>(() => initialMemCache?.data.leads ?? []);
+  const [taskAssignments, setTaskAssignments] = useState<any[]>(() => initialMemCache?.data.taskAssignments ?? []);
+  const [taskTemplates, setTaskTemplates] = useState<any[]>(() => initialMemCache?.data.taskTemplates ?? []);
+  const [defects, setDefects] = useState<any[]>(() => initialMemCache?.data.defects ?? []);
+  const [promotions, setPromotions] = useState<any[]>(() => initialMemCache?.data.promotions ?? []);
+  const [plotOverallProgress, setPlotOverallProgress] = useState<any[]>(() => initialMemCache?.data.plotOverallProgress ?? []);
+  const [rentalContracts, setRentalContracts] = useState<any[]>(() => initialMemCache?.data.rentalContracts ?? []);
 
   // Preview Image Lightbox
   const [previewImage, setPreviewImage] = useState<string | null>(null);
@@ -200,9 +236,27 @@ export default function TransferTrackingMatrixView({
     return null;
   };
 
-  // Comprehensive Data Fetching
-  const fetchAllMatrixData = async () => {
-    setLoading(true);
+  const applyMatrixPayload = (data: TransferMatrixCachePayload) => {
+    setTaskTemplates(data.taskTemplates);
+    setSales(data.sales);
+    setLeads(data.leads);
+    setPlots(data.plots);
+    setTaskAssignments(data.taskAssignments);
+    setDefects(data.defects);
+    setPromotions(data.promotions);
+    setPlotOverallProgress(data.plotOverallProgress);
+    setRentalContracts(data.rentalContracts);
+  };
+
+  // Comprehensive Data Fetching (Stale-While-Revalidate with Memory + IndexedDB per-device cache)
+  const fetchAllMatrixData = async (options?: { background?: boolean }) => {
+    const reqEpoch = ++fetchEpochRef.current;
+    const isBackground = Boolean(options?.background);
+    if (isBackground) {
+      setIsRevalidating(true);
+    } else {
+      setLoading(true);
+    }
     try {
       // 1. Fetch Projects to filter closed ones
       const { data: projData } = await supabase.from('projects').select('name, is_closed');
@@ -212,7 +266,7 @@ export default function TransferTrackingMatrixView({
       const { data: tTemplates } = await supabase
         .from('task_templates')
         .select('id, task_name');
-      setTaskTemplates(tTemplates || []);
+      const loadedTemplates = tTemplates || [];
 
       // 3. Fetch Plots
       let plotQuery = supabase
@@ -234,7 +288,6 @@ export default function TransferTrackingMatrixView({
         const { data: sData } = await supabase.from('sales').select('*');
         allSales = sData || [];
       }
-      setSales(allSales);
 
       // 5. Fetch Leads without PostgREST 1000-row cutoff
       let allLeads: any[] = [];
@@ -249,7 +302,6 @@ export default function TransferTrackingMatrixView({
         const { data: lData } = await supabase.from('leads').select('*');
         allLeads = lData || [];
       }
-      setLeads(allLeads);
 
       // 🎯 QUALIFIED PLOTS: Transfer Tracking Matrix
       // Include plots that:
@@ -314,16 +366,27 @@ export default function TransferTrackingMatrixView({
         return isRental || hasCustomer || isReservedOrTransferred || hasSalesRecord || hasHighlightActivity || hasTargetDate;
       });
 
-      setPlots(qualifiedPlots);
-
       const plotIds = qualifiedPlots.map(p => p.id);
       if (plotIds.length === 0) {
-        setTaskAssignments([]);
-        setDefects([]);
-        setPromotions([]);
-        setPlotOverallProgress([]);
-        setRentalContracts([]);
-        setLoading(false);
+        if (reqEpoch !== fetchEpochRef.current) return;
+        const emptyPayload: TransferMatrixCachePayload = {
+          plots: [],
+          sales: allSales,
+          leads: allLeads,
+          taskAssignments: [],
+          taskTemplates: loadedTemplates,
+          defects: [],
+          promotions: [],
+          plotOverallProgress: [],
+          rentalContracts: [],
+        };
+        applyMatrixPayload(emptyPayload);
+        const saved = await writeTransferMatrixCache(cacheUserScope, selectedProject, emptyPayload);
+        if (reqEpoch === fetchEpochRef.current) {
+          setLastSyncedAt(saved.updatedAt);
+          setLoading(false);
+          setIsRevalidating(false);
+        }
         return;
       }
 
@@ -341,7 +404,6 @@ export default function TransferTrackingMatrixView({
           .in('plot_id', chunk);
         if (aData) allAssignments = [...allAssignments, ...aData];
       }
-      setTaskAssignments(allAssignments);
 
       // 7. Fetch Defects
       let allDefects: any[] = [];
@@ -352,7 +414,6 @@ export default function TransferTrackingMatrixView({
           .in('plot_id', chunk);
         if (dData) allDefects = [...allDefects, ...dData];
       }
-      setDefects(allDefects);
 
       // 8. Fetch Promotions (for termite / ของแถม)
       let allPromos: any[] = [];
@@ -363,7 +424,6 @@ export default function TransferTrackingMatrixView({
           .in('plot_id', chunk);
         if (prData) allPromos = [...allPromos, ...prData];
       }
-      setPromotions(allPromos);
 
       // 9. Fetch Overall Progress directly from vw_plot_progress (construction standard)
       let allOverall: any[] = [];
@@ -384,7 +444,6 @@ export default function TransferTrackingMatrixView({
           if (fallbackData) allOverall = [...allOverall, ...fallbackData];
         }
       }
-      setPlotOverallProgress(allOverall);
 
       // 10. Fetch Rental Contracts (for lease_start_date and contract status)
       let allRentalContracts: any[] = [];
@@ -399,18 +458,57 @@ export default function TransferTrackingMatrixView({
       } catch (rcErr) {
         console.warn('Could not fetch rental_contracts:', rcErr);
       }
-      setRentalContracts(allRentalContracts);
 
+      if (reqEpoch !== fetchEpochRef.current) return;
+
+      const freshPayload: TransferMatrixCachePayload = {
+        plots: qualifiedPlots,
+        sales: allSales,
+        leads: allLeads,
+        taskAssignments: allAssignments,
+        taskTemplates: loadedTemplates,
+        defects: allDefects,
+        promotions: allPromos,
+        plotOverallProgress: allOverall,
+        rentalContracts: allRentalContracts,
+      };
+      applyMatrixPayload(freshPayload);
+      const saved = await writeTransferMatrixCache(cacheUserScope, selectedProject, freshPayload);
+      if (reqEpoch === fetchEpochRef.current) {
+        setLastSyncedAt(saved.updatedAt);
+      }
     } catch (err) {
       console.error('Error fetching matrix data:', err);
     } finally {
-      setLoading(false);
+      if (reqEpoch === fetchEpochRef.current) {
+        setLoading(false);
+        setIsRevalidating(false);
+      }
     }
   };
 
   useEffect(() => {
-    fetchAllMatrixData();
-  }, [selectedProject]);
+    let cancelled = false;
+    const hydrateAndRevalidate = async () => {
+      // 1. Check Memory + IndexedDB device cache first for instant display
+      const cached = await readTransferMatrixDeviceCache(cacheUserScope, selectedProject);
+      if (cancelled) return;
+      if (cached) {
+        applyMatrixPayload(cached.data);
+        setLastSyncedAt(cached.updatedAt);
+        setLoading(false);
+        // 2. Background refresh from Supabase to always pick up latest updates automatically
+        void fetchAllMatrixData({ background: true });
+      } else {
+        void fetchAllMatrixData({ background: false });
+      }
+    };
+    void hydrateAndRevalidate();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedProject, cacheUserScope]);
 
   // Helper: check rental
   const isRentalPlot = (plot: any) => Boolean(
@@ -478,6 +576,8 @@ export default function TransferTrackingMatrixView({
       if (error) {
         console.error('Error updating construction finished:', error);
         setPlots(prev => prev.map(p => p.id === plotId ? { ...p, handover_notes: oldNotes } : p));
+      } else {
+        patchTransferMatrixCachedPlot(cacheUserScope, selectedProject, plotId, { handover_notes: newNotes });
       }
     } catch (err) {
       console.error('Toggle error:', err);
@@ -503,6 +603,8 @@ export default function TransferTrackingMatrixView({
       if (error) {
         console.error('Error updating close construction:', error);
         setPlots(prev => prev.map(p => p.id === plotId ? { ...p, handover_notes: oldNotes } : p));
+      } else {
+        patchTransferMatrixCachedPlot(cacheUserScope, selectedProject, plotId, { handover_notes: newNotes });
       }
     } catch (err) {
       console.error('Toggle error:', err);
@@ -528,6 +630,8 @@ export default function TransferTrackingMatrixView({
       if (error) {
         console.error('Error updating close sales:', error);
         setPlots(prev => prev.map(p => p.id === plotId ? { ...p, handover_notes: oldNotes } : p));
+      } else {
+        patchTransferMatrixCachedPlot(cacheUserScope, selectedProject, plotId, { handover_notes: newNotes });
       }
     } catch (err) {
       console.error('Toggle error:', err);
@@ -553,6 +657,8 @@ export default function TransferTrackingMatrixView({
       if (error) {
         console.error('Error updating QC pass:', error);
         setPlots(prev => prev.map(p => p.id === plotId ? { ...p, handover_notes: oldNotes } : p));
+      } else {
+        patchTransferMatrixCachedPlot(cacheUserScope, selectedProject, plotId, { handover_notes: newNotes });
       }
     } catch (err) {
       console.error('Toggle error:', err);
@@ -579,6 +685,8 @@ export default function TransferTrackingMatrixView({
       if (error) {
         console.error(`Error updating ${tagKey}:`, error);
         setPlots(prev => prev.map(p => p.id === plotId ? { ...p, handover_notes: oldNotes } : p));
+      } else {
+        patchTransferMatrixCachedPlot(cacheUserScope, selectedProject, plotId, { handover_notes: newNotes });
       }
     } catch (err) {
       console.error('Toggle error:', err);
@@ -921,6 +1029,7 @@ export default function TransferTrackingMatrixView({
 
       return {
         id: plot.id,
+        rawPlot: plot,
         plotName: plot.plot_name || plot.id,
         projectName: plot.project_name || '-',
         houseModel: plot.house_types?.type_name || plot.house_model || '-',
@@ -1169,7 +1278,16 @@ export default function TransferTrackingMatrixView({
         </div>
 
         {/* Action Buttons */}
-        <div className="flex items-center gap-2 self-end md:self-auto">
+        <div className="flex items-center gap-2 self-end md:self-auto flex-wrap justify-end">
+          {isRevalidating ? (
+            <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold flex items-center gap-1.5">
+              <RefreshCw size={12} className="animate-spin" /> กำลังซิงค์ข้อมูลล่าสุด...
+            </span>
+          ) : lastSyncedAt ? (
+            <span className="text-[11px] font-bold text-slate-400 hidden lg:inline">
+              อัปเดตล่าสุด {new Date(lastSyncedAt).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })} น.
+            </span>
+          ) : null}
           <button
             onClick={() => window.print()}
             className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs"
@@ -1187,12 +1305,12 @@ export default function TransferTrackingMatrixView({
             <span>Export Excel</span>
           </button>
           <button
-            onClick={fetchAllMatrixData}
-            disabled={loading}
+            onClick={() => void fetchAllMatrixData({ background: plots.length > 0 })}
+            disabled={loading || isRevalidating}
             className="p-2 hover:bg-slate-100 rounded-xl text-slate-400 hover:text-slate-700 transition-colors cursor-pointer"
-            title="รีเฟรชข้อมูล"
+            title="รีเฟรชข้อมูลล่าสุดจากเซิร์ฟเวอร์"
           >
-            <RefreshCw size={17} className={loading ? 'animate-spin text-emerald-600' : ''} />
+            <RefreshCw size={17} className={(loading || isRevalidating) ? 'animate-spin text-emerald-600' : ''} />
           </button>
         </div>
       </div>
@@ -1468,12 +1586,26 @@ export default function TransferTrackingMatrixView({
 
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span 
-                                onClick={() => onViewPlot?.(r)}
-                                className="font-black text-sm text-slate-900 hover:text-emerald-700 cursor-pointer truncate"
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSaveState?.({
+                                    selectedProject,
+                                    searchTerm,
+                                    statusFilter,
+                                    fromMonth,
+                                    fromYear,
+                                    toMonth,
+                                    toYear,
+                                    filterAllMonths,
+                                  });
+                                  onViewPlot?.(r.rawPlot || r);
+                                }}
+                                title="เปิดแผนงานก่อสร้างของแปลงนี้"
+                                className="font-black text-sm text-slate-900 hover:text-emerald-700 hover:underline cursor-pointer truncate text-left"
                               >
                                 {r.plotName}
-                              </span>
+                              </button>
                               {r.isRental && (
                                 <span className="text-[9px] font-black text-teal-700 bg-teal-100 border border-teal-200 px-1 py-0.2 rounded">
                                   เช่า

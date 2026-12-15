@@ -8,56 +8,73 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { Lead } from '@/types/sales';
+import { getDeviceSwrMemory, readDeviceSwrCache, writeDeviceSwrCache } from '@/lib/cache/deviceSwrCache';
+
+interface SalesFunnelCachePayload {
+  leads: Lead[];
+  projects: any[];
+}
 
 interface SalesFunnelAnalyticsProps {
   leads?: Lead[];
   projects?: any[];
   selectedProjectName?: string;
+  cacheUserScope?: string;
 }
 
 export default function SalesFunnelAnalytics({
   leads: externalLeads,
   projects: externalProjects = [],
-  selectedProjectName = 'all'
+  selectedProjectName = 'all',
+  cacheUserScope = 'default',
 }: SalesFunnelAnalyticsProps) {
-  const [internalLeads, setInternalLeads] = useState<Lead[]>([]);
-  const [internalProjects, setInternalProjects] = useState<any[]>([]);
+  const initialFunnelCache = useMemo(
+    () => getDeviceSwrMemory<SalesFunnelCachePayload>('sales_funnel_analytics', cacheUserScope, 'all'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const [internalLeads, setInternalLeads] = useState<Lead[]>(() => initialFunnelCache?.data.leads ?? []);
+  const [internalProjects, setInternalProjects] = useState<any[]>(() => initialFunnelCache?.data.projects ?? []);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (!externalLeads || externalLeads.length === 0) {
-      const fetchLeads = async () => {
-        setLoading(true);
-        try {
-          const { data } = await supabase.from('leads').select('*');
-          if (data) {
-            setInternalLeads(data as any[]);
-          }
-        } catch (err) {
-          console.error('Error fetching leads for funnel analytics:', err);
-        } finally {
-          setLoading(false);
-        }
-      };
-      fetchLeads();
-    }
-  }, [externalLeads]);
+    const needLeads = !externalLeads || externalLeads.length === 0;
+    const needProjects = !externalProjects || externalProjects.length === 0;
+    if (!needLeads && !needProjects) return;
 
-  useEffect(() => {
-    if (!externalProjects || externalProjects.length === 0) {
-      const fetchProjects = async () => {
-        try {
-          const { data } = await supabase.from('projects').select('*');
-          if (data) {
-            setInternalProjects(data);
-          }
-        } catch (err) {
-          console.error('Error fetching projects:', err);
-        }
-      };
-      fetchProjects();
-    }
-  }, [externalProjects]);
+    let cancelled = false;
+    void (async () => {
+      const cached = await readDeviceSwrCache<SalesFunnelCachePayload>('sales_funnel_analytics', cacheUserScope, 'all');
+      if (cancelled) return;
+      if (cached) {
+        if (needLeads) setInternalLeads(cached.data.leads);
+        if (needProjects) setInternalProjects(cached.data.projects);
+      } else {
+        setLoading(true);
+      }
+
+      try {
+        const [leadsRes, projRes] = await Promise.all([
+          needLeads ? supabase.from('leads').select('*') : Promise.resolve({ data: null }),
+          needProjects ? supabase.from('projects').select('*') : Promise.resolve({ data: null }),
+        ]);
+        if (cancelled) return;
+        const nextLeads = (leadsRes.data as Lead[] | null) ?? cached?.data.leads ?? [];
+        const nextProjects = (projRes.data as any[] | null) ?? cached?.data.projects ?? [];
+        if (needLeads && leadsRes.data) setInternalLeads(leadsRes.data as Lead[]);
+        if (needProjects && projRes.data) setInternalProjects(projRes.data);
+        await writeDeviceSwrCache<SalesFunnelCachePayload>('sales_funnel_analytics', cacheUserScope, 'all', {
+          leads: nextLeads,
+          projects: nextProjects,
+        });
+      } catch (err) {
+        console.error('Error fetching funnel analytics:', err);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [externalLeads, externalProjects, cacheUserScope]);
 
   const leads = externalLeads && externalLeads.length > 0 ? externalLeads : internalLeads;
   const projects = externalProjects && externalProjects.length > 0 ? externalProjects : internalProjects;

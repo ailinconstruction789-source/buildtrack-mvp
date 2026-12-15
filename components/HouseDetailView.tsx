@@ -26,6 +26,7 @@ import ScheduleHistoryModal from './ScheduleHistoryModal';
 import LockBaselineModal from './LockBaselineModal';
 import ConstructionForemanHandoffModal from './ConstructionForemanHandoffModal';
 import { getPlotConstructionForemanInfo } from '@/lib/foremanHandoff';
+import { appAlert } from '@/lib/ui/appDialog';
 
 interface HouseDetailViewProps {
   view: string;
@@ -567,7 +568,7 @@ const HouseDetailView = function HouseDetailView(props: HouseDetailViewProps) {
     if (!requestMaterialTask || !selectedPlot) return;
 
     if (requestMaterialType === 'extra' && !requestMaterialExtraReason.trim()) {
-      showAlert ? showAlert('กรุณาระบุเหตุผล', 'โปรดระบุเหตุผลในการสั่งวัสดุนอกเหนือ BOQ') : alert('โปรดระบุเหตุผลในการสั่งวัสดุนอกเหนือ BOQ');
+      showAlert ? showAlert('กรุณาระบุเหตุผล', 'โปรดระบุเหตุผลในการสั่งวัสดุนอกเหนือ BOQ') : appAlert('โปรดระบุเหตุผลในการสั่งวัสดุนอกเหนือ BOQ');
       return;
     }
 
@@ -592,9 +593,9 @@ const HouseDetailView = function HouseDetailView(props: HouseDetailViewProps) {
       setRequestMaterialType('boq');
       setRequestMaterialExtraReason('');
       setRequestMaterialExpectedDate('');
-      showToast ? showToast('บันทึกคำขอสั่งวัสดุเรียบร้อยแล้ว', 'success') : alert('บันทึกคำขอสั่งวัสดุเรียบร้อยแล้ว');
+      showToast ? showToast('บันทึกคำขอสั่งวัสดุเรียบร้อยแล้ว', 'success') : appAlert('บันทึกคำขอสั่งวัสดุเรียบร้อยแล้ว');
     } catch (e: any) {
-      showAlert ? showAlert('ข้อผิดพลาด', 'เกิดข้อผิดพลาด: ' + e.message) : alert('เกิดข้อผิดพลาด: ' + e.message);
+      showAlert ? showAlert('ข้อผิดพลาด', 'เกิดข้อผิดพลาด: ' + e.message) : appAlert('เกิดข้อผิดพลาด: ' + e.message);
     } finally {
       setIsSubmittingMaterial(false);
     }
@@ -690,7 +691,7 @@ const HouseDetailView = function HouseDetailView(props: HouseDetailViewProps) {
               if (setMaterialReceipts) {
                 setMaterialReceipts((previous: any[]) => [newReceipt, ...previous.filter(receipt => receipt.id !== newReceipt.id)]);
               }
-              showToast ? showToast('อัปโหลดรูปรับของเรียบร้อย', 'success') : alert('อัปโหลดรูปรับของเรียบร้อย');
+              showToast ? showToast('อัปโหลดรูปรับของเรียบร้อย', 'success') : appAlert('อัปโหลดรูปรับของเรียบร้อย');
             }}
             plotId={selectedPlot.id}
             taskId={receiptUploadTask.id}
@@ -1558,7 +1559,7 @@ const HouseDetailView = function HouseDetailView(props: HouseDetailViewProps) {
 
                             const openTaskProgress = () => {
                               if (isExcluded) {
-                                showAlert ? showAlert('ข้อยกเว้นงาน', `งาน "${task.task_name}" ไม่มีในแบบบ้านของแปลงนี้ (N/A)`) : alert(`งาน "${task.task_name}" ไม่มีในแบบบ้านของแปลงนี้ (N/A)`);
+                                showAlert ? showAlert('ข้อยกเว้นงาน', `งาน "${task.task_name}" ไม่มีในแบบบ้านของแปลงนี้ (N/A)`) : appAlert(`งาน "${task.task_name}" ไม่มีในแบบบ้านของแปลงนี้ (N/A)`);
                                 return;
                               }
                               setSelectedTask(task);

@@ -39,6 +39,7 @@ import {
 } from '@/lib/sales/rentalTxClient';
 import { salesDealStageOf } from '@/lib/sales/dealStatus';
 import { parseEvidenceTimestamp } from '@/lib/sales/leadEvidence';
+import { appAlert } from '@/lib/ui/appDialog';
 
 const createSaleId = (): string => {
   const cryptoApi = globalThis.crypto;
@@ -766,7 +767,7 @@ export default function RentalActionModal({
       if (isMounted.current && requestScope === currentScope.current) {
         onSaved?.();
         onClose();
-        alert(finalMessage);
+        appAlert(finalMessage);
       }
     } catch (error) {
       if (isMounted.current && requestScope === currentScope.current) {
@@ -852,7 +853,7 @@ export default function RentalActionModal({
       pendingTxRef.current = null;
       onSaved?.();
       onClose();
-      alert('🎉 เปลี่ยนสถานะสำเร็จ! คุณ ' + c.tenant_name + ' เปลี่ยนเป็นผู้จองซื้อแปลง ' + (c.plot_name || c.plot_id) + ' เรียบร้อยแล้ว');
+      appAlert('🎉 เปลี่ยนสถานะสำเร็จ! คุณ ' + c.tenant_name + ' เปลี่ยนเป็นผู้จองซื้อแปลง ' + (c.plot_name || c.plot_id) + ' เรียบร้อยแล้ว');
     } catch (error) {
       if (isMounted.current && requestScope === currentScope.current) {
         const txErr = translateSalesTxError(error);
@@ -921,7 +922,7 @@ export default function RentalActionModal({
         : `📦 สิ้นสุดสัญญาเรียบร้อย! แต่คงสถานะแปลง ${plotLabel} ไว้เนื่องจากมีผู้ถือสิทธิ์รายอื่น`;
       onSaved?.();
       onClose();
-      alert(successMsg);
+      appAlert(successMsg);
     } catch (error) {
       if (isMounted.current && requestScope === currentScope.current) {
         const txErr = translateSalesTxError(error);

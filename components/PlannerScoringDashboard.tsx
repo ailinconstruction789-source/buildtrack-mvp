@@ -26,6 +26,12 @@ import { isExternalProject } from '@/lib/projectUtils';
 import { supabase } from '@/lib/supabase';
 import ScheduleHistoryModal from './ScheduleHistoryModal';
 import SEForemanAssignmentModal from './SEForemanAssignmentModal';
+import { getDeviceSwrMemory, readDeviceSwrCache, writeDeviceSwrCache } from '@/lib/cache/deviceSwrCache';
+
+interface PlannerScoringAuxCache {
+  allRevisions: any[];
+  seForemanMap: SEForemanMap;
+}
 
 interface PlannerScoringDashboardProps {
   projects: any[];
@@ -36,6 +42,7 @@ interface PlannerScoringDashboardProps {
   isOwner: boolean;
   isProjectPlanner: boolean;
   currentUserName?: string;
+  cacheUserScope?: string;
   fetchAllData?: () => Promise<void>;
   onSelectPlot?: (plot: any) => void;
 }
@@ -49,9 +56,15 @@ export default function PlannerScoringDashboard({
   isOwner,
   isProjectPlanner,
   currentUserName = 'Executive',
+  cacheUserScope = 'default',
   fetchAllData,
   onSelectPlot
 }: PlannerScoringDashboardProps) {
+  const initialAux = useMemo(
+    () => getDeviceSwrMemory<PlannerScoringAuxCache>('planner_scoring', cacheUserScope, 'all'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
   const [selectedProjectId, setSelectedProjectId] = useState<string>('all');
   const [activeRoleView, setActiveRoleView] = useState<'foreman' | 'site_engineer' | 'planner'>('foreman');
   const [scoreFilterTab, setScoreFilterTab] = useState<'all' | 'locked' | 'unlocked' | '100' | '75' | '50' | '25' | '0'>('all');
@@ -62,26 +75,35 @@ export default function PlannerScoringDashboard({
   const [selectedForemanFilter, setSelectedForemanFilter] = useState<string | null>(null);
   const [selectedSeFilter, setSelectedSeFilter] = useState<string | null>(null);
   const [updatingPlotSeId, setUpdatingPlotSeId] = useState<string | null>(null);
-  const [seForemanMap, setSeForemanMap] = useState<SEForemanMap>({});
+  const [seForemanMap, setSeForemanMap] = useState<SEForemanMap>(() => initialAux?.data.seForemanMap ?? {});
   const [showSeTeamModal, setShowSeTeamModal] = useState(false);
-  const [allRevisions, setAllRevisions] = useState<any[]>([]);
+  const [allRevisions, setAllRevisions] = useState<any[]>(() => initialAux?.data.allRevisions ?? []);
 
   useEffect(() => {
     let active = true;
-    supabase.from('plot_schedule_revisions').select('id, plot_id, created_at, is_exempted, foreman_name').then(({ data, error }) => {
-      if (!error && data && active) setAllRevisions(data);
-    });
-    return () => { active = false; };
-  }, [plots]);
+    void (async () => {
+      const cached = await readDeviceSwrCache<PlannerScoringAuxCache>('planner_scoring', cacheUserScope, 'all');
+      if (active && cached) {
+        setAllRevisions(cached.data.allRevisions);
+        setSeForemanMap(cached.data.seForemanMap);
+      }
 
-  // Load SE-Foreman Mapping on mount or when plots change
-  useEffect(() => {
-    let active = true;
-    loadSEForemanMap(supabase, plots).then((map) => {
-      if (active) setSeForemanMap(map);
-    });
+      const [revRes, map] = await Promise.all([
+        supabase.from('plot_schedule_revisions').select('id, plot_id, created_at, is_exempted, foreman_name'),
+        loadSEForemanMap(supabase, plots),
+      ]);
+      if (!active) return;
+      const nextRevisions = !revRes.error && revRes.data ? revRes.data : allRevisions;
+      if (!revRes.error && revRes.data) setAllRevisions(revRes.data);
+      setSeForemanMap(map);
+      await writeDeviceSwrCache<PlannerScoringAuxCache>('planner_scoring', cacheUserScope, 'all', {
+        allRevisions: nextRevisions,
+        seForemanMap: map,
+      });
+    })();
     return () => { active = false; };
-  }, [plots]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plots, cacheUserScope]);
 
   // Extract lists of Site Engineers and Foremen from allUsers (deduplicated by name)
   const siteEngineersList = useMemo(() => {

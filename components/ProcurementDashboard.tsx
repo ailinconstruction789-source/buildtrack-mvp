@@ -180,9 +180,11 @@ export default function ProcurementDashboard({ projects, plots, taskTemplates, a
       </div>
 
       <datalist id="contractors-list">
-        {contractors?.map((c: any) => (
-          <option key={c.id} value={c.name} />
-        ))}
+        {contractors
+          ?.filter((c: any) => c.status !== 'inactive' && c.status !== 'pending_contract')
+          .map((c: any) => (
+            <option key={c.id} value={c.name} />
+          ))}
       </datalist>
 
       <div className="p-6">

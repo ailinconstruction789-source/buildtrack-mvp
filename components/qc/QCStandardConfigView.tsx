@@ -15,6 +15,7 @@ import QCFormLibraryModal from './QCFormLibraryModal';
 import QCDrawingLibraryModal from './QCDrawingLibraryModal';
 import QCScopeAssignmentModal from './QCScopeAssignmentModal';
 import QCInspectionRunner from './QCInspectionRunner';
+import { appAlert } from '@/lib/ui/appDialog';
 
 interface QCStandardConfigViewProps {
   selectedProject?: string;
@@ -213,7 +214,7 @@ export default function QCStandardConfigView({
       }
       setActiveConfigTarget(null);
     } catch (err: any) {
-      alert(err.message || 'บันทึกการผูกฟอร์มไม่สำเร็จ');
+      appAlert(err.message || 'บันทึกการผูกฟอร์มไม่สำเร็จ');
     }
   };
 
@@ -259,7 +260,7 @@ export default function QCStandardConfigView({
       await fetchStandardSets();
       setActiveConfigTarget(null);
     } catch (err: any) {
-      alert(err.message || 'บันทึกการผูกแบบแปลนไม่สำเร็จ');
+      appAlert(err.message || 'บันทึกการผูกแบบแปลนไม่สำเร็จ');
     }
   };
 
@@ -277,7 +278,7 @@ export default function QCStandardConfigView({
       if (error) throw error;
       await fetchStandardSets();
     } catch (err: any) {
-      alert(err.message || 'อัปเดตไม่สำเร็จ');
+      appAlert(err.message || 'อัปเดตไม่สำเร็จ');
     }
   };
 

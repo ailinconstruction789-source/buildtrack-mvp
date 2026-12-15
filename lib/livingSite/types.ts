@@ -35,8 +35,11 @@ export type SimulationActivity =
   | 'idle'               // ยืนพัก/พูดคุย
   | 'walking'            // กำลังเดินตามเส้นทางนำทาง A*
   | 'working_trowel'     // ฉาบปูน/ก่ออิฐ
-  | 'working_hammer'     // ตอกตะปู/ขึ้นโครงสร้าง
-  | 'working_inspect'    // ถือคลิปบอร์ด/ตรวจงาน
+  | 'working_hammer'     // ตอกตะปู/ขึ้นโครงสร้าง/ไม้แบบ
+  | 'working_steel'      // ผูกเหล็ก/เชื่อมโครงเหล็ก/ฐานราก
+  | 'working_mep'        // เดินท่อ/ระบบไฟฟ้า/ประปา (MEP)
+  | 'working_paint'      // ทาสี/งานสถาปัตย์ตกแต่ง
+  | 'working_inspect'    // ถือคลิปบอร์ด/ตรวจงาน (QC/วิศวกร/โฟร์แมน)
   | 'resting'            // นั่งพักที่ศาลาพักคนงาน
   | 'waiting_material'   // ยืนรอตรวจสต็อกที่ลานวัสดุ
   | 'blocked_warning';   // ติดขัดมีข้อความเตือน
@@ -146,6 +149,12 @@ export interface NavPoint {
   z: number;
 }
 
+export interface EntranceGatePlacement {
+  x: number;
+  z: number;
+  rotationY: number;
+}
+
 export interface NavNode {
   gx: number;
   gz: number;
@@ -190,6 +199,98 @@ export interface SiteCharacter {
   isUnknownTeam?: boolean;
   freshness?: SiteFreshness;
   sourceEventId?: string;
+  /** Whether this character is stationed at a plot's prototype foreman_anchor */
+  isPinnedToPrototypeAnchor?: boolean;
+  prototypeAnchorPlotId?: string;
+  /** Runtime Sims-style social huddle flags (populated during active nearby work chat) */
+  isSocialHuddle?: boolean;
+  huddlePartnerId?: string;
+  huddleThoughtText?: string;
+}
+
+export type PrototypeModelKey = 'single_storey_prototype' | 'two_storey_prototype';
+
+export type PrototypeMatchBasis =
+  | 'explicit_house_type_id'
+  | 'provisional_floor_count'
+  | 'unmatched_missing_data'
+  | 'unmatched_unknown_house_type'
+  | 'unmatched_infrastructure'
+  | 'out_of_experiment_scope'
+  | 'experiment_disabled';
+
+export type PrototypeMatchConfidence =
+  | 'high_explicit_id'
+  | 'provisional_floor_count'
+  | 'none';
+
+export type PrototypeStageDisplayMode = 'completed_only' | 'prototype_preview';
+
+export interface PrototypeExperimentConfig {
+  /** Master toggle for the prototype 3D house experiment (opt-in / reversible) */
+  enabled: boolean;
+  /**
+   * How construction progress stages interact with completed GLB prototype models:
+   * - 'completed_only': Only render GLB on plots with currentStage === 'completed' (100%);
+   *   keep procedural stage meshes for foundation/structure/masonry/roofing/finishing.
+   * - 'prototype_preview': Explicit preview mode to inspect matched prototype exteriors
+   *   on experimental plots while preserving true underlying stage/progress data.
+   */
+  stageMode: PrototypeStageDisplayMode;
+  /**
+   * Whether to allow provisional matching by verified floor_count (1 or 2) when house_type_id
+   * is not in the explicit ID registry. Always flagged clearly as provisional.
+   */
+  allowProvisionalFloorCountMatch: boolean;
+  /** Optional whitelist of plot IDs included in the experiment (null/undefined = all eligible plots in current project) */
+  allowedPlotIds?: string[] | null;
+}
+
+export interface PrototypeMatchDecision {
+  matched: boolean;
+  modelKey: PrototypeModelKey | null;
+  modelLabel: string;
+  assetPath: string | null;
+  matchBasis: PrototypeMatchBasis;
+  confidence: PrototypeMatchConfidence;
+  isProvisionalFloorMatch: boolean;
+  shouldRenderInScene: boolean;
+  stageDeferredReason: string | null;
+  reason: string;
+  houseTypeId: string | null;
+  houseTypeName: string;
+  floorCount: number | null;
+}
+
+export interface PrototypeWorldAnchors {
+  modelKey: PrototypeModelKey;
+  uniformScale: number;
+  rotationRad: number;
+  facingDirection: 'north' | 'east' | 'south' | 'west';
+  entranceLocal: { x: number; y: number; z: number };
+  foremanLocal: { x: number; y: number; z: number };
+  entranceWorld: { x: number; y: number; z: number };
+  foremanWorld: { x: number; y: number; z: number };
+  foremanFacingRotationRad: number;
+}
+
+export interface PrototypePlotFitReport {
+  modelKey: PrototypeModelKey;
+  uniformScale: number;
+  rawSlabWidthM: number;
+  rawSlabDepthM: number;
+  rawEnvelopeWidthM: number;
+  rawEnvelopeDepthM: number;
+  sceneSlabWidth: number;
+  sceneSlabDepth: number;
+  sceneEnvelopeWidth: number;
+  sceneEnvelopeDepth: number;
+  plotParcelWidth: number;
+  plotParcelDepth: number;
+  fitsSlabInParcel: boolean;
+  fitsEnvelopeInParcel: boolean;
+  exceedsRawNominalDimensions: boolean;
+  fitStatusText: string;
 }
 
 export interface SiteTeam {
@@ -204,11 +305,21 @@ export interface SiteTeam {
   memberCount: number;
 }
 
+export type PlotOccupancyVisualStatus =
+  | 'unassigned'
+  | 'available'
+  | 'booked'
+  | 'transferred'
+  | 'handover'
+  | 'rental_pending'
+  | 'rented';
+
 export interface HousePlot {
   id: string;
   plotName: string;
   houseType: string;
-  houseTypeId?: string | number;
+  houseTypeId?: string | number | null;
+  isInfrastructure?: boolean;
   floorCount?: number | null; // 1 = Single storey, 2 = Two storeys, null = Unspecified
   stageDetailsComplete?: boolean; // Truthful flag: whether stage detail has per-floor breakdown
   // 2D Grid cells belonging to this plot parcel
@@ -269,10 +380,18 @@ export interface HousePlot {
   hasPendingInspection?: boolean;
   hasOpenDefects?: boolean;
   hasRework?: boolean;
+  hasPunchListPlan?: boolean;
+  hasGrassLandscaped?: boolean;
+  occupancyStatus?: PlotOccupancyVisualStatus;
+  isSampleHouse?: boolean;
   attentionPriority?: 'critical' | 'warning' | 'info' | null;
   // Access points
   entrancePos: NavPoint;
   workSpots: NavPoint[];
+  // Prototype 3D Model Experiment Metadata
+  prototypeMatch?: PrototypeMatchDecision;
+  prototypeWorldAnchors?: PrototypeWorldAnchors | null;
+  prototypePlotFit?: PrototypePlotFitReport | null;
 }
 
 export interface GridCellInfo {

@@ -25,6 +25,7 @@ import {
 import { RentalReceiptData, RENTAL_PROGRAM_DETAILS } from '@/types/sales';
 import { formatThaiBahtText } from '@/lib/rentalHelper';
 import SalesOverlay from './SalesOverlay';
+import { appAlert } from '@/lib/ui/appDialog';
 
 interface RentalReceiptModalProps {
   isOpen: boolean;
@@ -128,7 +129,7 @@ ${!isReceipt ? `
     `.trim();
 
     navigator.clipboard.writeText(text);
-    alert('📋 คัดลอกข้อความสรุปใบเสร็จ/ใบแจ้งหนี้แล้ว พร้อมวางส่งใน LINE!');
+    appAlert('📋 คัดลอกข้อความสรุปใบเสร็จ/ใบแจ้งหนี้แล้ว พร้อมวางส่งใน LINE!');
   };
 
   return (

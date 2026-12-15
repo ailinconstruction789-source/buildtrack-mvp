@@ -30,6 +30,7 @@ import {
   resolveCanonicalPlotId,
 } from '@/lib/sales/dealClassification';
 import CancelRentalBookingModal from './CancelRentalBookingModal';
+import { appAlert } from '@/lib/ui/appDialog';
 
 interface LeadTrackerViewProps {
   leads: Lead[];
@@ -167,7 +168,7 @@ export default function LeadTrackerView({
       onRefresh();
     } catch (err) {
       console.error('Error creating lead:', err);
-      alert(err instanceof Error ? err.message : 'บันทึก Lead ไม่สำเร็จ');
+      appAlert(err instanceof Error ? err.message : 'บันทึก Lead ไม่สำเร็จ');
     } finally {
       setIsSubmitting(false);
     }
@@ -201,7 +202,7 @@ export default function LeadTrackerView({
       onRefresh();
     } catch (err) {
       console.error('Error logging follow-up:', err);
-      alert('บันทึกการติดตามไม่สำเร็จ');
+      appAlert('บันทึกการติดตามไม่สำเร็จ');
     } finally {
       setIsSubmitting(false);
     }
@@ -238,7 +239,7 @@ export default function LeadTrackerView({
       onRefresh();
     } catch (err) {
       console.error('Error check-in visit:', err);
-      alert(err instanceof Error ? err.message : 'เช็คอินเข้าชมไม่สำเร็จ');
+      appAlert(err instanceof Error ? err.message : 'เช็คอินเข้าชมไม่สำเร็จ');
     } finally {
       setIsSubmitting(false);
     }
@@ -285,7 +286,7 @@ export default function LeadTrackerView({
       onRefresh();
     } catch (err) {
       console.error('Error converting to booking:', err);
-      alert('ดำเนินการจองไม่สำเร็จ');
+      appAlert('ดำเนินการจองไม่สำเร็จ');
     } finally {
       setIsSubmitting(false);
     }
@@ -315,7 +316,7 @@ export default function LeadTrackerView({
       onRefresh();
     } catch (err) {
       console.error('Error marking as lost:', err);
-      alert(err instanceof Error ? err.message : 'บันทึก Lost ไม่สำเร็จ');
+      appAlert(err instanceof Error ? err.message : 'บันทึก Lost ไม่สำเร็จ');
     } finally {
       setIsSubmitting(false);
     }
@@ -380,7 +381,7 @@ export default function LeadTrackerView({
         const rawRows = XLSXLib.utils.sheet_to_json(ws);
 
         if (!rawRows || rawRows.length === 0) {
-          alert('ไม่พบข้อมูลในไฟล์ กรุณาตรวจสอบการกรอกข้อมูล');
+          appAlert('ไม่พบข้อมูลในไฟล์ กรุณาตรวจสอบการกรอกข้อมูล');
           return;
         }
 
@@ -407,14 +408,14 @@ export default function LeadTrackerView({
         }
 
         if (parsedRows.length === 0) {
-          alert('ไม่พบแถวข้อมูลลูกค้าที่ถูกต้องในไฟล์ (ต้องมีข้อมูลชื่อลูกค้า)');
+          appAlert('ไม่พบแถวข้อมูลลูกค้าที่ถูกต้องในไฟล์ (ต้องมีข้อมูลชื่อลูกค้า)');
           return;
         }
 
         setImportData(parsedRows);
       } catch (err) {
         console.error('Error parsing Excel:', err);
-        alert('ไฟล์ไม่ถูกต้องหรือไม่สามารถอ่านได้ครับ');
+        appAlert('ไฟล์ไม่ถูกต้องหรือไม่สามารถอ่านได้ครับ');
       }
     };
     reader.readAsBinaryString(file);
@@ -528,10 +529,10 @@ export default function LeadTrackerView({
       setShowImportModal(false);
       setImportData([]);
       onRefresh();
-      alert(`นำเข้าข้อมูลสำเร็จ: อัปเดตข้อมูลเดิม ${updatedCount} รายการ, เพิ่มข้อมูลใหม่ ${insertedCount} รายการ`);
+      appAlert(`นำเข้าข้อมูลสำเร็จ: อัปเดตข้อมูลเดิม ${updatedCount} รายการ, เพิ่มข้อมูลใหม่ ${insertedCount} รายการ`);
     } catch (err) {
       console.error('Error importing leads:', err);
-      alert('เกิดข้อผิดพลาดในการนำเข้าข้อมูล โปรดลองอีกครั้ง');
+      appAlert('เกิดข้อผิดพลาดในการนำเข้าข้อมูล โปรดลองอีกครั้ง');
     } finally {
       setIsImporting(false);
     }
@@ -1572,7 +1573,7 @@ export default function LeadTrackerView({
           user={user}
           onDeleted={(res) => {
             onRefresh();
-            alert(`🗑️ ลบข้อมูลลูกค้า "${res.customerName || 'ลูกค้า'}" สำเร็จ! ${res.releasedPlotIds.length > 0 ? `ปลดแปลง ${res.releasedPlotIds.join(', ')} คืนเป็นแปลงว่างเรียบร้อยแล้ว` : ''}`);
+            appAlert(`🗑️ ลบข้อมูลลูกค้า "${res.customerName || 'ลูกค้า'}" สำเร็จ! ${res.releasedPlotIds.length > 0 ? `ปลดแปลง ${res.releasedPlotIds.join(', ')} คืนเป็นแปลงว่างเรียบร้อยแล้ว` : ''}`);
           }}
         />
       )}
@@ -1586,7 +1587,7 @@ export default function LeadTrackerView({
         canManage={canWrite}
         onClose={() => setCancelRentalTarget(null)}
         onCompleted={result => {
-          if (result.message) alert(result.message);
+          if (result.message) appAlert(result.message);
           if (result.shouldRefresh) onRefresh();
         }}
         onReloadRequired={() => {

@@ -26,23 +26,38 @@ import {
 import { supabase } from '@/lib/supabase';
 import { RentalContract, RentalProgramType, RENTAL_PROGRAM_DETAILS, Lead } from '@/types/sales';
 import { parseRentalInceptionDetails } from '@/lib/rentalHelper';
+import { getDeviceSwrMemory, readDeviceSwrCache, writeDeviceSwrCache } from '@/lib/cache/deviceSwrCache';
+
+interface RentalAnalyticsCachePayload {
+  contracts: RentalContract[];
+  bookedLeads: Lead[];
+  totalPlotsCount: number;
+}
 
 interface RentalPortfolioAnalyticsProps {
   projectName?: string;
+  cacheUserScope?: string;
   onRefresh?: () => void;
 }
 
 export default function RentalPortfolioAnalytics({
   projectName,
+  cacheUserScope = 'default',
   onRefresh
 }: RentalPortfolioAnalyticsProps) {
-  const [contracts, setContracts] = useState<RentalContract[]>([]);
-  const [bookedLeads, setBookedLeads] = useState<Lead[]>([]);
-  const [totalPlotsCount, setTotalPlotsCount] = useState<number>(0);
+  const subKey = projectName || 'all';
+  const initialRentalCache = useMemo(
+    () => getDeviceSwrMemory<RentalAnalyticsCachePayload>('rental_portfolio_analytics', cacheUserScope, subKey),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const [contracts, setContracts] = useState<RentalContract[]>(() => initialRentalCache?.data.contracts ?? []);
+  const [bookedLeads, setBookedLeads] = useState<Lead[]>(() => initialRentalCache?.data.bookedLeads ?? []);
+  const [totalPlotsCount, setTotalPlotsCount] = useState<number>(() => initialRentalCache?.data.totalPlotsCount ?? 0);
   const [loading, setLoading] = useState(false);
 
-  const fetchData = async (isCancelled = false) => {
-    setLoading(true);
+  const fetchData = async (isCancelled = false, background = false) => {
+    if (!background) setLoading(true);
     try {
       // 1. Fetch total plots for occupancy calculation
       let plotsQuery = supabase.from('plots').select('id, project_name, sale_status, monthly_rent');
@@ -50,8 +65,9 @@ export default function RentalPortfolioAnalytics({
         plotsQuery = plotsQuery.eq('project_name', projectName);
       }
       const { data: plotsData } = await plotsQuery;
+      const nextTotalPlots = plotsData?.length || 0;
       if (!isCancelled) {
-        setTotalPlotsCount(plotsData?.length || 0);
+        setTotalPlotsCount(nextTotalPlots);
       }
 
       // 2. Fetch all rental contracts (Active, Renewed, ConvertedToBuy, MovedOut, Cancelled)
@@ -65,8 +81,9 @@ export default function RentalPortfolioAnalytics({
       }
 
       const { data: contractsData } = await contractsQuery;
+      const nextContracts = (contractsData || []) as RentalContract[];
       if (!isCancelled) {
-        setContracts(contractsData || []);
+        setContracts(nextContracts);
       }
 
       // 3. Fetch rental booking leads (PendingContract or rental deal in Reserved)
@@ -81,11 +98,15 @@ export default function RentalPortfolioAnalytics({
       }
 
       const { data: leadsData } = await bookedLeadsQuery;
+      const activeLeadIds = new Set(nextContracts.filter(c => ['Active', 'Renewed'].includes(c.status)).map(c => c.lead_id).filter(Boolean));
+      const pendingList = ((leadsData || []) as Lead[]).filter(l => !activeLeadIds.has(l.id));
       if (!isCancelled) {
-        // Exclude leads that already have an active contract in contractsData
-        const activeLeadIds = new Set((contractsData || []).filter(c => ['Active', 'Renewed'].includes(c.status)).map(c => c.lead_id).filter(Boolean));
-        const pendingList = (leadsData || []).filter(l => !activeLeadIds.has(l.id));
-        setBookedLeads(pendingList as Lead[]);
+        setBookedLeads(pendingList);
+        await writeDeviceSwrCache<RentalAnalyticsCachePayload>('rental_portfolio_analytics', cacheUserScope, subKey, {
+          contracts: nextContracts,
+          bookedLeads: pendingList,
+          totalPlotsCount: nextTotalPlots,
+        });
       }
 
     } catch (err) {
@@ -99,11 +120,23 @@ export default function RentalPortfolioAnalytics({
 
   useEffect(() => {
     let isCancelled = false;
-    fetchData(isCancelled);
+    void (async () => {
+      const cached = await readDeviceSwrCache<RentalAnalyticsCachePayload>('rental_portfolio_analytics', cacheUserScope, subKey);
+      if (isCancelled) return;
+      if (cached) {
+        setContracts(cached.data.contracts);
+        setBookedLeads(cached.data.bookedLeads);
+        setTotalPlotsCount(cached.data.totalPlotsCount);
+        void fetchData(isCancelled, true);
+      } else {
+        void fetchData(isCancelled, false);
+      }
+    })();
     return () => {
       isCancelled = true;
     };
-  }, [projectName]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectName, cacheUserScope]);
 
   // Aggregate Metrics & Analytics
   const stats = useMemo(() => {
