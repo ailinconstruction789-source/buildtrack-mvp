@@ -68,6 +68,17 @@ import {
   useChristmasSnowPreference,
 } from '@/components/ui/ChristmasWorkspaceDecorations';
 import { NEW_YEAR_WORK_GREETINGS, pickRandomNewYearGreeting } from '@/lib/ui/seasonalTheme';
+import type { StagedHouseRegPhoto } from '@/components/HouseRegistrationPhotoSlotsCard';
+import {
+  checkForemanHouseReg100Gate,
+  fetchPlotHouseRegistrationReadiness,
+  formatHouseRegChatCaption,
+  getHouseRegistrationTaskKind,
+  isHouseRegistrationNotification,
+  upsertHouseRegistrationPhotos,
+  type HouseRegistrationSlotKey,
+  type PlotHouseRegistrationReadiness,
+} from '@/lib/houseRegistration/houseRegistrationReadiness';
 const SalesKanban = dynamic(() => import('@/components/sales/SalesKanban'));
 const SalesDashboardExcelStyle = dynamic(() => import('@/components/sales/SalesDashboardExcelStyle'));
 const DailyVisitsScheduleView = dynamic(() => import('@/components/sales/DailyVisitsScheduleView'));
@@ -645,6 +656,56 @@ export default function ConstructionApp() {
   }, []);
   const [progressValue, setProgressValue] = useState(0);
   const [isSending, setIsSending] = useState(false);
+  const [houseRegReadiness, setHouseRegReadiness] = useState<PlotHouseRegistrationReadiness | null>(null);
+  const [houseRegSlotFiles, setHouseRegSlotFiles] = useState<Partial<Record<HouseRegistrationSlotKey, StagedHouseRegPhoto>>>({});
+  const [adminDocsFocusPlotId, setAdminDocsFocusPlotId] = useState<string | null>(null);
+
+  const handleSelectHouseRegSlotFile = useCallback((slotKey: HouseRegistrationSlotKey, file: File) => {
+    const previewUrl = URL.createObjectURL(file);
+    setHouseRegSlotFiles((prev) => {
+      const existing = prev[slotKey];
+      if (existing?.previewUrl) URL.revokeObjectURL(existing.previewUrl);
+      return { ...prev, [slotKey]: { file, previewUrl } };
+    });
+  }, []);
+
+  const handleRemoveHouseRegSlotFile = useCallback((slotKey: HouseRegistrationSlotKey) => {
+    setHouseRegSlotFiles((prev) => {
+      const existing = prev[slotKey];
+      if (existing?.previewUrl) URL.revokeObjectURL(existing.previewUrl);
+      const next = { ...prev };
+      delete next[slotKey];
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    setHouseRegSlotFiles((prev) => {
+      Object.values(prev).forEach((item) => {
+        if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      });
+      return {};
+    });
+
+    const taskKind = getHouseRegistrationTaskKind(selectedTask?.task_name);
+    if (view !== 'task-progress' || !selectedPlot?.id || !taskKind) {
+      setHouseRegReadiness(null);
+      return;
+    }
+
+    let cancelled = false;
+    void fetchPlotHouseRegistrationReadiness(String(selectedPlot.id))
+      .then((res) => {
+        if (!cancelled) setHouseRegReadiness(res.data);
+      })
+      .catch(() => {
+        if (!cancelled) setHouseRegReadiness(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [view, selectedPlot?.id, selectedTask?.id, selectedTask?.task_name]);
 
   const [selectedFiles, setSelectedFiles] = useState<any[]>([]);
   useConstructionPreviewLifetime(selectedFiles, actorScopeKey, () => setSelectedFiles([]));
@@ -1527,6 +1588,11 @@ export default function ConstructionApp() {
   const handleNotifClick = async (notif: any) => {
     if (!notif.is_read) { await supabase.from('notifications').update({ is_read: true }).eq('id', notif.id); await fetchAllData(); }
     setShowNotifs(false);
+    if (isHouseRegistrationNotification(notif?.message)) {
+      if (notif?.plot_id) setAdminDocsFocusPlotId(String(notif.plot_id));
+      setView('sales-admin-docs');
+      return;
+    }
     const pInfo = plots.find(p => p.id === notif.plot_id); const pProject = projects.find(pj => pj.name === pInfo?.project_name); const tInfo = taskTemplates.find(t => t.id === notif.task_template_id);
     if (pInfo && pProject && tInfo) { setSelectedProject(pProject); setSelectedPlot(pInfo); setSelectedTask(tInfo); setView('task-progress'); }
   };
@@ -2403,23 +2469,70 @@ export default function ConstructionApp() {
   const handleSendPost = async () => {
     const isCurrentTimeline = captureTimelineScope();
     const isAbsent = !isWorkerPresent;
+    const houseRegTaskKind = getHouseRegistrationTaskKind(selectedTask?.task_name);
+    const stagedSlotEntries = (Object.entries(houseRegSlotFiles) as [HouseRegistrationSlotKey, StagedHouseRegPhoto | undefined][])
+      .filter((entry): entry is [HouseRegistrationSlotKey, StagedHouseRegPhoto] => Boolean(entry[1]?.file));
+    const stagedSlotKeys = new Set<HouseRegistrationSlotKey>(stagedSlotEntries.map(([k]) => k));
+    const finalProgress = isAbsent ? (updates.length > 0 ? updates[updates.length - 1].progress : 0) : progressValue;
+
+    if (houseRegTaskKind) {
+      const gate = checkForemanHouseReg100Gate({
+        isForeman,
+        taskKind: houseRegTaskKind,
+        targetProgress: finalProgress,
+        isWorkerPresent,
+        existingRecord: houseRegReadiness,
+        stagedSlotKeys,
+      });
+      if (gate.blocked) {
+        showAlert('รูปขอทะเบียนบ้านยังไม่ครบ', gate.message);
+        return;
+      }
+    }
+
     const postContent = inputText.trim() || (isAbsent ? 'ไม่มีช่างเข้างาน' : '');
-    if ((!postContent && selectedFiles.length === 0) || isSending) return;
+    if ((!postContent && selectedFiles.length === 0 && stagedSlotEntries.length === 0) || isSending) return;
     setIsSending(true);
     try {
-      let imageUrls: any[] = [];
+      const uploadedSlotUrls: Partial<Record<HouseRegistrationSlotKey, string>> = {};
+      const slotUploadedList: string[] = [];
+      const totalToUpload = stagedSlotEntries.length + selectedFiles.length;
+
+      if (stagedSlotEntries.length > 0) {
+        setGlobalUploadState({ isUploading: true, isSuccess: false, message: `กำลังบีบอัดและอัปโหลดรูปขอทะเบียนบ้าน (1/${totalToUpload})... ห้ามปิดหน้าต่าง` });
+        const slotUrls = await uploadImagesInQueue(
+          stagedSlotEntries.map(([, item]) => item),
+          selectedPlot.id,
+          'house-reg',
+          (cur) => setGlobalUploadState({ isUploading: true, isSuccess: false, message: `กำลังบีบอัดและอัปโหลดรูปขอทะเบียนบ้าน (${cur}/${totalToUpload})... ห้ามปิดหน้าต่าง` })
+        );
+        stagedSlotEntries.forEach(([slotKey], idx) => {
+          if (slotUrls[idx]) {
+            uploadedSlotUrls[slotKey] = slotUrls[idx];
+            slotUploadedList.push(slotUrls[idx]);
+          }
+        });
+      }
+
+      let regularImageUrls: any[] = [];
       if (selectedFiles.length > 0) {
-        setGlobalUploadState({ isUploading: true, isSuccess: false, message: `กำลังบีบอัดและอัปโหลดรูปภาพงาน (1/${selectedFiles.length})... ห้ามปิดหน้าต่าง` });
-        imageUrls = await uploadImagesInQueue(
+        setGlobalUploadState({ isUploading: true, isSuccess: false, message: `กำลังบีบอัดและอัปโหลดรูปภาพงาน (${stagedSlotEntries.length + 1}/${totalToUpload})... ห้ามปิดหน้าต่าง` });
+        regularImageUrls = await uploadImagesInQueue(
           selectedFiles,
           selectedPlot.id,
           'task',
-          (cur, total) => setGlobalUploadState({ isUploading: true, isSuccess: false, message: `กำลังบีบอัดและอัปโหลดรูปภาพงาน (${cur}/${total})... ห้ามปิดหน้าต่าง` })
+          (cur) => setGlobalUploadState({ isUploading: true, isSuccess: false, message: `กำลังบีบอัดและอัปโหลดรูปภาพงาน (${stagedSlotEntries.length + cur}/${totalToUpload})... ห้ามปิดหน้าต่าง` })
         );
       }
-      const finalProgress = isAbsent ? (updates.length > 0 ? updates[updates.length - 1].progress : 0) : progressValue;
+
+      // รวมรูปขอทะเบียนบ้านเข้ากับรูปผลงาน เพื่อให้แสดงในไทม์ไลน์แชทของงวดงานนี้ด้วย
+      const imageUrls: string[] = [...slotUploadedList, ...regularImageUrls];
       const actionLabel = isAbsent ? 'ไม่มีช่างเข้างาน' : (finalProgress === 100 ? 'ส่งงาน 100%' : 'อัปเดตงาน');
-      const textContent = inputText.trim() || actionLabel;
+      const slotCaption = formatHouseRegChatCaption(Object.keys(uploadedSlotUrls) as HouseRegistrationSlotKey[]);
+      const baseText = inputText.trim();
+      const textContent = slotCaption
+        ? (baseText ? `${baseText}\n${slotCaption}` : slotCaption)
+        : (baseText || actionLabel);
 
       const payload: any = {
         plot_id: selectedPlot.id,
@@ -2444,14 +2557,43 @@ export default function ConstructionApp() {
       }
       if (error) throw error;
 
+      // 🌟 บันทึกสถานะรูปขอทะเบียนบ้าน 4 ทิศ / ประตูด้านหลัง และยิงแจ้งเตือนอัตโนมัติเมื่อครบทั้ง 5 จุด 🌟
+      if (houseRegTaskKind && Object.keys(uploadedSlotUrls).length > 0) {
+        try {
+          const readinessRes = await upsertHouseRegistrationPhotos({
+            plotId: String(selectedPlot.id),
+            projectName: selectedPlot.project_name || selectedProject?.name || null,
+            taskKind: houseRegTaskKind,
+            taskTemplateId: selectedTask?.id ? String(selectedTask.id) : null,
+            uploadedBy: loggedInUser?.username || currentUserRole || 'Foreman',
+            slotUrls: uploadedSlotUrls,
+            existingRecord: houseRegReadiness,
+          });
+          if (isCurrentTimeline() && readinessRes.record) {
+            setHouseRegReadiness(readinessRes.record);
+          }
+          if (readinessRes.notified && readinessRes.notifiedRecipients.length > 0) {
+            showToast(
+              `🏠 รูปครบทั้ง 4 ทิศและประตูด้านหลังแล้ว! แจ้งเตือนฝ่ายขอทะเบียนบ้าน (${readinessRes.notifiedRecipients.join(', ')}) เรียบร้อย`,
+              'success',
+              5500,
+            );
+          }
+        } catch (regErr) {
+          console.error('House registration readiness sync error:', regErr);
+        }
+      }
+
       // 🌟 ดึงประวัติงานสดๆ ทันที เพื่ออัปเดต chat view ให้ผู้ใช้เห็นว่าส่งแล้ว (Instant UI Feedback)
       const { data, error: historyError } = await supabase.from('task_updates').select('*').eq('task_template_id', selectedTask.id).eq('plot_id', selectedPlot.id).order('created_at', { ascending: true });
       if (historyError) throw historyError;
       if (isCurrentTimeline()) {
         selectedFiles.forEach(f => { if (f?.previewUrl) URL.revokeObjectURL(f.previewUrl); });
+        stagedSlotEntries.forEach(([, item]) => { if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl); });
         setUpdates(data || []);
         setInputText('');
         setSelectedFiles([]);
+        setHouseRegSlotFiles({});
         setIsWorkerPresent(true);
       }
       
@@ -5696,6 +5838,11 @@ export default function ConstructionApp() {
                     plots={plots}
                     onUpdate={fetchAllData}
                     selectedProjectName={selectedProject?.name}
+                    currentUserRole={currentUserRole}
+                    currentUserName={loggedInUser?.username || 'ธุรการ'}
+                    focusPlotId={adminDocsFocusPlotId}
+                    onClearFocusPlotId={() => setAdminDocsFocusPlotId(null)}
+                    allUsers={allUsers}
                   />
                 </div>
               )}
@@ -5913,6 +6060,11 @@ export default function ConstructionApp() {
                   handleAdminResetToZero={handleAdminResetToZero}
                   isWorkerPresent={isWorkerPresent}
                   setIsWorkerPresent={setIsWorkerPresent}
+                  isForeman={isForeman}
+                  houseRegReadiness={houseRegReadiness}
+                  houseRegSlotFiles={houseRegSlotFiles}
+                  onSelectHouseRegSlotFile={handleSelectHouseRegSlotFile}
+                  onRemoveHouseRegSlotFile={handleRemoveHouseRegSlotFile}
                 />
               )}
               {/* 🛠️ LEVEL 4: Defect Progress */}

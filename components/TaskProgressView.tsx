@@ -18,6 +18,13 @@ import {
   stripInternalRefMarkers,
 } from '@/lib/foremanDuty';
 import RoadblockReasonCallout from '@/components/RoadblockReasonCallout';
+import HouseRegistrationPhotoSlotsCard, { type StagedHouseRegPhoto } from '@/components/HouseRegistrationPhotoSlotsCard';
+import {
+  checkForemanHouseReg100Gate,
+  getHouseRegistrationTaskKind,
+  type HouseRegistrationSlotKey,
+  type PlotHouseRegistrationReadiness,
+} from '@/lib/houseRegistration/houseRegistrationReadiness';
 
 interface TaskProgressViewProps {
   view: string;
@@ -59,6 +66,11 @@ interface TaskProgressViewProps {
   handleAdminResetToZero?: (taskTemplateId: string, plotId: string) => void;
   isWorkerPresent?: boolean;
   setIsWorkerPresent?: (b: boolean) => void;
+  isForeman?: boolean;
+  houseRegReadiness?: PlotHouseRegistrationReadiness | null;
+  houseRegSlotFiles?: Partial<Record<HouseRegistrationSlotKey, StagedHouseRegPhoto>>;
+  onSelectHouseRegSlotFile?: (slotKey: HouseRegistrationSlotKey, file: File) => void;
+  onRemoveHouseRegSlotFile?: (slotKey: HouseRegistrationSlotKey) => void;
 }
 
 const TaskProgressView = function TaskProgressView(props: TaskProgressViewProps) {
@@ -72,8 +84,31 @@ const TaskProgressView = function TaskProgressView(props: TaskProgressViewProps)
     isTaskCompleted, handleOpenExportModal, setDefectModal, defects, loggedInUser,
     isLockedForForeman, isSiteEngineer, isPendingSE, handleReviewAction, isQC,
     isPendingQC, isProcurement, isOwner, handleSendPost, handleAdminUndoLatest, handleAdminResetToZero,
-    isWorkerPresent = true, setIsWorkerPresent
+    isWorkerPresent = true, setIsWorkerPresent,
+    isForeman = false,
+    houseRegReadiness = null,
+    houseRegSlotFiles = {},
+    onSelectHouseRegSlotFile,
+    onRemoveHouseRegSlotFile,
   } = props;
+
+  const houseRegTaskKind = getHouseRegistrationTaskKind(selectedTask?.task_name);
+  const stagedHouseRegKeys = React.useMemo(
+    () => new Set<HouseRegistrationSlotKey>(Object.keys(houseRegSlotFiles) as HouseRegistrationSlotKey[]),
+    [houseRegSlotFiles],
+  );
+  const houseRegGate = React.useMemo(
+    () =>
+      checkForemanHouseReg100Gate({
+        isForeman,
+        taskKind: houseRegTaskKind,
+        targetProgress: progressValue,
+        isWorkerPresent,
+        existingRecord: houseRegReadiness,
+        stagedSlotKeys: stagedHouseRegKeys,
+      }),
+    [isForeman, houseRegTaskKind, progressValue, isWorkerPresent, houseRegReadiness, stagedHouseRegKeys],
+  );
 
   // 📸 ขยายขีดจำกัดให้อัปโหลดได้สูงสุด 20 รูปสำหรับทุกตำแหน่งเท่ากัน
   const maxImages = 20;
@@ -603,6 +638,19 @@ const TaskProgressView = function TaskProgressView(props: TaskProgressViewProps)
                                    <div className={`bg-orange-100 text-orange-600 py-3 sm:py-4 px-4 sm:px-6 rounded-xl sm:rounded-[1.5rem] font-bold text-center uppercase tracking-widest border border-orange-200 flex items-center justify-center gap-2 ${isMobileLayout ? 'text-[10px]' : 'text-xs sm:text-sm'}`}><Clock size={18}/> งานรอตรวจสอบ ({isPendingSE ? 'Site Engineer' : 'QC'})</div>
                                  ) : (
                                     <div className={`space-y-2 sm:space-y-4`}>
+                                        {houseRegTaskKind && onSelectHouseRegSlotFile && onRemoveHouseRegSlotFile && (
+                                            <HouseRegistrationPhotoSlotsCard
+                                                taskKind={houseRegTaskKind}
+                                                existingRecord={houseRegReadiness}
+                                                stagedFiles={houseRegSlotFiles}
+                                                onSelectSlotFile={onSelectHouseRegSlotFile}
+                                                onRemoveSlotFile={onRemoveHouseRegSlotFile}
+                                                onPreviewImage={setFullImageUrl}
+                                                isForeman={isForeman}
+                                                gateResult={houseRegGate}
+                                                isMobileLayout={isMobileLayout}
+                                            />
+                                        )}
                                         {/* 🌟 ติ๊กถูก: ช่างเข้างาน / ช่างไม่เข้างาน 🌟 */}
                                         <div className="flex items-center justify-between px-1 sm:px-2 pt-0.5">
                                             <label className="flex items-center gap-2 cursor-pointer select-none group">
@@ -661,21 +709,21 @@ const TaskProgressView = function TaskProgressView(props: TaskProgressViewProps)
                                                 type="text" 
                                                 value={inputText} 
                                                 onChange={(e) => setInputText(e.target.value)} 
-                                                onKeyDown={(e) => historyReady && e.key === 'Enter' && handleSendPost()}
+                                                onKeyDown={(e) => historyReady && !houseRegGate.blocked && e.key === 'Enter' && handleSendPost()}
                                                 placeholder={!isWorkerPresent ? 'ระบุสาเหตุที่ไม่มีช่าง หรือกดส่งได้ทันที...' : 'อธิบายงาน...'} 
                                                 className={`flex-1 bg-[#f5f5f7] ${isMobileLayout ? 'rounded-lg px-3 py-2 text-[10px]' : 'rounded-xl sm:rounded-[1.5rem] px-5 sm:px-6 py-3 sm:py-4 text-sm'} font-bold outline-none border-2 border-transparent ${!isWorkerPresent ? 'focus:border-rose-500' : 'focus:border-blue-500'} shadow-inner`} 
                                             />
                                             <button 
-                                                onClick={() => historyReady && handleSendPost()}
-                                                disabled={isSending || !historyReady}
-                                                className={`${isMobileLayout ? 'p-2 rounded-lg' : 'p-3 sm:p-4 rounded-xl sm:rounded-[1.5rem]'} text-white shadow-md disabled:opacity-50 transition-all ${
+                                                onClick={() => historyReady && !houseRegGate.blocked && handleSendPost()}
+                                                disabled={isSending || !historyReady || houseRegGate.blocked}
+                                                className={`${isMobileLayout ? 'p-2 rounded-lg' : 'p-3 sm:p-4 rounded-xl sm:rounded-[1.5rem]'} text-white shadow-md disabled:opacity-50 disabled:cursor-not-allowed transition-all ${
                                                     !isWorkerPresent 
                                                         ? 'bg-rose-600 hover:bg-rose-700' 
                                                         : progressValue === 100 
                                                         ? 'bg-orange-500 hover:bg-orange-600' 
                                                         : 'bg-blue-600 hover:bg-blue-700'
                                                 }`}
-                                                title={!isWorkerPresent ? 'ส่งรายงาน: ไม่มีช่างเข้างาน' : 'ส่งอัปเดตงาน'}
+                                                title={houseRegGate.blocked ? houseRegGate.message : !isWorkerPresent ? 'ส่งรายงาน: ไม่มีช่างเข้างาน' : 'ส่งอัปเดตงาน'}
                                             >
                                                 {isSending ? <Loader2 className="animate-spin" size={isMobileLayout ? 18 : 24}/> : <Send size={isMobileLayout ? 18 : 24}/>}
                                             </button>
