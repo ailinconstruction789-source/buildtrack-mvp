@@ -123,6 +123,23 @@ body {
   will-change: opacity, transform;
 }
 
+@keyframes bt-toast-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.bt-toast-progress {
+  transform-origin: left;
+  animation-name: bt-toast-countdown;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+  will-change: transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .bt-snowflake,
   .bt-snowflake-spin,

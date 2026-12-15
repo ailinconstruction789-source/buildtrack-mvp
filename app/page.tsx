@@ -360,7 +360,7 @@ export default function ConstructionApp() {
   const [confirmDialog, setConfirmDialog] = useState<any>({ isOpen: false, title: '', message: '', onConfirm: null, isDestructive: true });
   const [errorDialog, setErrorDialog] = useState<any>({ isOpen: false, title: '', message: '' });
 
-  const [toastConfig, setToastConfig] = useState<{message: string, type: 'success'|'error'|'festive', visible: boolean}>({ message: '', type: 'success', visible: false });
+  const [toastConfig, setToastConfig] = useState<{id: number, message: string, type: 'success'|'error'|'festive', visible: boolean, durationMs: number}>({ id: 0, message: '', type: 'success', visible: false, durationMs: 4000 });
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dismissToast = useCallback(() => {
     if (toastTimerRef.current) {
@@ -373,8 +373,8 @@ export default function ConstructionApp() {
     if (toastTimerRef.current) {
       clearTimeout(toastTimerRef.current);
     }
-    setToastConfig({ message, type, visible: true });
     const timeout = durationMs ?? (type === 'festive' ? 6000 : 4000);
+    setToastConfig(prev => ({ id: prev.id + 1, message, type, visible: true, durationMs: timeout }));
     toastTimerRef.current = setTimeout(() => {
       toastTimerRef.current = null;
       setToastConfig(prev => ({ ...prev, visible: false }));
@@ -3729,7 +3729,7 @@ export default function ConstructionApp() {
             className="fixed top-4 left-1/2 -translate-x-1/2 z-[9990] w-[calc(100%-1.5rem)] max-w-lg animate-in fade-in slide-in-from-top-3 duration-200 pointer-events-auto"
           >
             <div
-              className={`rounded-2xl px-4 py-3.5 shadow-2xl border flex items-start gap-3 backdrop-blur-md ${
+              className={`relative overflow-hidden rounded-2xl px-4 py-3.5 shadow-2xl border flex items-start gap-3 backdrop-blur-md ${
                 toastConfig.type === 'festive'
                   ? 'bg-gradient-to-r from-emerald-900 via-emerald-800 to-rose-800 text-white border-amber-300/60 shadow-emerald-950/30'
                   : toastConfig.type === 'error'
@@ -3757,6 +3757,22 @@ export default function ConstructionApp() {
               >
                 <X size={16} />
               </button>
+              <div
+                aria-hidden="true"
+                className="absolute bottom-0 inset-x-0 h-[2px] bg-white/15 pointer-events-none"
+              >
+                <div
+                  key={toastConfig.id}
+                  className={`bt-toast-progress h-full w-full ${
+                    toastConfig.type === 'festive'
+                      ? 'bg-amber-300'
+                      : toastConfig.type === 'error'
+                        ? 'bg-white/85'
+                        : 'bg-emerald-400'
+                  }`}
+                  style={{ animationDuration: `${toastConfig.durationMs}ms` }}
+                />
+              </div>
             </div>
           </div>
         )}
