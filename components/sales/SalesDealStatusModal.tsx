@@ -925,9 +925,45 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
             const hasPricingPatch = 'sale_price' in patch || 'land_office_price' in patch;
             const hasNonPricingUserEdit = 'bank_name' in patch || 'payment_method' in patch;
             let rpcFailureMsg: string | null = null;
+            let handoverRpcFailureMsg: string | null = null;
             let ensureFailureMsg: string | null = null;
 
-            // 1. Try update_sale_transfer_pricing RPC (handles unlinked legacy_import & sealed sales cleanly)
+            // 1a. Try update_sale_handover_date RPC when transitioning to or updating handover stage
+            //     (handles unlinked legacy_import & sealed sales for ALL Sales & Admin users cleanly)
+            if (!salePersisted && submitted.target === 'handover' && submitted.handoverDate && !hasNonPricingUserEdit) {
+              try {
+                const hoRes = await supabase.rpc('update_sale_handover_date', {
+                  p_sale_id: activeSaleId,
+                  p_handover_date: submitted.handoverDate,
+                });
+                if (!hoRes?.error && hoRes?.data) {
+                  salePersisted = true;
+                  // If user also adjusted pricing during handover transition, persist pricing too
+                  if (hasPricingPatch) {
+                    try {
+                      await supabase.rpc('update_sale_transfer_pricing', {
+                        p_sale_id: activeSaleId,
+                        p_sale_price: 'sale_price' in patch ? (patch.sale_price as number | null) : (currentSale?.sale_price ?? null),
+                        p_land_office_price: 'land_office_price' in patch ? (patch.land_office_price as number | null) : (currentSale?.land_office_price ?? null),
+                      });
+                    } catch {
+                      // non-fatal; handover itself persisted
+                    }
+                  }
+                } else if (hoRes?.error) {
+                  const code = String((hoRes.error as any).code || '');
+                  const msg = String(hoRes.error.message || '');
+                  const isMissing = code === '42883' || code === 'PGRST202' || /could not find the function|does not exist/i.test(msg);
+                  handoverRpcFailureMsg = isMissing
+                    ? 'ยังไม่ได้ติดตั้งหรือรีโหลด RPC update_sale_handover_date ใน Supabase'
+                    : (msg || code || 'RPC update_sale_handover_date ล้มเหลว');
+                }
+              } catch (hoErr) {
+                handoverRpcFailureMsg = hoErr instanceof Error ? hoErr.message : String(hoErr);
+              }
+            }
+
+            // 1b. Try update_sale_transfer_pricing RPC (handles unlinked legacy_import & sealed sales cleanly)
             if (!salePersisted && hasPricingPatch && !stageChanged && !hasNonPricingUserEdit) {
               try {
                 const rpcRes = await supabase.rpc('update_sale_transfer_pricing', {
@@ -973,8 +1009,9 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
               }
             }
 
-            if (!salePersisted && (rpcFailureMsg || ensureFailureMsg)) {
+            if (!salePersisted && (handoverRpcFailureMsg || rpcFailureMsg || ensureFailureMsg)) {
               const extraDetails = [
+                handoverRpcFailureMsg ? `RPC รับมอบบ้าน: ${handoverRpcFailureMsg}` : '',
                 rpcFailureMsg ? `RPC ราคาโอน: ${rpcFailureMsg}` : '',
                 ensureFailureMsg ? `RPC ผูกรายการขาย: ${ensureFailureMsg}` : '',
               ].filter(Boolean).join(' | ');
@@ -984,6 +1021,7 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
                 hasSaleLeadId: Boolean(currentSale?.lead_id),
                 patchKeys: Object.keys(patch),
                 directErrMsg,
+                handoverRpcFailureMsg,
                 rpcFailureMsg,
                 ensureFailureMsg,
               });
@@ -1244,9 +1282,10 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
       let saleSaved = false;
       let plotSaved = false;
       let saleErrorMessage: string | null = null;
+      let handoverRpcError: string | null = null;
       let plotErrorMessage: string | null = null;
 
-      // 1a. Prefer SECURITY DEFINER RPC (handles sealed/external-cutover & legacy sales cleanly)
+      // 1a. Prefer SECURITY DEFINER RPC (handles sealed/external-cutover, legacy sales & plots sync for ALL Sales & Admin users)
       if (resolved?.saleId && typeof (supabase as any).rpc === 'function') {
         try {
           const rpcRes = await supabase.rpc('update_sale_handover_date', {
@@ -1265,12 +1304,15 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
               code === '42883' ||
               code === 'PGRST202' ||
               /could not find the function|does not exist/i.test(msg);
+            handoverRpcError = isMissingRpc
+              ? 'ยังไม่ได้ติดตั้งหรือรีโหลด RPC update_sale_handover_date ใน Supabase'
+              : (msg || code || 'RPC update_sale_handover_date ล้มเหลว');
             if (!isMissingRpc) {
               saleErrorMessage = msg || saleErrorMessage;
             }
           }
-        } catch {
-          // Fallback below when RPC is unavailable
+        } catch (rpcErr) {
+          handoverRpcError = rpcErr instanceof Error ? rpcErr.message : String(rpcErr);
         }
       }
 
@@ -1311,8 +1353,8 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
         }
       }
 
-      // 2. Always sync plots.handover_completed_at (allowed by stock guard since has_customer & sale_status are unchanged)
-      if (targetPlotId) {
+      // 2. Sync plots.handover_completed_at if RPC did not already sync it
+      if (targetPlotId && !plotSaved) {
         const plotRes = await execVerifiedUpdate(
           'plots',
           { handover_completed_at: handoverStamp, handover_status: 'completed' },
@@ -1327,10 +1369,14 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
 
       // Never report fake success if neither sales nor plots persisted the date
       if (!saleSaved && !plotSaved) {
-        throw new Error(
+        const baseErr =
           saleErrorMessage ||
-            plotErrorMessage ||
-            'ไม่สามารถบันทึกวันที่รับมอบบ้านลงฐานข้อมูลได้ กรุณาตรวจสอบสิทธิ์หรือลองใหม่อีกครั้ง'
+          plotErrorMessage ||
+          'ไม่สามารถบันทึกวันที่รับมอบบ้านลงฐานข้อมูลได้ กรุณาตรวจสอบสิทธิ์หรือลองใหม่อีกครั้ง';
+        throw new Error(
+          handoverRpcError && !baseErr.includes(handoverRpcError)
+            ? `${baseErr} (RPC รับมอบบ้าน: ${handoverRpcError})`
+            : baseErr
         );
       }
 

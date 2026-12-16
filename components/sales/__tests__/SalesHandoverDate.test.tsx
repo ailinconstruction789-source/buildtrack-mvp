@@ -431,4 +431,134 @@ describe('SalesDealStatusModal handover date support (Lead & Project Map)', () =
     expect(alertEl.textContent).toContain('ไม่มีสิทธิ์อัปเดตตาราง sales');
     expect(onSaved).not.toHaveBeenCalled();
   });
+
+  it('allows Sales to transition an unlinked legacy_import sale to handover via update_sale_handover_date RPC when direct sales.update returns 0 rows', async () => {
+    const state = {
+      lead: {
+        id: 'L6',
+        customer_name: 'ลูกค้า Legacy Handover',
+        phone: '0891234567',
+        occupation: '',
+        agent_name: 'PIEW',
+        status: 'Transferred',
+        crm_status: 'โอนกรรมสิทธิ์แล้ว',
+        notes: '',
+        project_name: 'ไอลิน6',
+        interested_plot_id: 'AL6-30',
+        interested_plot_name: '30',
+        transferred_date: '2026-11-13T05:00:00Z',
+        updated_at: '2026-11-13T05:00:00Z',
+      },
+      sale: {
+        id: 'S6',
+        lead_id: null,
+        plot_id: 'AL6-30',
+        booking_route: 'legacy_import',
+        crm_stage: 'transferred',
+        contract_status: 'Transferred',
+        sale_price: 3500000,
+        land_office_price: 3600000,
+        bank_name: 'กสิกรไทย',
+        payment_method: 'mortgage',
+        transferred_at: '2026-11-13T05:00:00Z',
+        crm_handover_at: null,
+        updated_at: '2026-11-13T05:00:00Z',
+      },
+      plot: { id: 'AL6-30', handover_completed_at: null },
+      history: [],
+      saleUpdateResult: { data: [], error: null },
+      plotUpdateResult: { data: [], error: null },
+    };
+    mocks.from.mockImplementation(makeTableHandler(state));
+    mocks.rpc.mockImplementation(async (fnName: string) => {
+      if (fnName === 'update_sale_handover_date') {
+        return { data: { sale_id: 'S6', plot_id: 'AL6-30', crm_stage: 'handover', handover_date: '2026-12-16', plot_updated: true }, error: null };
+      }
+      return { data: null, error: { code: 'PGRST202', message: 'Could not find the function' } };
+    });
+
+    const onSaved = vi.fn();
+    render(
+      <SalesDealStatusModal
+        lead={{ ...state.lead, leadId: 'L6', saleId: 'S6' }}
+        currentUser={salesUser}
+        onClose={vi.fn()}
+        onSaved={onSaved}
+      />
+    );
+
+    const stageSelect = await screen.findByRole('combobox', { name: 'สถานะหลังจอง' });
+    await waitFor(() => expect(stageSelect).not.toBeDisabled());
+
+    fireEvent.change(stageSelect, { target: { value: 'handover' } });
+    const handoverInput = await screen.findByLabelText('วันที่รับมอบบ้าน');
+    fireEvent.change(handoverInput, { target: { value: '2026-12-16' } });
+    fireEvent.click(screen.getByLabelText('ยืนยันรายการ'));
+    fireEvent.click(screen.getByRole('button', { name: 'บันทึกข้อมูล' }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(mocks.rpc).toHaveBeenCalledWith('update_sale_handover_date', {
+      p_sale_id: 'S6',
+      p_handover_date: '2026-12-16',
+    });
+  });
+
+  it('allows Sales to edit handover date via update_sale_handover_date RPC without requiring direct plots write RLS', async () => {
+    const state = {
+      lead: {
+        id: 'L7',
+        customer_name: 'ลูกค้า แก้วันรับมอบ',
+        status: 'Transferred',
+        crm_status: 'ส่งมอบบ้านแล้ว',
+        project_name: 'ไอลิน6',
+        interested_plot_id: 'AL6-31',
+        transferred_date: '2026-11-13T05:00:00Z',
+        updated_at: '2026-11-13T05:00:00Z',
+      },
+      sale: {
+        id: 'S7',
+        lead_id: null,
+        plot_id: 'AL6-31',
+        booking_route: 'legacy_import',
+        crm_stage: 'handover',
+        contract_status: 'Transferred',
+        transferred_at: '2026-11-13T05:00:00Z',
+        crm_handover_at: '2026-12-01T05:00:00Z',
+        updated_at: '2026-12-01T05:00:00Z',
+      },
+      plot: { id: 'AL6-31', handover_completed_at: '2026-12-01T05:00:00Z' },
+      history: [],
+      saleUpdateResult: { data: [], error: null },
+      plotUpdateResult: { data: [], error: null },
+    };
+    mocks.from.mockImplementation(makeTableHandler(state));
+    mocks.rpc.mockImplementation(async (fnName: string) => {
+      if (fnName === 'update_sale_handover_date') {
+        return { data: { sale_id: 'S7', plot_id: 'AL6-31', crm_stage: 'handover', handover_date: '2026-12-16', plot_updated: true }, error: null };
+      }
+      return { data: null, error: { code: 'PGRST202', message: 'Could not find the function' } };
+    });
+
+    const onSaved = vi.fn();
+    render(
+      <SalesDealStatusModal
+        lead={{ ...state.lead, leadId: 'L7', saleId: 'S7', crmStage: 'handover' }}
+        currentUser={salesUser}
+        onClose={vi.fn()}
+        onSaved={onSaved}
+      />
+    );
+
+    const handoverInput = await screen.findByLabelText('วันที่รับมอบบ้าน');
+    fireEvent.change(handoverInput, { target: { value: '2026-12-16' } });
+    fireEvent.click(screen.getByRole('button', { name: 'บันทึกวันที่รับมอบบ้าน' }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('บันทึกวันที่รับมอบบ้าน (2026-12-16) เรียบร้อยแล้ว'));
+    expect(mocks.rpc).toHaveBeenCalledWith('update_sale_handover_date', {
+      p_sale_id: 'S7',
+      p_handover_date: '2026-12-16',
+    });
+    // Should not attempt unnecessary direct plots.update when RPC already updated plots
+    expect(mocks.updates.filter((u) => u.table === 'plots')).toHaveLength(0);
+  });
 });
