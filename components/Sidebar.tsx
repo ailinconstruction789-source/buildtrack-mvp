@@ -140,6 +140,17 @@ const Sidebar = React.memo(({
                       {(isAdmin || isProjectPlanner || isQC || isSiteEngineer || isOwner || isForeman) && (
                         <button onClick={() => { setView('reports'); setSelectedProject(null); }} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeView === 'reports' ? 'bg-blue-600 text-white shadow-md' : 'hover:bg-slate-800 hover:text-white'}`}><PieChart size={18} /> Reports & Analytics</button>
                       )}
+                      {isSiteEngineer && !isAdmin && !isOwner && !isSales && !isProjectPlanner && (
+                        <button
+                          onClick={() => { setSelectedProject(null); setView('transfer-tracking-matrix'); }}
+                          onMouseEnter={() => { import('@/components/sales/TransferTrackingMatrixView').catch(() => {}); }}
+                          title="ตารางติดตามบ้านรอโอน (Transfer Matrix)"
+                          aria-label="ตารางติดตามบ้านรอโอน (Transfer Matrix)"
+                          className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeView === 'transfer-tracking-matrix' ? 'bg-[#d4af37] text-white shadow-md' : 'hover:bg-slate-800 hover:text-white'}`}
+                        >
+                          <FileSpreadsheet size={18} /> ตารางติดตามบ้านรอโอน
+                        </button>
+                      )}
                     </nav>
                   </div>
 

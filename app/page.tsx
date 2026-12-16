@@ -6343,7 +6343,7 @@ export default function ConstructionApp() {
                   <span className="text-[9px] font-black mt-1">คะแนนแผน</span>
                 </button>
               )}
-              {isProjectPlanner && !isAdmin && !isOwner && (
+              {(isProjectPlanner || isSiteEngineer) && !isAdmin && !isOwner && !isSales && (
                 <button onClick={() => { setSelectedProject(null); setView('transfer-tracking-matrix'); }} className={`flex flex-col items-center p-2 rounded-xl w-16 ${activeView === 'transfer-tracking-matrix' ? 'text-[#d4af37]' : 'text-slate-400 hover:text-slate-600'}`}>
                   <FileSpreadsheet size={20} className={activeView === 'transfer-tracking-matrix' ? 'fill-[#d4af37]/20' : ''} />
                   <span className="text-[9px] font-black mt-1">บ้านรอโอน</span>
