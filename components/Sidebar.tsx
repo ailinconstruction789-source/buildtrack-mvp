@@ -4,6 +4,7 @@ import { LayoutDashboard, ClipboardList, Home, PieChart, BarChartHorizontal, Tre
 import { supabase } from '@/lib/supabase';
 import Link from 'next/link';
 import { ChristmasSantaHat } from '@/components/ui/ChristmasLoginDecorations';
+import { computeOverdueRentalPeriods, getBangkokTodayDateStr, parseDateParts } from '@/lib/rentalHelper';
 
 const Sidebar = React.memo(({
   activeView,
@@ -58,32 +59,49 @@ const Sidebar = React.memo(({
 
     const fetchRentalAlerts = async () => {
       try {
-        const today = new Date();
-        const todayStr = today.toISOString().split('T')[0];
+        const todayStr = getBangkokTodayDateStr();
+        const todayParts = parseDateParts(todayStr);
+        const todayUtc = Date.UTC(todayParts.year, todayParts.month, todayParts.day);
         
-        // 1. Expiring contracts within 30 days
-        const { data: contracts } = await supabase
+        // 1. Active / Renewed contracts for expiry (<= 60d) & overdue installment checks
+        let contractsQuery: any = supabase
           .from('rental_contracts')
-          .select('id, lease_end_date, status')
-          .eq('status', 'Active');
-        
-        let expiring = 0;
-        if (contracts) {
-          contracts.forEach(c => {
-            if (!c.lease_end_date) return;
-            const end = new Date(c.lease_end_date);
-            const diffDays = Math.ceil((end.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-            if (diffDays <= 30 && diffDays >= 0) expiring++;
-          });
+          .select('id, plot_id, plot_name, project_name, tenant_name, tenant_phone, lead_id, status, program_type, monthly_rent, savings_per_month, lease_start_date, lease_end_date, lease_duration_months');
+
+        if (typeof contractsQuery.in === 'function') {
+          contractsQuery = contractsQuery.in('status', ['Active', 'Renewed']);
+        } else if (typeof contractsQuery.eq === 'function') {
+          contractsQuery = contractsQuery.eq('status', 'Active');
         }
 
-        // 2. Overdue payments
-        const { data: overdues } = await supabase
-          .from('rental_payments')
-          .select('id')
-          .or(`payment_status.eq.Overdue,and(payment_status.eq.Pending,due_date.lt.${todayStr})`);
+        const { data: rawContracts } = await contractsQuery;
+        const contracts = (rawContracts || []).filter((c: any) => ['Active', 'Renewed'].includes(String(c.status || '')));
+        
+        let expiring = 0;
+        contracts.forEach((c: any) => {
+          if (!c.lease_end_date) return;
+          const endParts = parseDateParts(c.lease_end_date);
+          const endUtc = Date.UTC(endParts.year, endParts.month, endParts.day);
+          const diffDays = Math.round((endUtc - todayUtc) / (1000 * 60 * 60 * 24));
+          if (diffDays <= 60 && diffDays >= 0) expiring++;
+        });
 
-        const overdueCount = overdues?.length || 0;
+        // 2. Overdue installments computed from contract schedules + persisted rental_payments
+        let overdueCount = 0;
+        if (contracts.length > 0) {
+          const contractIds = contracts.map((c: any) => c.id).filter(Boolean);
+          let paymentsQuery: any = supabase
+            .from('rental_payments')
+            .select('id, contract_id, period_month, due_date, amount_due, amount_paid, payment_status');
+
+          if (contractIds.length > 0 && typeof paymentsQuery.in === 'function') {
+            paymentsQuery = paymentsQuery.in('contract_id', contractIds);
+          }
+
+          const { data: paymentRows } = await paymentsQuery;
+          overdueCount = computeOverdueRentalPeriods(contracts, paymentRows || [], todayStr).length;
+        }
+
         setRentalAlertsCount(expiring + overdueCount);
       } catch (e) {
         // silent fallback

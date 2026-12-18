@@ -52,7 +52,13 @@ import RentalMaintenanceModal from './RentalMaintenanceModal';
 import TenantPortalModal from './TenantPortalModal';
 import AdminDeleteCustomerModal from './AdminDeleteCustomerModal';
 import RentalReceiptModal from './RentalReceiptModal';
-import { parseRentalInceptionDetails, RentalInceptionDetails } from '@/lib/rentalHelper';
+import {
+  buildOverdueAmountMap,
+  computeOverdueRentalPeriods,
+  getBangkokTodayDateStr,
+  parseRentalInceptionDetails,
+  RentalInceptionDetails,
+} from '@/lib/rentalHelper';
 import {
   classifySalesDeal,
   RENTAL_SIGN_CONTRACT_BUTTON_LABEL,
@@ -473,25 +479,29 @@ export default function RentalManagementWorkspace({
       setContracts(nonPendingRows);
       setPendingContractsByLeadId(pendingByLead);
 
-      // 2. Fetch overdue payments to flag rows
-      const todayStr = new Date().toISOString().split('T')[0];
-      let overdueQuery = supabase
-        .from('rental_payments')
-        .select('contract_id, plot_id, amount_due')
-        .or(`payment_status.eq.Overdue,and(payment_status.eq.Pending,due_date.lt.${todayStr})`);
+      // 2. Compute overdue payments from Active/Renewed schedules + persisted rental_payments
+      const todayStr = getBangkokTodayDateStr();
+      const activeContracts = nonPendingRows.filter((c: any) => ['Active', 'Renewed'].includes(c.status));
+      const activeContractIds = activeContracts.map((c: any) => c.id).filter(Boolean);
 
-      if (selectedProject && selectedProject !== 'all') {
-        overdueQuery = overdueQuery.eq('project_name', selectedProject);
-      }
-      const { data: overdues } = await overdueQuery;
+      let paymentRows: any[] = [];
+      if (activeContractIds.length > 0) {
+        let paymentsQuery: any = supabase
+          .from('rental_payments')
+          .select('id, contract_id, plot_id, period_month, period_label, due_date, amount_due, amount_paid, payment_status');
 
-      const ovMap: Record<string, number> = {};
-      if (overdues) {
-        overdues.forEach((p: any) => {
-          if (p.contract_id) ovMap[p.contract_id] = (ovMap[p.contract_id] || 0) + Number(p.amount_due || 0);
-          if (p.plot_id) ovMap[p.plot_id] = (ovMap[p.plot_id] || 0) + Number(p.amount_due || 0);
-        });
+        if (typeof paymentsQuery.in === 'function') {
+          paymentsQuery = paymentsQuery.in('contract_id', activeContractIds);
+        } else if (selectedProject && selectedProject !== 'all' && typeof paymentsQuery.eq === 'function') {
+          paymentsQuery = paymentsQuery.eq('project_name', selectedProject);
+        }
+
+        const { data: fetchedPayments } = await paymentsQuery;
+        paymentRows = fetchedPayments || [];
       }
+
+      const overduePeriods = computeOverdueRentalPeriods(activeContracts, paymentRows, todayStr);
+      const ovMap = buildOverdueAmountMap(overduePeriods);
       setOverdueMap(ovMap);
 
       // 3. Fetch rental booking leads (PendingContract) classified via shared dealClassification helper
@@ -724,7 +734,7 @@ export default function RentalManagementWorkspace({
         return ['Active', 'Renewed'].includes(c.status) && days <= 60 && days >= 0;
       }
       if (statusFilter === 'overdue') {
-        const hasOverdue = (overdueMap[c.id] || overdueMap[c.plot_id] || 0) > 0;
+        const hasOverdue = (overdueMap[c.id] || 0) > 0;
         return ['Active', 'Renewed'].includes(c.status) && hasOverdue;
       }
 
@@ -754,7 +764,7 @@ export default function RentalManagementWorkspace({
 
         const days = getRemainingDays(c.lease_end_date);
         if (days <= 60 && days >= 0) expiringCount++;
-        if ((overdueMap[c.id] || overdueMap[c.plot_id] || 0) > 0) overdueCount++;
+        if ((overdueMap[c.id] || 0) > 0) overdueCount++;
       }
     });
 
@@ -1165,7 +1175,7 @@ export default function RentalManagementWorkspace({
                   const programInfo = RENTAL_PROGRAM_DETAILS[contract.program_type] || RENTAL_PROGRAM_DETAILS.program_a;
                   const daysRemaining = getRemainingDays(contract.lease_end_date);
                   const isExpiring = ['Active', 'Renewed'].includes(contract.status) && daysRemaining <= 60 && daysRemaining >= 0;
-                  const overdueAmount = overdueMap[contract.id] || overdueMap[contract.plot_id] || 0;
+                  const overdueAmount = overdueMap[contract.id] || 0;
                   const isOverdue = ['Active', 'Renewed'].includes(contract.status) && overdueAmount > 0;
                   const inception = contract.inception || parseRentalInceptionDetails(contract.rawLead || contract);
                   const effectiveContractFee = inception.contractFee !== null && inception.contractFee !== undefined
@@ -1558,7 +1568,7 @@ export default function RentalManagementWorkspace({
             const programInfo = RENTAL_PROGRAM_DETAILS[contract.program_type] || RENTAL_PROGRAM_DETAILS.program_a;
             const daysRemaining = getRemainingDays(contract.lease_end_date);
             const isExpiring = ['Active', 'Renewed'].includes(contract.status) && daysRemaining <= 60 && daysRemaining >= 0;
-            const overdueAmount = overdueMap[contract.id] || overdueMap[contract.plot_id] || 0;
+            const overdueAmount = overdueMap[contract.id] || 0;
             const isOverdue = ['Active', 'Renewed'].includes(contract.status) && overdueAmount > 0;
             const inception = contract.inception || parseRentalInceptionDetails(contract.rawLead || contract);
             const effectiveContractFee = inception.contractFee !== null && inception.contractFee !== undefined

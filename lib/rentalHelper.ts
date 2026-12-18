@@ -43,6 +43,29 @@ export interface RentalCalculationResult {
 }
 
 /**
+ * Returns YYYY-MM-DD for the current date in Asia/Bangkok timezone
+ */
+export function getBangkokTodayDateStr(referenceDate: Date = new Date()): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Bangkok',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(referenceDate);
+    const year = parts.find((p) => p.type === 'year')?.value;
+    const month = parts.find((p) => p.type === 'month')?.value;
+    const day = parts.find((p) => p.type === 'day')?.value;
+    if (year && month && day) {
+      return `${year}-${month}-${day}`;
+    }
+  } catch {
+    // fallback below
+  }
+  return referenceDate.toISOString().split('T')[0];
+}
+
+/**
  * Safely parses YYYY-MM-DD string to avoid timezone drift across browsers/servers
  */
 export function parseDateParts(dateStr: string) {
@@ -230,14 +253,15 @@ export function calculateConversionCredit(
  */
 export function generateMonthlyPaymentSchedule(
   contract: Partial<RentalContract>,
-  existingPayments: any[] = []
+  existingPayments: any[] = [],
+  todayDateStr?: string
 ): Array<RentalPaymentRecord> {
   const duration = Number(contract.lease_duration_months || 12);
   const rent = Number(contract.monthly_rent || 0);
   const savings = contract.program_type === 'program_b' ? Number(contract.savings_per_month || 5000) : 0;
-  const startDateStr = contract.lease_start_date || new Date().toISOString().split('T')[0];
+  const todayStr = todayDateStr || getBangkokTodayDateStr();
+  const startDateStr = contract.lease_start_date || todayStr;
   const { year: startYear, month: startMonth, day: startDay } = parseDateParts(startDateStr);
-  const todayStr = new Date().toISOString().split('T')[0];
 
   const monthNamesThai = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
 
@@ -263,15 +287,30 @@ export function generateMonthlyPaymentSchedule(
     const existing = existingMap.get(i);
 
     if (existing) {
+      const effectiveDueDate = String(existing.due_date || dueDateStr).split('T')[0];
+      const amountDue = Number(existing.amount_due ?? rent);
+      const amountPaid = Number(existing.amount_paid || 0);
+      const rawStatus = existing.payment_status;
+      const computedStatus: RentalPaymentRecord['payment_status'] =
+        rawStatus === 'Paid' || rawStatus === 'Waived'
+          ? rawStatus
+          : rawStatus === 'Overdue' || effectiveDueDate < todayStr
+            ? 'Overdue'
+            : rawStatus === 'Pending'
+              ? 'Pending'
+              : amountPaid >= amountDue && amountDue > 0
+                ? 'Paid'
+                : 'Pending';
+
       schedule.push({
         ...existing,
         period_month: i,
         period_label: existing.period_label || thaiLabel,
-        due_date: existing.due_date || dueDateStr,
-        amount_due: Number(existing.amount_due || rent),
+        due_date: effectiveDueDate,
+        amount_due: amountDue,
         savings_amount: Number(existing.savings_amount !== undefined ? existing.savings_amount : savings),
-        amount_paid: Number(existing.amount_paid || 0),
-        payment_status: existing.payment_status || (existing.amount_paid >= rent ? 'Paid' : (dueDateStr < todayStr ? 'Overdue' : 'Pending'))
+        amount_paid: amountPaid,
+        payment_status: computedStatus
       });
     } else {
       // If no record exists yet, compute default status based on due date vs today
@@ -296,6 +335,101 @@ export function generateMonthlyPaymentSchedule(
   }
 
   return schedule;
+}
+
+export interface OverdueRentalPeriodItem {
+  id: string;
+  contractId: string;
+  plotId: string;
+  plotName: string;
+  projectName: string;
+  tenantName: string;
+  tenantPhone?: string;
+  leadId?: string;
+  periodMonth: number;
+  periodLabel: string;
+  dueDate: string;
+  amountDue: number;
+  amountPaid: number;
+  remainingAmount: number;
+}
+
+/**
+ * Computes all overdue rental installments across Active / Renewed contracts by comparing
+ * each contract's monthly schedule against persisted rental_payments rows (strictly by contract_id).
+ * This ensures unpaid past-due installments without a rental_payments row are still detected.
+ */
+export function computeOverdueRentalPeriods(
+  contracts: Array<Partial<RentalContract>>,
+  payments: Array<Partial<RentalPaymentRecord>> = [],
+  todayDateStr?: string
+): OverdueRentalPeriodItem[] {
+  const todayStr = todayDateStr || getBangkokTodayDateStr();
+  const paymentsByContract = new Map<string, Array<Partial<RentalPaymentRecord>>>();
+
+  payments.forEach((p) => {
+    if (!p?.contract_id) return;
+    const list = paymentsByContract.get(p.contract_id) || [];
+    list.push(p);
+    paymentsByContract.set(p.contract_id, list);
+  });
+
+  const overdueItems: OverdueRentalPeriodItem[] = [];
+
+  contracts.forEach((contract) => {
+    if (!contract?.id) return;
+    if (!['Active', 'Renewed'].includes(String(contract.status || ''))) return;
+    if (!contract.lease_start_date) return;
+
+    const contractPayments = paymentsByContract.get(contract.id) || [];
+    const schedule = generateMonthlyPaymentSchedule(contract, contractPayments, todayStr);
+
+    schedule.forEach((period) => {
+      if (period.payment_status !== 'Overdue') return;
+      const amountDue = Number(period.amount_due || 0);
+      const amountPaid = Number(period.amount_paid || 0);
+      const remainingAmount = Math.max(0, amountDue - amountPaid);
+      if (remainingAmount <= 0) return;
+
+      overdueItems.push({
+        id: period.id ? String(period.id) : `${contract.id}-m${period.period_month}`,
+        contractId: contract.id!,
+        plotId: String(contract.plot_id || ''),
+        plotName: String(contract.plot_name || contract.plot_id || ''),
+        projectName: String(contract.project_name || ''),
+        tenantName: String(contract.tenant_name || ''),
+        tenantPhone: contract.tenant_phone || undefined,
+        leadId: contract.lead_id || undefined,
+        periodMonth: period.period_month,
+        periodLabel: period.period_label,
+        dueDate: period.due_date,
+        amountDue,
+        amountPaid,
+        remainingAmount,
+      });
+    });
+  });
+
+  overdueItems.sort((a, b) => {
+    const byDate = a.dueDate.localeCompare(b.dueDate);
+    if (byDate !== 0) return byDate;
+    return a.periodMonth - b.periodMonth;
+  });
+
+  return overdueItems;
+}
+
+/**
+ * Aggregates total overdue remaining balance strictly per contract ID.
+ */
+export function buildOverdueAmountMap(
+  overduePeriods: OverdueRentalPeriodItem[]
+): Record<string, number> {
+  const map: Record<string, number> = {};
+  overduePeriods.forEach((item) => {
+    map[item.contractId] = (map[item.contractId] || 0) + item.remainingAmount;
+  });
+  return map;
 }
 
 /**

@@ -21,7 +21,11 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { RentalAlertItem, RentalContract } from '@/types/sales';
-import { parseDateParts } from '@/lib/rentalHelper';
+import {
+  computeOverdueRentalPeriods,
+  getBangkokTodayDateStr,
+  parseDateParts,
+} from '@/lib/rentalHelper';
 import { getDeviceSwrMemory, readDeviceSwrCache, writeDeviceSwrCache } from '@/lib/cache/deviceSwrCache';
 
 interface RentalAlertsWidgetProps {
@@ -52,29 +56,36 @@ export default function RentalAlertsWidget({
   const fetchAlerts = async (isCancelled = false, background = false) => {
     if (!background) setLoading(true);
     try {
-      const todayStr = new Date().toISOString().split('T')[0];
-      const todayDate = new Date(todayStr);
+      const todayStr = getBangkokTodayDateStr();
+      const todayParts = parseDateParts(todayStr);
+      const todayUtc = Date.UTC(todayParts.year, todayParts.month, todayParts.day);
 
       const items: RentalAlertItem[] = [];
 
-      // 1. Fetch Active Rental Contracts for Expiry Check
-      let contractsQuery = supabase
+      // 1. Fetch Active / Renewed Rental Contracts for Expiry & Schedule-based Overdue Checks
+      const contractsQueryBase = supabase
         .from('rental_contracts')
-        .select('*')
-        .eq('status', 'Active');
+        .select('*');
+      let contractsQuery =
+        typeof contractsQueryBase.in === 'function'
+          ? contractsQueryBase.in('status', ['Active', 'Renewed'])
+          : contractsQueryBase.eq('status', 'Active');
 
-      if (projectName && projectName !== 'all') {
+      if (projectName && projectName !== 'all' && typeof contractsQuery.eq === 'function') {
         contractsQuery = contractsQuery.eq('project_name', projectName);
       }
 
-      const { data: contracts } = await contractsQuery;
+      const { data: rawContracts } = await contractsQuery;
+      const contracts: RentalContract[] = (rawContracts || []).filter((c: RentalContract) =>
+        ['Active', 'Renewed'].includes(String(c.status || ''))
+      );
 
-      if (contracts && contracts.length > 0) {
+      if (contracts.length > 0) {
         contracts.forEach((c: RentalContract) => {
           if (!c.lease_end_date) return;
-          const endDate = new Date(c.lease_end_date);
-          const diffMs = endDate.getTime() - todayDate.getTime();
-          const diffDays = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+          const endParts = parseDateParts(c.lease_end_date);
+          const endUtc = Date.UTC(endParts.year, endParts.month, endParts.day);
+          const diffDays = Math.round((endUtc - todayUtc) / (1000 * 60 * 60 * 24));
 
           if (diffDays <= 30 && diffDays >= 0) {
             items.push({
@@ -114,34 +125,38 @@ export default function RentalAlertsWidget({
         });
       }
 
-      // 2. Fetch Overdue Rental Payments
-      let paymentsQuery = supabase
-        .from('rental_payments')
-        .select('*')
-        .or(`payment_status.eq.Overdue,and(payment_status.eq.Pending,due_date.lt.${todayStr})`);
+      // 2. Compute Overdue Rental Installments from Active/Renewed Contracts + Persisted Payments
+      if (contracts.length > 0) {
+        const contractIds = contracts.map((c) => c.id).filter(Boolean);
+        const paymentsQueryBase = supabase
+          .from('rental_payments')
+          .select('id, contract_id, plot_id, period_month, period_label, due_date, amount_due, amount_paid, payment_status');
 
-      if (projectName && projectName !== 'all') {
-        paymentsQuery = paymentsQuery.eq('project_name', projectName);
-      }
+        let paymentsQuery = paymentsQueryBase;
+        if (contractIds.length > 0 && typeof paymentsQueryBase.in === 'function') {
+          paymentsQuery = paymentsQueryBase.in('contract_id', contractIds);
+        } else if (projectName && projectName !== 'all' && typeof paymentsQueryBase.eq === 'function') {
+          paymentsQuery = paymentsQueryBase.eq('project_name', projectName);
+        }
 
-      const { data: overduePayments } = await paymentsQuery.order('due_date', { ascending: true });
+        const { data: paymentRows } = await paymentsQuery;
+        const overduePeriods = computeOverdueRentalPeriods(contracts, paymentRows || [], todayStr);
 
-      if (overduePayments && overduePayments.length > 0) {
-        overduePayments.forEach((p: any) => {
+        overduePeriods.forEach((p) => {
           items.push({
-            id: `overdue-${p.id || `${p.plot_id}-${p.period_month}`}`,
+            id: `overdue-${p.id}`,
             type: 'rent_overdue',
-            title: `ค้างชำระค่าเช่า ${p.period_label || `งวดที่ ${p.period_month}`}`,
-            description: `ครบกำหนดเมื่อ ${p.due_date} • ยอดค้าง ฿${Number(p.amount_due || 0).toLocaleString()} บาท`,
-            plotId: p.plot_id,
-            plotName: p.plot_name || p.plot_id,
-            projectName: p.project_name,
-            tenantName: p.tenant_name,
-            tenantPhone: p.tenant_phone || undefined,
-            leadId: p.lead_id || undefined,
-            contractId: p.contract_id || undefined,
-            dueDateOrExpiry: p.due_date,
-            amount: Number(p.amount_due || 0),
+            title: `ค้างชำระค่าเช่า ${p.periodLabel}`,
+            description: `ครบกำหนดเมื่อ ${p.dueDate} • ยอดค้าง ฿${p.remainingAmount.toLocaleString()} บาท`,
+            plotId: p.plotId,
+            plotName: p.plotName,
+            projectName: p.projectName,
+            tenantName: p.tenantName,
+            tenantPhone: p.tenantPhone,
+            leadId: p.leadId,
+            contractId: p.contractId,
+            dueDateOrExpiry: p.dueDate,
+            amount: p.remainingAmount,
             severity: 'danger'
           });
         });
