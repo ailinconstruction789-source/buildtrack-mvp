@@ -167,20 +167,17 @@ export async function loadRentalBillingSettings(): Promise<{
       .select(
         'id, company_name, company_address, tax_id, logo_text, contact_phone, bank_name, bank_account_no, bank_account_name, bank_branch, updated_by, updated_at'
       )
-      .eq('id', 'default') as {
-      maybeSingle?: () => Promise<{ data: Record<string, unknown> | null; error: { message?: string } | null }>;
-      single?: () => Promise<{ data: Record<string, unknown> | null; error: { message?: string } | null }>;
-    };
+      .eq('id', 'default');
 
     const result =
-      typeof query.maybeSingle === 'function'
+      typeof query?.maybeSingle === 'function'
         ? await query.maybeSingle()
-        : typeof query.single === 'function'
+        : typeof query?.single === 'function'
           ? await query.single()
           : { data: null, error: null };
 
     if (!result?.error && result?.data) {
-      const mapped = mapDbRowToSettings(result.data);
+      const mapped = mapDbRowToSettings(result.data as Record<string, unknown>);
       memoryCache = { settings: mapped, fromDb: true };
       writeLocalCache(mapped);
       return { settings: mapped, fromDb: true };
