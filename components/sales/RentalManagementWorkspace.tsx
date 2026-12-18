@@ -55,6 +55,7 @@ import RentalReceiptModal from './RentalReceiptModal';
 import {
   buildOverdueAmountMap,
   computeOverdueRentalPeriods,
+  generateMonthlyPaymentSchedule,
   getBangkokTodayDateStr,
   parseRentalInceptionDetails,
   RentalInceptionDetails,
@@ -795,13 +796,13 @@ export default function RentalManagementWorkspace({
       setPortalModal({
         isOpen: true,
         contract,
-        payments: payments || []
+        payments: generateMonthlyPaymentSchedule(contract, payments || [])
       });
     } catch (e) {
       setPortalModal({
         isOpen: true,
         contract,
-        payments: []
+        payments: generateMonthlyPaymentSchedule(contract, [])
       });
     }
   };
