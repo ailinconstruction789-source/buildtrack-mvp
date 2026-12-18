@@ -329,7 +329,11 @@ export interface RentalReceiptData {
   paidAmount?: number;
   paymentMethod?: string;
   paymentStatus: 'Paid' | 'Pending' | 'Overdue';
-  companyName: string;
+  companyName?: string;
+  companyAddress?: string;
+  taxId?: string;
+  logoText?: string;
+  contactPhone?: string;
   promptPayId?: string;
   bankName?: string;
   bankAccountNo?: string;

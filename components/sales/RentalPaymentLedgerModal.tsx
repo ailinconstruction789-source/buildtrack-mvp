@@ -300,8 +300,6 @@ export default function RentalPaymentLedgerModal({
       paidAmount: isPaid ? (period.amount_paid || period.amount_due) : undefined,
       paymentMethod: period.payment_method || 'transfer',
       paymentStatus: period.payment_status as any,
-      companyName: 'ไอลิน พร็อพเพอร์ตี้ (AILIN GROUP)',
-      promptPayId: '0812345678',
       agentName: user?.username || contract.agent_name || 'ตัวแทนโครงการ'
     };
     setReceiptModalData(receiptData);
@@ -753,6 +751,8 @@ export default function RentalPaymentLedgerModal({
           isOpen={!!receiptModalData}
           onClose={() => setReceiptModalData(null)}
           data={receiptModalData}
+          userRole={user?.role}
+          actorName={user?.username || user?.displayName || null}
         />
       )}
 
