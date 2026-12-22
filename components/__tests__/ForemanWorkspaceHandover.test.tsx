@@ -216,4 +216,98 @@ describe('Handover Inspection integration in Foreman Workspace, DefectProgressVi
     expect(screen.getByText(/รอช่างสีเข้าพุธนี้/)).toBeInTheDocument();
     expect(screen.queryByText(/\[ref:sub_999\]/)).not.toBeInTheDocument();
   });
+
+  it('allows Site Engineer to update progress, send messages, delete updates, and undo/reset on handover defects', async () => {
+    const plot = { id: 'p-se-1', name: 'แปลง 12', project_name: 'ไอลิน 6', foreman_name: 'VIEW' };
+    const handoverDefect = {
+      id: 'def-se-1',
+      plot_id: 'p-se-1',
+      description: 'แก้: เก็บสีผนังห้องโถง',
+      defect_stage: 'handover',
+      handover_cycle: 1,
+      inspection_round: 1,
+      progress: 40,
+      status: 'in_progress',
+    };
+    const updates = [
+      {
+        id: 'du-se-1',
+        defect_id: 'def-se-1',
+        created_by: 'VIEW',
+        progress: 40,
+        note: 'เริ่มทาสีรองพื้นแล้ว',
+        created_at: '2026-12-22T02:00:00.000Z',
+      },
+    ];
+
+    mockDefectUpdatesHolder.rows = updates;
+
+    const onSendPost = vi.fn();
+    const onUndo = vi.fn();
+    const onReset = vi.fn();
+    const noopFn = vi.fn();
+    const stableDefects = [handoverDefect];
+    const stableUser = { id: 'u-se', username: 'SE-Natt' };
+
+    function SiteEngineerHandoverHarness() {
+      const [localUpdates, setLocalUpdates] = React.useState<any[]>(updates);
+      const [localProgress, setLocalProgress] = React.useState<number>(40);
+      const [text, setText] = React.useState<string>('');
+      return (
+        <DefectProgressView
+          view="defect-progress"
+          setView={noopFn}
+          defectReturnView="house-detail"
+          isMobileLayout={false}
+          selectedDefect={handoverDefect}
+          selectedPlot={plot}
+          setProgressValue={setLocalProgress}
+          progressValue={localProgress}
+          isSending={false}
+          setFullImageUrl={noopFn}
+          handleDeleteDefectUpdate={noopFn}
+          setExportModalOpen={noopFn}
+          isProjectPlanner={false}
+          isAdmin={false}
+          currentUserRole="Site Engineer"
+          updates={localUpdates}
+          setUpdates={setLocalUpdates}
+          inputText={text}
+          setInputText={setText}
+          selectedFiles={[]}
+          setSelectedFiles={noopFn}
+          isTaskCompleted={false}
+          handleOpenExportModal={noopFn}
+          defects={stableDefects}
+          loggedInUser={stableUser}
+          isLockedForForeman={false}
+          isSiteEngineer={true}
+          isPendingSE={false}
+          handleReviewAction={noopFn}
+          isQC={false}
+          isPendingQC={false}
+          isProcurement={false}
+          isOwner={false}
+          handleSendPost={onSendPost}
+          handleAdminUndoLatest={onUndo}
+          handleAdminResetToZero={onReset}
+        />
+      );
+    }
+
+    render(<SiteEngineerHandoverHarness />);
+
+    expect(await screen.findByText('เริ่มทาสีรองพื้นแล้ว')).toBeInTheDocument();
+    // Should NOT be blocked by construction SE review message
+    expect(screen.queryByText(/รอโฟร์แมน 100% หรือ รอ QC ตรวจ/i)).not.toBeInTheDocument();
+    // Should see progress slider, text input, and rollback buttons
+    expect(screen.getByPlaceholderText('อธิบายงาน...')).toBeInTheDocument();
+    expect(screen.getByText(/ย้อนสถานะล่าสุด \(Undo\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/รีเซ็ตงาน \(0%\)/i)).toBeInTheDocument();
+    expect(screen.getByTitle('ลบรายงานความผิดพลาดชิ้นนี้')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText('อธิบายงาน...'), { target: { value: 'วิศวกรสนามอัปเดตงานแก้เสร็จแล้ว' } });
+    fireEvent.keyDown(screen.getByPlaceholderText('อธิบายงาน...'), { key: 'Enter' });
+    expect(onSendPost).toHaveBeenCalledTimes(1);
+  });
 });

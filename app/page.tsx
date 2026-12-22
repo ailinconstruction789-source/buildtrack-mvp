@@ -2816,8 +2816,9 @@ export default function ConstructionApp() {
 
   const handleAdminUndoLatest = async (taskTemplateId: string, plotId: string) => {
     const isCurrentTimeline = captureTimelineScope();
+    const actorPrefix = isAdmin ? 'แอดมิน' : (currentUserRole || loggedInUser?.username || 'ผู้ดูแล');
     showConfirm(
-      'แอดมิน: ยืนยันการย้อนสถานะล่าสุด ⚠️',
+      `${actorPrefix}: ยืนยันการย้อนสถานะล่าสุด ⚠️`,
       'คุณแน่ใจหรือไม่ว่าต้องการ "ลบประวัติการอัปเดตล่าสุด" ของงานนี้? ระบบจะย้อนสถานะกลับไปยังประวัติก่อนหน้า (Undo)',
       async () => {
         setIsSending(true);
@@ -2933,8 +2934,9 @@ export default function ConstructionApp() {
 
   const handleDefectAdminUndoLatest = async (defectId: string) => {
     const isCurrentTimeline = captureTimelineScope();
+    const actorPrefix = isAdmin ? 'แอดมิน' : (currentUserRole || loggedInUser?.username || 'ผู้ดูแล');
     showConfirm(
-      'แอดมิน: ยืนยันการย้อนสถานะล่าสุด ⚠️',
+      `${actorPrefix}: ยืนยันการย้อนสถานะล่าสุด ⚠️`,
       'คุณแน่ใจหรือไม่ว่าต้องการ "ลบประวัติการอัปเดตล่าสุด" ของรายการแจ้งซ่อมนี้? ระบบจะย้อนสถานะกลับไปยังประวัติก่อนหน้า (Undo)',
       async () => {
         setIsSending(true);
@@ -2989,18 +2991,19 @@ export default function ConstructionApp() {
 
   const handleDefectAdminResetToZero = async (defectId: string) => {
     const isCurrentTimeline = captureTimelineScope();
+    const actorPrefix = isAdmin ? 'แอดมิน' : (currentUserRole || loggedInUser?.username || 'ผู้ดูแล');
     showConfirm(
-      'แอดมิน: ยืนยันการย้อนสถานะกลับเป็น 0% ⚠️',
+      `${actorPrefix}: ยืนยันการย้อนสถานะกลับเป็น 0% ⚠️`,
       'คุณแน่ใจหรือไม่ว่าต้องการย้อนสถานะงานนี้กลับไปเริ่มต้นใหม่ที่ 0% ? ระบบจะเคลียร์วันที่เสร็จสิ้นและลบความคืบหน้าทั้งหมด',
       async () => {
         setIsSending(true);
         try {
-          const username = loggedInUser?.username || loggedInUser?.name || 'Admin';
+          const username = loggedInUser?.username || loggedInUser?.name || currentUserRole || 'Admin';
           await supabase.from('defect_updates').insert([{ 
             defect_id: defectId, 
             created_by: username, 
             progress: 0, 
-            note: 'แอดมินย้อนความคืบหน้ากลับเป็น 0%'
+            note: `${actorPrefix}ย้อนความคืบหน้ากลับเป็น 0%`
           }]);
 
           await supabase.from('defects').update({ 
@@ -6080,7 +6083,7 @@ export default function ConstructionApp() {
                   inputText={inputText} setInputText={setInputText}
                   selectedFiles={selectedFiles} setSelectedFiles={setSelectedFiles}
 
-                  isTaskCompleted={selectedDefect.progress === 100} handleOpenExportModal={handleOpenExportModal}
+                  isTaskCompleted={activeDefect?.progress === 100} handleOpenExportModal={handleOpenExportModal}
                   defects={defects} loggedInUser={loggedInUser}
                   isLockedForForeman={isLockedForDefectForeman} isSiteEngineer={isSiteEngineer}
                   isPendingSE={isPendingSE} handleReviewAction={handleReviewAction} isQC={isQC}

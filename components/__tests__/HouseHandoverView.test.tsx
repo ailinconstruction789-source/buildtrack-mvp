@@ -306,7 +306,7 @@ describe('HouseHandoverView - Mobile Schedule Editing', () => {
   });
 
   describe('Custom Handover Tasks & Furniture Support', () => {
-    it('shows "+ เพิ่มงานเพิ่มเติม (Admin)" button only for Admin role', () => {
+    it('shows "+ เพิ่มงานเพิ่มเติม" button for Admin and Site Engineer roles only', () => {
       const { rerender } = render(
         <HouseHandoverView 
           {...defaultProps} 
@@ -314,7 +314,7 @@ describe('HouseHandoverView - Mobile Schedule Editing', () => {
           currentUserRole="Foreman" 
         />
       );
-      expect(screen.queryByText(/\+ เพิ่มงานเพิ่มเติม \(Admin\)/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/\+ เพิ่มงานเพิ่มเติม/i)).not.toBeInTheDocument();
 
       rerender(
         <HouseHandoverView 
@@ -323,10 +323,19 @@ describe('HouseHandoverView - Mobile Schedule Editing', () => {
           currentUserRole="Admin" 
         />
       );
-      expect(screen.getByText(/\+ เพิ่มงานเพิ่มเติม \(Admin\)/i)).toBeInTheDocument();
+      expect(screen.getByText(/\+ เพิ่มงานเพิ่มเติม/i)).toBeInTheDocument();
+
+      rerender(
+        <HouseHandoverView 
+          {...defaultProps} 
+          selectedPlot={{ ...mockPlot, inspection_round: 1 }}
+          currentUserRole="Site Engineer" 
+        />
+      );
+      expect(screen.getByText(/\+ เพิ่มงานเพิ่มเติม/i)).toBeInTheDocument();
     });
 
-    it('opens CustomHandoverTaskModal when Admin clicks "+ เพิ่มงานเพิ่มเติม (Admin)"', () => {
+    it('opens CustomHandoverTaskModal when Admin or Site Engineer clicks "+ เพิ่มงานเพิ่มเติม"', () => {
       render(
         <HouseHandoverView 
           {...defaultProps} 
@@ -335,10 +344,10 @@ describe('HouseHandoverView - Mobile Schedule Editing', () => {
         />
       );
 
-      const addCustomBtn = screen.getByText(/\+ เพิ่มงานเพิ่มเติม \(Admin\)/i);
+      const addCustomBtn = screen.getByText(/\+ เพิ่มงานเพิ่มเติม/i);
       fireEvent.click(addCustomBtn);
 
-      expect(screen.getByText(/เพิ่มงานตรวจรับเพิ่มเติม \(เฉพาะ Admin\)/i)).toBeInTheDocument();
+      expect(screen.getByText(/เพิ่มงานตรวจรับเพิ่มเติม/i)).toBeInTheDocument();
       expect(screen.getByText(/🛋️ งานเฟอร์นิเจอร์/i)).toBeInTheDocument();
       expect(screen.getByText(/🪟 งานผ้าม่าน\/มุ้งลวด/i)).toBeInTheDocument();
     });
@@ -632,6 +641,91 @@ describe('HouseHandoverView - Mobile Schedule Editing', () => {
 
       const calledTables = (supabase.from as any).mock.calls.map((c: any[]) => c[0]);
       expect(calledTables).not.toContain('foreman_daily_duty_snapshots');
+    });
+  });
+
+  describe('Site Engineer Full Handover Permissions', () => {
+    it('grants Site Engineer full add, edit schedule, assign contractor, delete (>0%), reassign foreman, and reset cycle actions', async () => {
+      const inProgressDefect = {
+        ...mockDefect,
+        progress: 50,
+        contractor_id: null,
+      };
+      const contractors = [
+        { id: 'c-1', name: 'ช่างสมชาย', specialization: 'งานสี', phone: '0812345678' },
+      ];
+
+      render(
+        <HouseHandoverView
+          {...defaultProps}
+          selectedPlot={{ ...mockPlot, inspection_round: 1, handover_status: 'pending' }}
+          defects={[inProgressDefect]}
+          contractors={contractors}
+          isMobileLayout={true}
+          currentUserRole="Site Engineer"
+          currentUserName="SE-Natt"
+          foremenList={[{ username: 'DEN', name: 'Den', role: 'Foreman' }]}
+        />
+      );
+
+      // 1. Add custom handover task button
+      const addCustomBtn = screen.getByText(/\+ เพิ่มงานเพิ่มเติม/i);
+      expect(addCustomBtn).toBeEnabled();
+
+      // 2. Customer cancel (reset cycle) button
+      expect(screen.getByRole('button', { name: /ลูกค้ายกเลิก/i })).toBeInTheDocument();
+
+      // 3. Reassign handover foreman button
+      expect(screen.getByRole('button', { name: /เปลี่ยน \/ ระบุโฟร์แมน/i })).toBeInTheDocument();
+
+      // 4. Delete button visible even when progress > 0%
+      const deleteButtons = screen.getAllByTitle(/ลบรายการแจ้งซ่อม/i);
+      expect(deleteButtons.length).toBeGreaterThan(0);
+
+      // 5. Assign contractor button clickable and opens modal
+      const assignBtn = screen.getByRole('button', { name: /ยังไม่ระบุช่าง/i });
+      fireEvent.click(assignBtn);
+      expect(screen.getByText(/ระบุช่าง \/ ผู้รับเหมา/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'ยกเลิก' }));
+
+      // 6. Editable schedule inputs (start, duration, end) + save button
+      const durationInput = screen.getByPlaceholderText('วัน');
+      fireEvent.change(durationInput, { target: { value: '4' } });
+      expect(screen.getByText(/บันทึกแผนซ่อมรายการนี้/i)).toBeInTheDocument();
+      expect(screen.getByText(/💾 บันทึกแผนซ่อม \(1 รายการ\)/i)).toBeInTheDocument();
+
+      // 7. Submit custom task successfully
+      fireEvent.click(addCustomBtn);
+      const taskInput = screen.getByPlaceholderText(/เช่น งานเฟอร์นิเจอร์บิวท์อินห้องนอน/i);
+      fireEvent.change(taskInput, { target: { value: 'งานติดตั้งผ้าม่าน' } });
+      fireEvent.click(screen.getByRole('button', { name: /บันทึกเพิ่มงาน/i }));
+
+      await waitFor(() => {
+        expect(supabaseSpies.insert).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('allows Site Engineer to unlock completed handover and add items even after completion', () => {
+      const completedPlot = {
+        ...mockPlot,
+        handover_status: 'completed',
+        handover_completed_at: '2026-12-20T00:00:00Z',
+        handover_completed_by: 'Admin',
+      };
+
+      render(
+        <HouseHandoverView
+          {...defaultProps}
+          selectedPlot={completedPlot}
+          currentUserRole="Site Engineer"
+          currentUserName="SE-Natt"
+        />
+      );
+
+      // Unlock button visible
+      expect(screen.getByRole('button', { name: /ปลดล็อก/i })).toBeInTheDocument();
+      // Add customer defect button remains enabled
+      expect(screen.getByRole('button', { name: /เพิ่มรายการแจ้งซ่อม \(ลูกค้า\)/i })).toBeEnabled();
     });
   });
 });

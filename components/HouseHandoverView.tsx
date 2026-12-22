@@ -37,7 +37,9 @@ export default function HouseHandoverView({
   const [isCustomTaskModalOpen, setIsCustomTaskModalOpen] = useState(false);
   const isAdminRole = currentUserRole === 'Admin' || (currentUserRole || '').toLowerCase() === 'admin';
   const isOwnerRole = currentUserRole === 'Owner' || (currentUserRole || '').toLowerCase() === 'owner';
-  const isAdminOrOwner = isAdminRole || isOwnerRole;
+  const isSiteEngineerRole = currentUserRole === 'Site Engineer' || (currentUserRole || '').toLowerCase() === 'site engineer';
+  const isAdminOrSE = isAdminRole || isSiteEngineerRole;
+  const isHandoverManager = isAdminRole || isOwnerRole || isSiteEngineerRole;
   const [isCertificateModalOpen, setIsCertificateModalOpen] = useState(false);
   const [isReassignForemanOpen, setIsReassignForemanOpen] = useState(false);
   const [reassignTargetForeman, setReassignTargetForeman] = useState('');
@@ -137,7 +139,7 @@ export default function HouseHandoverView({
 
   const handleConfirmReassignForeman = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!isAdminOrOwner || !selectedPlot) return;
+    if (!isHandoverManager || !selectedPlot) return;
     const rawTarget = reassignTargetForeman.trim();
     if (!rawTarget || isUnassignedForemanName(rawTarget)) {
       showAlert('กรุณาเลือกโฟร์แมน', 'กรุณาระบุหรือเลือกชื่อโฟร์แมนตรวจรับบ้านที่ต้องการมอบหมายครับ', 'warning');
@@ -296,7 +298,7 @@ export default function HouseHandoverView({
   });
 
   const handleNextRound = async () => {
-    if (isHandoverCompleted && currentUserRole !== 'Admin') {
+    if (isHandoverCompleted && !isAdminOrSE) {
       showAlert('ผ่านการตรวจรับแล้ว', 'แปลงนี้ผ่านการตรวจรับมอบบ้านเรียบร้อยแล้ว ไม่สามารถเพิ่มรอบใหม่ได้ครับ', 'info');
       return;
     }
@@ -413,11 +415,11 @@ export default function HouseHandoverView({
     );
   };
 
-  const canAssignContractor = ['Admin', 'Project Planner', 'Project Engineer', 'Procurement', 'Foreman'].includes(currentUserRole) && !isHandoverCompleted;
+  const canAssignContractor = (['Admin', 'Project Planner', 'Project Engineer', 'Procurement', 'Foreman', 'Site Engineer'].includes(currentUserRole) || isSiteEngineerRole) && !isHandoverCompleted;
 
   const handleSaveDefectContractor = async (defectId: string, contractorId: string | null) => {
     if (!canAssignContractor) {
-      showAlert('ไม่มีสิทธิ์ระบุช่าง', 'เฉพาะผู้ใช้งานบทบาท Admin, Project Planner, Procurement หรือ Foreman เท่านั้นที่สามารถระบุช่างได้ครับ', 'warning');
+      showAlert('ไม่มีสิทธิ์ระบุช่าง', 'เฉพาะผู้ใช้งานบทบาท Admin, Site Engineer, Project Planner, Procurement หรือ Foreman เท่านั้นที่สามารถระบุช่างได้ครับ', 'warning');
       return;
     }
     setIsSubmitting(true);
@@ -720,8 +722,8 @@ export default function HouseHandoverView({
     plannedStart: string | null;
     plannedEnd: string | null;
   }) => {
-    if (!isAdminRole) {
-      showAlert('ไม่มีสิทธิ์ดำเนินการ', 'เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถเพิ่มงานเพิ่มเติมได้ครับ', 'warning');
+    if (!isAdminOrSE) {
+      showAlert('ไม่มีสิทธิ์ดำเนินการ', 'เฉพาะผู้ดูแลระบบ (Admin) หรือวิศวกรสนาม (Site Engineer) เท่านั้นที่สามารถเพิ่มงานเพิ่มเติมได้ครับ', 'warning');
       return;
     }
     if (currentRound === 0) {
@@ -780,17 +782,17 @@ export default function HouseHandoverView({
   };
 
   const handleDeleteDefect = async (defect: any) => {
-    const isRoleAdmin = currentUserRole === 'Admin' || (currentUserRole || '').toLowerCase() === 'admin';
+    const isRoleAdminOrSE = isAdminOrSE;
     const isRoleForeman = currentUserRole === 'Foreman' || (currentUserRole || '').toLowerCase() === 'foreman';
     const defectProgress = Number(defect.progress) || 0;
 
-    if (!isRoleAdmin && !isRoleForeman) {
-      showAlert('ไม่มีสิทธิ์ลบรายการ', 'เฉพาะผู้ใช้งานบทบาท Admin หรือ Foreman เท่านั้นที่สามารถลบรายการได้ครับ', 'warning');
+    if (!isRoleAdminOrSE && !isRoleForeman) {
+      showAlert('ไม่มีสิทธิ์ลบรายการ', 'เฉพาะผู้ใช้งานบทบาท Admin, Site Engineer หรือ Foreman เท่านั้นที่สามารถลบรายการได้ครับ', 'warning');
       return;
     }
 
-    if (isRoleForeman && !isRoleAdmin && defectProgress > 0) {
-      showAlert('ไม่สามารถลบรายการได้', 'รายการนี้เริ่มดำเนินการแก้ไขแล้ว (ความคืบหน้ามากกว่า 0%) หากต้องการลบกรุณาติดต่อ Admin ครับ', 'warning');
+    if (isRoleForeman && !isRoleAdminOrSE && defectProgress > 0) {
+      showAlert('ไม่สามารถลบรายการได้', 'รายการนี้เริ่มดำเนินการแก้ไขแล้ว (ความคืบหน้ามากกว่า 0%) หากต้องการลบกรุณาติดต่อ Admin หรือวิศวกรสนามครับ', 'warning');
       return;
     }
 
@@ -1128,12 +1130,12 @@ export default function HouseHandoverView({
             >
               <Award size={16} /> หนังสือส่งมอบบ้าน (Certificate)
             </button>
-            {currentUserRole === 'Admin' && (
+            {isAdminOrSE && (
               <button 
                 onClick={handleUnlockHandover}
                 disabled={isSubmitting}
                 className="bg-emerald-800/80 hover:bg-emerald-900 text-emerald-100 font-bold px-3 py-2 rounded-xl text-xs flex items-center justify-center gap-1 transition-all shrink-0 cursor-pointer"
-                title="ปลดล็อกแก้ไข (เฉพาะ Admin)"
+                title="ปลดล็อกแก้ไข (Admin / วิศวกรสนาม)"
               >
                 <Unlock size={14} /> ปลดล็อก
               </button>
@@ -1152,7 +1154,7 @@ export default function HouseHandoverView({
           <div className="flex flex-wrap items-center gap-2 mt-1.5">
             <span className="text-[11px] font-bold text-purple-600 bg-purple-50 px-2.5 py-0.5 rounded-full border border-purple-100">รอบการขาย: Cycle {cycle}</span>
             <span className="text-[11px] font-bold text-slate-600 bg-slate-100 px-2.5 py-0.5 rounded-full border border-slate-200">รอบการตรวจ: {currentRound === 0 ? 'ยังไม่เริ่ม' : `Round ${currentRound}`}</span>
-            {(handoverForemanInfo.currentForeman || isAdminOrOwner) && (
+            {(handoverForemanInfo.currentForeman || isHandoverManager) && (
               <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 px-2.5 py-0.5 rounded-full border border-indigo-200 inline-flex items-center gap-1.5 flex-wrap">
                 <UserCheck size={12} />
                 <span>โฟร์แมนตรวจรับ: {handoverForemanInfo.currentForeman || 'ยังไม่ระบุ'}</span>
@@ -1163,7 +1165,7 @@ export default function HouseHandoverView({
                       (ต่องานจาก {selectedPlot.foreman_name})
                     </span>
                   )}
-                {isAdminOrOwner && (
+                {isHandoverManager && (
                   <button
                     type="button"
                     onClick={handleOpenReassignForeman}
@@ -1195,19 +1197,19 @@ export default function HouseHandoverView({
             </button>
           )}
 
-          {currentUserRole !== 'Owner' && currentUserRole !== 'Admin' ? null : (
+          {!isHandoverManager ? null : (
             <button onClick={handleResetCycle} className="text-[10px] sm:text-xs font-bold text-rose-500 bg-rose-50 px-3 py-2 rounded-xl hover:bg-rose-100 border border-rose-100 transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer">
               <History size={14}/> ลูกค้ายกเลิก
             </button>
           )}
 
-          {['Admin', 'Project Planner', 'Project Engineer', 'Owner', 'Foreman', 'Procurement'].includes(currentUserRole) && Object.keys(defectScheduleInputs).length > 0 && (
+          {(['Admin', 'Project Planner', 'Project Engineer', 'Owner', 'Foreman', 'Procurement', 'Site Engineer'].includes(currentUserRole) || isSiteEngineerRole) && Object.keys(defectScheduleInputs).length > 0 && (
             <button onClick={handleSaveDefectSchedules} disabled={isSubmitting} className="bg-emerald-500 hover:bg-emerald-600 text-white font-bold px-4 py-2 rounded-xl shadow-md transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer">
               {isSubmitting ? <Loader2 className="animate-spin" size={16}/> : 'บันทึกแผนซ่อม (Save)'}
             </button>
           )}
 
-          {['Admin', 'Site Engineer', 'QC', 'Owner', 'Foreman'].includes(currentUserRole) && !isHandoverCompleted && (
+          {(['Admin', 'Site Engineer', 'QC', 'Owner', 'Foreman'].includes(currentUserRole) || isSiteEngineerRole) && !isHandoverCompleted && (
             <button onClick={handleNextRound} disabled={isSubmitting} className="w-full md:w-auto bg-purple-600 hover:bg-purple-700 text-white text-xs sm:text-sm font-bold px-5 py-2.5 rounded-xl shadow-md transition-all active:scale-95 flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer">
               {isSubmitting ? <Loader2 className="animate-spin" size={16}/> : currentRound === 0 ? 'เริ่มตรวจรอบที่ 1 >' : `เริ่มตรวจรอบที่ ${currentRound + 1} >`}
             </button>
@@ -1219,20 +1221,20 @@ export default function HouseHandoverView({
       <div className="mx-3 sm:mx-4 mb-3 p-3 border border-slate-200 bg-white shrink-0 flex flex-col sm:flex-row gap-3 items-center rounded-xl shadow-sm">
         <button 
           onClick={() => setIsSelectModalOpen(true)}
-          disabled={currentRound === 0 || (isHandoverCompleted && currentUserRole !== 'Admin')}
+          disabled={currentRound === 0 || (isHandoverCompleted && !isAdminOrSE)}
           className="w-full sm:w-auto bg-purple-600 hover:bg-purple-700 text-white px-4 py-2.5 rounded-xl font-bold flex items-center justify-center gap-2 transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed shrink-0 text-xs sm:text-sm cursor-pointer"
         >
           <PlusCircle size={18} /> เพิ่มรายการแจ้งซ่อม (ลูกค้า)
         </button>
 
-        {isAdminRole && (
+        {isAdminOrSE && (
           <button 
             onClick={() => setIsCustomTaskModalOpen(true)}
             disabled={currentRound === 0}
             className="w-full sm:w-auto bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2.5 rounded-xl font-bold flex items-center justify-center gap-1.5 transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed shrink-0 text-xs sm:text-sm cursor-pointer"
-            title="เฉพาะผู้ดูแลระบบ (Admin): เพิ่มงานตรวจรับเพิ่มเติม เช่น เฟอร์นิเจอร์สั่งทำ, ม่าน, แอร์, หรือของแถมพิเศษ"
+            title="เพิ่มงานตรวจรับเพิ่มเติม เช่น เฟอร์นิเจอร์สั่งทำ, ม่าน, แอร์, หรือของแถมพิเศษ"
           >
-            <Plus size={16} /> + เพิ่มงานเพิ่มเติม (Admin)
+            <Plus size={16} /> + เพิ่มงานเพิ่มเติม
           </button>
         )}
 
@@ -1343,7 +1345,7 @@ export default function HouseHandoverView({
                           durationText = `${Math.max(0, Math.ceil(diff / (86400000))) + 1} วัน`;
                       }
 
-                      const canEditSchedule = ['Project Planner', 'Project Engineer', 'Admin', 'Owner', 'Foreman', 'Procurement'].includes(currentUserRole) && !isHandoverCompleted;
+                      const canEditSchedule = (['Project Planner', 'Project Engineer', 'Admin', 'Owner', 'Foreman', 'Procurement', 'Site Engineer'].includes(currentUserRole) || isSiteEngineerRole) && !isHandoverCompleted;
                       const isProcurement = currentUserRole === 'Procurement';
                       const canEditEndDate = canEditSchedule && !isProcurement;
                       const currentInput = defectScheduleInputs[defect.id];
@@ -1397,14 +1399,14 @@ export default function HouseHandoverView({
                                        <span className={`px-2.5 py-1 rounded-xl text-xs font-bold ${defect.progress === 100 ? 'bg-emerald-100 text-emerald-700' : 'bg-purple-100 text-purple-700'}`}>
                                            {defect.progress || 0}%
                                        </span>
-                                       {(currentUserRole === 'Admin' || (['Foreman'].includes(currentUserRole) && (Number(defect.progress) || 0) === 0)) && (
+                                       {(isAdminOrSE || (['Foreman'].includes(currentUserRole) && (Number(defect.progress) || 0) === 0)) && (
                                           <button 
                                             type="button"
                                             onClick={(e) => {
                                               e.stopPropagation();
                                               handleDeleteDefect(defect);
                                             }}
-                                            title={currentUserRole === 'Admin' ? "ลบรายการแจ้งซ่อม" : "ลบรายการที่เพิ่มผิด (ความคืบหน้า 0%)"}
+                                            title={isAdminOrSE ? "ลบรายการแจ้งซ่อม" : "ลบรายการที่เพิ่มผิด (ความคืบหน้า 0%)"}
                                             className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors shrink-0 cursor-pointer"
                                           >
                                             <Trash2 size={16} />
@@ -1585,14 +1587,14 @@ export default function HouseHandoverView({
                                               {taskTemp?.task_name || defect.description}
                                            </h4>
                                         </div>
-                                        {(currentUserRole === 'Admin' || (['Foreman'].includes(currentUserRole) && (Number(defect.progress) || 0) === 0)) && (
+                                        {(isAdminOrSE || (['Foreman'].includes(currentUserRole) && (Number(defect.progress) || 0) === 0)) && (
                                            <button 
                                              type="button"
                                              onClick={(e) => {
                                                e.stopPropagation();
                                                handleDeleteDefect(defect);
                                              }}
-                                             title={currentUserRole === 'Admin' ? "ลบรายการแจ้งซ่อม" : "ลบรายการที่เพิ่มผิด (ความคืบหน้า 0%)"}
+                                             title={isAdminOrSE ? "ลบรายการแจ้งซ่อม" : "ลบรายการที่เพิ่มผิด (ความคืบหน้า 0%)"}
                                              className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors shrink-0 cursor-pointer"
                                            >
                                              <Trash2 size={15} />
@@ -1747,7 +1749,7 @@ export default function HouseHandoverView({
       </div>
 
       {/* 📱 Mobile Floating Save Button */}
-      {isMobileLayout && ['Admin', 'Project Planner', 'Project Engineer', 'Owner', 'Foreman', 'Procurement'].includes(currentUserRole) && Object.keys(defectScheduleInputs).length > 0 && (
+      {isMobileLayout && (['Admin', 'Project Planner', 'Project Engineer', 'Owner', 'Foreman', 'Procurement', 'Site Engineer'].includes(currentUserRole) || isSiteEngineerRole) && Object.keys(defectScheduleInputs).length > 0 && (
         <div className="fixed bottom-5 left-3 right-3 sm:left-4 sm:right-4 z-50 animate-fade-in">
           <button 
             type="button"
@@ -2205,7 +2207,7 @@ function CustomHandoverTaskModal({
         <div className="p-4 border-b flex justify-between items-center bg-indigo-50/70">
           <div>
             <h2 className="text-lg font-bold text-indigo-900 flex items-center gap-2">
-              <span>🛠️</span> เพิ่มงานตรวจรับเพิ่มเติม (เฉพาะ Admin)
+              <span>🛠️</span> เพิ่มงานตรวจรับเพิ่มเติม
             </h2>
             <p className="text-xs font-semibold text-indigo-600">
               เพิ่มงานตรวจพิเศษนอกเหนือจากรายการในแบบบ้านมาตรฐาน

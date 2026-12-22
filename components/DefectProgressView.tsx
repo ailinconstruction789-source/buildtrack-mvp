@@ -65,6 +65,9 @@ const DefectProgressView = function DefectProgressView(props: DefectProgressView
   const maxImages = 20;
 
   const isForeman = currentUserRole === 'Foreman' || (currentUserRole || '').toLowerCase() === 'foreman';
+  const isHandoverDefect = selectedDefect?.defect_stage === 'handover';
+  const isHandoverSiteEngineer = Boolean((isSiteEngineer || (currentUserRole || '').toLowerCase() === 'site engineer') && isHandoverDefect);
+  const canManageDefectRollback = isAdmin || isHandoverSiteEngineer;
 
   const selectionKey = JSON.stringify([selectedDefect?.id, selectedPlot?.id, loggedInUser?.id, loggedInUser?.authUserId, loggedInUser?.username, currentUserRole]);
   const successfulSelection = useRef<string | null>(null);
@@ -152,22 +155,22 @@ const DefectProgressView = function DefectProgressView(props: DefectProgressView
                                        )}
                                     </button>
                                  )}
-                                 {/* ⏪ ปุ่ม Admin: ย้อนสถานะงาน (Rollback) */}
-                                 {historyReady && isAdmin && updates.length > 0 && handleAdminUndoLatest && (
+                                 {/* ⏪ ปุ่ม Admin / วิศวกรสนาม (ตรวจรับบ้าน): ย้อนสถานะงาน (Rollback) */}
+                                 {historyReady && canManageDefectRollback && updates.length > 0 && handleAdminUndoLatest && (
                                     <button 
                                        onClick={() => handleAdminUndoLatest(selectedDefect.id, selectedPlot.id)}
                                        className={`bg-orange-500 hover:bg-orange-600 text-white font-bold flex items-center gap-1.5 shadow-md border border-orange-400 transition-all ${isMobileLayout ? 'ml-2 px-2.5 py-2 text-[10px] rounded-lg' : 'ml-3 px-4 py-3 text-sm rounded-xl'}`}
                                     >
-                                       <span className="hidden sm:inline">แอดมิน: ย้อนสถานะล่าสุด (Undo)</span>
+                                       <span className="hidden sm:inline">{isAdmin ? 'แอดมิน: ย้อนสถานะล่าสุด (Undo)' : 'ย้อนสถานะล่าสุด (Undo)'}</span>
                                        <span className="inline sm:hidden">Undo ล่าสุด</span>
                                     </button>
                                  )}
-                                 {historyReady && isAdmin && progressValue > 0 && handleAdminResetToZero && (
+                                 {historyReady && canManageDefectRollback && progressValue > 0 && handleAdminResetToZero && (
                                     <button 
                                        onClick={() => handleAdminResetToZero(selectedDefect.id, selectedPlot.id)}
                                        className={`bg-rose-500 hover:bg-rose-600 text-white font-bold flex items-center gap-1.5 shadow-md border border-rose-400 transition-all ${isMobileLayout ? 'ml-2 px-2.5 py-2 text-[10px] rounded-lg' : 'ml-2 px-4 py-3 text-sm rounded-xl'}`}
                                     >
-                                       <span className="hidden sm:inline">แอดมิน: รีเซ็ตงาน (0%)</span>
+                                       <span className="hidden sm:inline">{isAdmin ? 'แอดมิน: รีเซ็ตงาน (0%)' : 'รีเซ็ตงาน (0%)'}</span>
                                        <span className="inline sm:hidden">Reset 0%</span>
                                     </button>
                                  )}
@@ -198,7 +201,7 @@ const DefectProgressView = function DefectProgressView(props: DefectProgressView
                                      <div className={`flex-1 bg-white ${isMobileLayout ? 'p-3 rounded-2xl' : 'p-5 sm:p-6 rounded-[1.5rem] sm:rounded-[2rem]'} border ${isQCPass ? 'border-emerald-200 bg-emerald-50/20' : isQCFail ? 'border-rose-200 bg-rose-50/20' : 'border-black/5'} shadow-sm relative pr-8`}>
                                          
                                          {/* 🗑️ ปุ่มลบรายงาน (สิทธิ์: Admin หรือ Foreman) และงานนั้นต้องยังไม่จบ 100% */}
-                                         {historyReady && (isAdmin || isForeman) && !isTaskCompleted && (
+                                         {historyReady && (isAdmin || isForeman || isHandoverSiteEngineer) && !isTaskCompleted && (
                                             <button
                                                onClick={() => handleDeleteDefectUpdate(update.id, selectedDefect.id, selectedPlot.id)}
                                                className="absolute top-3 right-3 text-slate-400 hover:text-rose-500 p-1.5 hover:bg-rose-50 rounded-xl transition-all hover:scale-105 cursor-pointer"
@@ -288,7 +291,7 @@ const DefectProgressView = function DefectProgressView(props: DefectProgressView
                                   <div className={`bg-green-100 text-green-700 py-3 sm:py-4 px-4 sm:px-6 rounded-xl sm:rounded-[1.5rem] font-bold text-center uppercase tracking-widest border border-green-200 flex items-center justify-center gap-2 ${isMobileLayout ? 'text-[10px]' : 'text-xs sm:text-sm'}`}><CheckCircle size={isMobileLayout ? 16 : 20}/> ตรวจสอบและอนุมัติเสร็จสิ้น</div>
                                ) : isLockedForForeman ? (
                                   <div className={`bg-rose-50 text-rose-600 py-3 sm:py-4 px-4 sm:px-6 rounded-xl sm:rounded-[1.5rem] font-bold text-center border border-rose-200 flex flex-col items-center justify-center gap-1`}><span className={`flex items-center gap-1.5 uppercase tracking-widest ${isMobileLayout ? 'text-[10px]' : 'text-xs sm:text-sm'}`}><AlertTriangle size={isMobileLayout ? 16 : 20}/> ยังไม่สามารถส่งงานได้</span><span className={`font-bold opacity-80 ${isMobileLayout ? 'text-[8px]' : 'text-[10px] sm:text-xs'}`}>กรุณารอผู้จัดจ้างระบุชื่อช่างก่อนครับ</span></div>
-                               ) : isSiteEngineer ? (
+                               ) : isSiteEngineer && !isHandoverDefect ? (
                                  isPendingSE ? (
                                    <div className={`flex flex-col ${isMobileLayout ? 'gap-2' : 'gap-3 sm:gap-4'}`}>
                                      <div className={`flex ${isMobileLayout ? 'gap-1.5' : 'gap-2 sm:gap-3'} items-center`}>
