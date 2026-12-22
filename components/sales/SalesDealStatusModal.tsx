@@ -82,12 +82,19 @@ export interface SalesDealEditorModel {
 const leadColumns = 'id,customer_name,phone,occupation,agent_name,status,crm_status,deal_type,rental_status,active_rental_contract_id,rental_program,notes,project_name,interested_plot_id,interested_plot_name,transferred_date,updated_at';
 const saleColumns = 'id,lead_id,plot_id,booking_route,crm_stage,contract_status,sale_price,land_office_price,bank_name,payment_method,project_interest_id,external_booking_id,transferred_at,crm_handover_at,updated_at';
 const str = (value: unknown) => value == null ? '' : String(value);
-function draftOf(lead: Row | null, sale: Row | null): Draft {
+function draftOf(lead: Row | null, sale: Row | null, fallbackLandOfficePrice?: string): Draft {
   const details = customerDealDetails(lead?.notes);
   const agreed = extractAgreedPrices(lead?.notes);
   const crm = sale ? crmSaleCustomer(sale) : null;
   const leadLandPrice = str((lead as any)?.landOfficePrice ?? (lead as any)?.land_office_price);
-  const landPrice = str(sale?.land_office_price) || leadLandPrice || (agreed.landAppraisalPrice !== null ? String(agreed.landAppraisalPrice) : '');
+  const saleLandPrice = sale?.land_office_price != null && String(sale.land_office_price).trim() !== '' && Number(sale.land_office_price) > 0
+    ? str(sale.land_office_price)
+    : '';
+  const landPrice =
+    saleLandPrice ||
+    leadLandPrice ||
+    (agreed.landAppraisalPrice !== null && agreed.landAppraisalPrice > 0 ? String(agreed.landAppraisalPrice) : '') ||
+    (fallbackLandOfficePrice || '');
   return {
     name: str(lead?.customer_name ?? crm?.name),
     phone: str(lead?.phone ?? crm?.phone),
@@ -177,6 +184,7 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
   const [savingTransferPricing, setSavingTransferPricing] = useState(false);
   const appliedExtraDiscountRef = useRef<number>(0);
   const manualDecisionKeysRef = useRef<Set<string>>(new Set());
+  const plotLandAppraisalRef = useRef<string>('');
   const progress = useRef<{
     lead: boolean;
     sale: boolean;
@@ -552,7 +560,35 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
           : stageOf((isLegacyUnlinkedSale && currentLead) ? currentLead : (currentSale || currentLead || lead));
         const currentLeadStage = currentLead ? stageOf(currentLead) : null;
         leadInitial.current = currentLeadStage;
-        const values = draftOf(currentLead, currentSale);
+        const resolvedPlot = currentSale?.plot_id || currentLead?.interested_plot_id || currentLead?.interested_plot_name || modalPlotId || null;
+
+        // Resolve handover date & fallback land_appraisal_price from plots table when missing on sales/leads
+        let serverHandoverDate = extractInitialHandoverDate(currentSale, currentLead, lead);
+        let fallbackLandOfficePrice = str((lead as any)?.landOfficePrice ?? (lead as any)?.land_office_price);
+        const baseDraftWithoutPlot = draftOf(currentLead, currentSale);
+        if ((!serverHandoverDate || (!baseDraftWithoutPlot.landOfficePrice && !fallbackLandOfficePrice)) && resolvedPlot) {
+          try {
+            const pTable = supabase.from('plots') as any;
+            if (pTable && typeof pTable.select === 'function') {
+              const pRes = await pTable.select('handover_completed_at,land_appraisal_price').eq('id', resolvedPlot).maybeSingle();
+              if (!cancelled && currentReq === requestSeq.current) {
+                if (!serverHandoverDate && pRes?.data?.handover_completed_at) {
+                  serverHandoverDate = extractInitialHandoverDate(pRes.data);
+                }
+                const plotAppraisal = Number(pRes?.data?.land_appraisal_price);
+                if (!baseDraftWithoutPlot.landOfficePrice && !fallbackLandOfficePrice && Number.isFinite(plotAppraisal) && plotAppraisal > 0) {
+                  fallbackLandOfficePrice = String(plotAppraisal);
+                }
+              }
+            }
+          } catch {
+            // Optional fallback when plots table does not expose these columns in mocks
+          }
+        }
+        if (cancelled || currentReq !== requestSeq.current) return;
+        plotLandAppraisalRef.current = fallbackLandOfficePrice;
+
+        const values = draftOf(currentLead, currentSale, fallbackLandOfficePrice);
         serverSnapshot.current = { stage, values, leadStage: currentLeadStage };
 
         const isWorkflowDirty = targetRef.current !== initialRef.current || isEventDateDirtyRef.current || noteRef.current.trim() !== '' || reasonRef.current.trim() !== '';
@@ -619,23 +655,6 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
             setConflictNotice(fieldConflict);
           } else {
             setConflictNotice(null);
-          }
-        }
-        const resolvedPlot = currentSale?.plot_id || currentLead?.interested_plot_id || currentLead?.interested_plot_name || modalPlotId || null;
-
-        // Resolve existing handover date from sale, lead, or plots.handover_completed_at
-        let serverHandoverDate = extractInitialHandoverDate(currentSale, currentLead, lead);
-        if (!serverHandoverDate && resolvedPlot) {
-          try {
-            const pTable = supabase.from('plots') as any;
-            if (pTable && typeof pTable.select === 'function') {
-              const pRes = await pTable.select('handover_completed_at').eq('id', resolvedPlot).maybeSingle();
-              if (!cancelled && currentReq === requestSeq.current && pRes?.data?.handover_completed_at) {
-                serverHandoverDate = extractInitialHandoverDate(pRes.data);
-              }
-            }
-          } catch {
-            // Optional fallback when plots table does not expose handover_completed_at in mocks
           }
         }
         if (!cancelled && currentReq === requestSeq.current) {
@@ -777,7 +796,7 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
         const isProtectedSale = Boolean(currentSale && !isLegacySale && currentSale.booking_route !== 'legacy_import' && (currentSale.project_interest_id || currentSale.external_booking_id));
         if (!currentSale || isProtectedSale || currentSale.id !== resolved.saleId || !['booked', 'transferred', 'loan'].includes(getLeadStage({ status: currentSale.contract_status })) || (!isLegacySale && stageOf(currentSale) !== initial)
           || (resolved.leadId && currentSale.lead_id && currentSale.lead_id !== resolved.leadId)) throw new Error('สถานะรายการขายเปลี่ยนแล้ว กรุณาปิดและโหลดข้อมูลล่าสุด');
-        assertNoFieldConflict(['price', 'bank', 'method', 'landOfficePrice'], draftOf(currentLead, currentSale));
+        assertNoFieldConflict(['price', 'bank', 'method', 'landOfficePrice'], draftOf(currentLead, currentSale, plotLandAppraisalRef.current));
         const combinedDeal = classifySalesDeal({
           ...(currentLead || lead),
           saleId: currentSale?.id ?? suppliedSaleId ?? null,
@@ -799,7 +818,7 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
       if (!mounted.current) return;
 
       if (!progress.current.effectiveValues) {
-        const latest = draftOf(currentLead, currentSale);
+        const latest = draftOf(currentLead, currentSale, plotLandAppraisalRef.current);
         const pick = <K extends keyof typeof latest>(k: K) => dirtyFieldsRef.current.has(k) ? submitted.draft[k] : latest[k];
         const parseNum = (v: string | undefined) => v?.trim() ? Number(v.replace(/,/g, '')) : null;
         progress.current.effectiveValues = {
@@ -877,7 +896,14 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
         const priceChanged = (dirtyFieldsRef.current.has('price') || appliedTransferDiscountIds.length > 0 || appliedExtraDiscount > 0)
           && submitted.draft.price !== originalBaseline.current?.price;
         if (priceChanged) patch.sale_price = submitted.draft.price.trim() ? Number(submitted.draft.price.replace(/,/g, '')) : null;
-        if (dirtyFieldsRef.current.has('landOfficePrice') && submitted.draft.landOfficePrice !== originalBaseline.current?.landOfficePrice) patch.land_office_price = submitted.draft.landOfficePrice?.trim() ? Number(submitted.draft.landOfficePrice.replace(/,/g, '')) : null;
+        const parsedSubmittedLandOfficePrice = submitted.draft.landOfficePrice?.trim()
+          ? Number(submitted.draft.landOfficePrice.replace(/,/g, ''))
+          : null;
+        const saleMissingLandOfficePrice = currentSale?.land_office_price == null || Number(currentSale.land_office_price) <= 0;
+        const landOfficePriceChanged =
+          (dirtyFieldsRef.current.has('landOfficePrice') && submitted.draft.landOfficePrice !== originalBaseline.current?.landOfficePrice) ||
+          (parsedSubmittedLandOfficePrice !== null && parsedSubmittedLandOfficePrice > 0 && saleMissingLandOfficePrice);
+        if (landOfficePriceChanged) patch.land_office_price = parsedSubmittedLandOfficePrice;
         if (dirtyFieldsRef.current.has('bank') && submitted.draft.bank !== originalBaseline.current?.bank) patch.bank_name = submitted.draft.bank.trim() || null;
         if (Object.keys(patch).length) {
           let salePersisted = false;
@@ -911,7 +937,9 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
 
           // Fallback to SECURITY DEFINER RPCs when direct sales.update returns 0 rows or is blocked by RLS/cutover seal
           const directErrMsg = directFailure instanceof Error ? directFailure.message : String((directFailure as any)?.message || '');
-          const isCutoverOrPermissionBlocked = /EXTERNAL_CUTOVER_SALES_SEALED|permission denied|42501|RLS|ไม่มีสิทธิ์อัปเดต/i.test(directErrMsg);
+          const isCutoverOrPermissionBlocked =
+            (directFailure as any)?.code === 'PGRST116' ||
+            /EXTERNAL_CUTOVER_SALES_SEALED|permission denied|42501|PGRST116|0 rows|RLS|ไม่มีสิทธิ์อัปเดต/i.test(directErrMsg);
           const canTryRpcFallback =
             !salePersisted &&
             typeof (supabase as any).rpc === 'function' &&
@@ -924,12 +952,46 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
           if (canTryRpcFallback) {
             const hasPricingPatch = 'sale_price' in patch || 'land_office_price' in patch;
             const hasNonPricingUserEdit = 'bank_name' in patch || 'payment_method' in patch;
+            let dealStatusRpcFailureMsg: string | null = null;
             let rpcFailureMsg: string | null = null;
             let handoverRpcFailureMsg: string | null = null;
             let ensureFailureMsg: string | null = null;
 
-            // 1a. Try update_sale_handover_date RPC when transitioning to or updating handover stage
-            //     (handles unlinked legacy_import & sealed sales for ALL Sales & Admin users cleanly)
+            // 1. Prefer unified update_sale_deal_status RPC (covers ALL stages, prices, land_office_price, bank, payment_method, & plots sync)
+            if (!salePersisted) {
+              try {
+                const statusRpcRes = await supabase.rpc('update_sale_deal_status', {
+                  p_sale_id: activeSaleId,
+                  p_crm_stage: submitted.target,
+                  p_contract_status: targetContractStatus,
+                  p_sale_price: 'sale_price' in patch ? (patch.sale_price as number | null) : null,
+                  p_update_sale_price: 'sale_price' in patch,
+                  p_land_office_price: 'land_office_price' in patch ? (patch.land_office_price as number | null) : null,
+                  p_update_land_office_price: 'land_office_price' in patch,
+                  p_bank_name: 'bank_name' in patch ? (patch.bank_name as string | null) : null,
+                  p_update_bank_name: 'bank_name' in patch,
+                  p_payment_method: 'payment_method' in patch ? (patch.payment_method as string) : null,
+                  p_contracted_at: 'contracted_at' in patch ? (patch.contracted_at as string) : null,
+                  p_transferred_at: 'transferred_at' in patch ? (patch.transferred_at as string) : null,
+                  p_handover_date: submitted.target === 'handover' && submitted.handoverDate ? submitted.handoverDate : null,
+                  p_crm_handover_at: 'crm_handover_at' in patch ? (patch.crm_handover_at as string) : null,
+                });
+                if (!statusRpcRes?.error && statusRpcRes?.data) {
+                  salePersisted = true;
+                } else if (statusRpcRes?.error) {
+                  const code = String((statusRpcRes.error as any).code || '');
+                  const msg = String(statusRpcRes.error.message || '');
+                  const isMissing = code === '42883' || code === 'PGRST202' || /could not find the function|does not exist/i.test(msg);
+                  dealStatusRpcFailureMsg = isMissing
+                    ? 'ยังไม่ได้ติดตั้งหรือรีโหลด RPC update_sale_deal_status ใน Supabase'
+                    : (msg || code || 'RPC update_sale_deal_status ล้มเหลว');
+                }
+              } catch (statusRpcErr) {
+                dealStatusRpcFailureMsg = statusRpcErr instanceof Error ? statusRpcErr.message : String(statusRpcErr);
+              }
+            }
+
+            // 2a. Fallback to update_sale_handover_date RPC if unified RPC is not installed yet
             if (!salePersisted && submitted.target === 'handover' && submitted.handoverDate && !hasNonPricingUserEdit) {
               try {
                 const hoRes = await supabase.rpc('update_sale_handover_date', {
@@ -938,7 +1000,6 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
                 });
                 if (!hoRes?.error && hoRes?.data) {
                   salePersisted = true;
-                  // If user also adjusted pricing during handover transition, persist pricing too
                   if (hasPricingPatch) {
                     try {
                       await supabase.rpc('update_sale_transfer_pricing', {
@@ -963,7 +1024,7 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
               }
             }
 
-            // 1b. Try update_sale_transfer_pricing RPC (handles unlinked legacy_import & sealed sales cleanly)
+            // 2b. Fallback to update_sale_transfer_pricing RPC if unified RPC is not installed yet
             if (!salePersisted && hasPricingPatch && !stageChanged && !hasNonPricingUserEdit) {
               try {
                 const rpcRes = await supabase.rpc('update_sale_transfer_pricing', {
@@ -986,7 +1047,7 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
               }
             }
 
-            // 2. Try ensure_lead_sale_record RPC (already deployed in Supabase; works for linked sales with scoped permits)
+            // 3. Fallback via ensure_lead_sale_record RPC (works for linked sales with scoped permits)
             if (!salePersisted && resolved.leadId && targetPlotId && currentSale?.lead_id && currentSale.lead_id === resolved.leadId) {
               try {
                 const ensureRes = await supabase.rpc('ensure_lead_sale_record', {
@@ -1009,8 +1070,9 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
               }
             }
 
-            if (!salePersisted && (handoverRpcFailureMsg || rpcFailureMsg || ensureFailureMsg)) {
+            if (!salePersisted && (dealStatusRpcFailureMsg || handoverRpcFailureMsg || rpcFailureMsg || ensureFailureMsg)) {
               const extraDetails = [
+                dealStatusRpcFailureMsg ? `RPC อัปเดตสถานะ: ${dealStatusRpcFailureMsg}` : '',
                 handoverRpcFailureMsg ? `RPC รับมอบบ้าน: ${handoverRpcFailureMsg}` : '',
                 rpcFailureMsg ? `RPC ราคาโอน: ${rpcFailureMsg}` : '',
                 ensureFailureMsg ? `RPC ผูกรายการขาย: ${ensureFailureMsg}` : '',
@@ -1021,6 +1083,7 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
                 hasSaleLeadId: Boolean(currentSale?.lead_id),
                 patchKeys: Object.keys(patch),
                 directErrMsg,
+                dealStatusRpcFailureMsg,
                 handoverRpcFailureMsg,
                 rpcFailureMsg,
                 ensureFailureMsg,

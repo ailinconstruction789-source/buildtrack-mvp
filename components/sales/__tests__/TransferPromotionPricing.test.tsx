@@ -620,4 +620,150 @@ describe('Transfer promotions display, net price calculation, and post-handover 
     // plot_promotions MUST NOT have been falsely stamped!
     expect(mocks.updates.filter((u) => u.table === 'plot_promotions')).toHaveLength(0);
   });
+
+  it('allows Sales to transition transfer_pending -> transferred on an unlinked legacy_import sale via update_sale_deal_status RPC and persists land_office_price', async () => {
+    const state = {
+      lead: {
+        id: 'L7',
+        customer_name: 'คุณลูกค้า รอโอน -> โอน',
+        phone: '0833333333',
+        occupation: '',
+        agent_name: 'PIEW',
+        status: 'Contracted',
+        crm_status: 'Transfer Pending — รอโอน',
+        notes: '',
+        project_name: 'ไอลิน6',
+        interested_plot_id: 'AL6-25',
+        interested_plot_name: '25',
+        transferred_date: null,
+        updated_at: '2026-12-20T05:00:00Z',
+      },
+      sale: {
+        id: 'S7',
+        lead_id: null,
+        plot_id: 'AL6-25',
+        booking_route: 'legacy_import',
+        crm_stage: 'transfer_pending',
+        contract_status: 'Contracted',
+        sale_price: 3500000,
+        land_office_price: null,
+        bank_name: 'กสิกรไทย',
+        payment_method: 'mortgage',
+        transferred_at: null,
+        updated_at: '2026-12-20T05:00:00Z',
+      },
+      plot: { id: 'AL6-25', selling_price: 3650000, land_appraisal_price: 3750000, handover_completed_at: null },
+      promos: [],
+      salesUpdateEmpty: true,
+    };
+    mocks.from.mockImplementation(makeTableHandler(state));
+    mocks.rpc.mockImplementation(async (fnName: string) => {
+      if (fnName === 'update_sale_deal_status') {
+        return {
+          data: {
+            sale_id: 'S7',
+            crm_stage: 'transferred',
+            contract_status: 'Transferred',
+            land_office_price: 3750000,
+            plot_updated: true,
+          },
+          error: null,
+        };
+      }
+      return { data: null, error: { code: 'PGRST202', message: 'Could not find the function' } };
+    });
+
+    const onSaved = vi.fn();
+    render(
+      <SalesDealStatusModal
+        lead={{ ...state.lead, leadId: 'L7', saleId: 'S7' }}
+        currentUser={salesUser}
+        onClose={vi.fn()}
+        onSaved={onSaved}
+      />
+    );
+
+    const stageSelect = await screen.findByRole('combobox', { name: 'สถานะหลังจอง' });
+    await waitFor(() => expect(stageSelect).not.toBeDisabled());
+
+    // landOfficePrice should be pre-populated from plots.land_appraisal_price instead of blank
+    const landInput = screen.getByRole('textbox', { name: 'ราคา ทด.13 (ประเมินที่ดิน)' }) as HTMLInputElement;
+    expect(landInput.value).toBe('3750000');
+
+    // Transition to transferred WITHOUT re-typing landOfficePrice
+    fireEvent.change(stageSelect, { target: { value: 'transferred' } });
+    fireEvent.change(screen.getByLabelText(/วันที่โอนกรรมสิทธิ์/), { target: { value: '2026-12-22' } });
+    fireEvent.click(screen.getByLabelText('ยืนยันรายการ'));
+    fireEvent.click(screen.getByRole('button', { name: 'บันทึกข้อมูล' }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+
+    expect(mocks.rpc).toHaveBeenCalledWith(
+      'update_sale_deal_status',
+      expect.objectContaining({
+        p_sale_id: 'S7',
+        p_crm_stage: 'transferred',
+        p_contract_status: 'Transferred',
+        p_land_office_price: 3750000,
+        p_update_land_office_price: true,
+      })
+    );
+  });
+
+  it('allows editing pre-populated plot land_appraisal_price without triggering a false field conflict', async () => {
+    const state = {
+      lead: {
+        id: 'L8',
+        customer_name: 'คุณลูกค้า แก้ ทด.13',
+        phone: '0844444444',
+        occupation: '',
+        agent_name: 'PIEW',
+        status: 'Contracted',
+        crm_status: 'Transfer Pending — รอโอน',
+        notes: '',
+        project_name: 'ไอลิน6',
+        interested_plot_id: 'AL6-26',
+        interested_plot_name: '26',
+        transferred_date: null,
+        updated_at: '2026-12-20T05:00:00Z',
+      },
+      sale: {
+        id: 'S8',
+        lead_id: 'L8',
+        plot_id: 'AL6-26',
+        crm_stage: 'transfer_pending',
+        contract_status: 'Contracted',
+        sale_price: 3500000,
+        land_office_price: null,
+        bank_name: 'กสิกรไทย',
+        payment_method: 'mortgage',
+        transferred_at: null,
+        updated_at: '2026-12-20T05:00:00Z',
+      },
+      plot: { id: 'AL6-26', selling_price: 3650000, land_appraisal_price: 3750000, handover_completed_at: null },
+      promos: [],
+    };
+    mocks.from.mockImplementation(makeTableHandler(state));
+
+    const onSaved = vi.fn();
+    render(
+      <SalesDealStatusModal
+        lead={{ ...state.lead, leadId: 'L8', saleId: 'S8' }}
+        currentUser={salesUser}
+        onClose={vi.fn()}
+        onSaved={onSaved}
+      />
+    );
+
+    const landInput = await screen.findByRole('textbox', { name: 'ราคา ทด.13 (ประเมินที่ดิน)' }) as HTMLInputElement;
+    await waitFor(() => expect(landInput).not.toBeDisabled());
+    expect(landInput.value).toBe('3750000');
+
+    fireEvent.change(landInput, { target: { value: '3900000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'บันทึกข้อมูล' }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    const saleUpdate = mocks.updates.find((u) => u.table === 'sales');
+    expect(saleUpdate?.payload.land_office_price).toBe(3900000);
+  });
 });
