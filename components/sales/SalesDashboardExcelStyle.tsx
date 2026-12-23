@@ -290,6 +290,23 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
         allSalesRows = rpcResults.flat();
         const allEvidence = evidenceResults.filter(Boolean);
 
+        // Fetch authoritative sales.land_office_price (entered by Sales) so drilldown modals
+        // can show the exact ราคา ทด. without mixing in catalog plot appraisal or sale price.
+        const saleLandOfficeMap = new Map<string, number>();
+        if (allSalesRows.length > 0) {
+          try {
+            const directLandRows = await fetchSalesWithoutLimit('sales', { select: 'id,land_office_price' });
+            (directLandRows || []).forEach((row: any) => {
+              const num = Number(row?.land_office_price);
+              if (row?.id && Number.isFinite(num) && num > 0) {
+                saleLandOfficeMap.set(String(row.id), num);
+              }
+            });
+          } catch {
+            // Best-effort: fallback to bookingAmounts / lead notes if direct read is mocked out
+          }
+        }
+
         // Fallback: If RPC returned 0 rows (e.g. unauthenticated or role missing), query sales table directly
         let fallbackSales: any[] = [];
         if (allSalesRows.length === 0) {
@@ -320,6 +337,13 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
               const stageRaw = (s.contract_status || s.crm_stage || s.status || '').toLowerCase();
               const { salePrice: notesSalePrice, landAppraisalPrice: notesTdPrice } = extractAgreedPrices(matchedLead?.notes);
               const salePrice = Number(s.sale_price) || notesSalePrice || Number(matchedPlot?.selling_price || 0);
+              const rawSaleLandOffice = Number(s.land_office_price);
+              const salesEnteredTdPrice =
+                Number.isFinite(rawSaleLandOffice) && rawSaleLandOffice > 0
+                  ? rawSaleLandOffice
+                  : notesTdPrice && notesTdPrice > 0
+                  ? notesTdPrice
+                  : null;
               const tdPrice = Number(s.land_office_price) || notesTdPrice || Number(matchedPlot?.land_appraisal_price || 0) || salePrice;
               const expectedTransferDate = s.expected_transfer_date || extractExpectedTransferDate(matchedLead?.notes) || customerExpectedTransferDay(s) || null;
 
@@ -349,6 +373,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                 ownerName: s.agent_name || s.owner_name || matchedLead?.agent_name,
                 salePrice,
                 tdPrice,
+                landOfficePrice: salesEnteredTdPrice,
                 expectedTransferDate,
                 dealType: s.deal_type || matchedLead?.deal_type || null,
                 rentalProgram: s.rental_program || matchedLead?.rental_program || null,
@@ -376,6 +401,14 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
             );
           const { salePrice: notesSalePrice, landAppraisalPrice: notesTdPrice } = extractAgreedPrices(matchedLead?.notes);
           const resolvedSalePrice = Number(s.salePrice) || notesSalePrice || Number(matchedPlot?.selling_price || 0);
+          const directLandOffice = s.saleId ? saleLandOfficeMap.get(String(s.saleId)) : undefined;
+          const rawSalesEnteredTd = Number(s.landOfficePrice ?? s.land_office_price ?? directLandOffice ?? 0);
+          const salesEnteredTdPrice =
+            Number.isFinite(rawSalesEnteredTd) && rawSalesEnteredTd > 0
+              ? rawSalesEnteredTd
+              : notesTdPrice && notesTdPrice > 0
+              ? notesTdPrice
+              : null;
           const resolvedTdPrice = Number(s.tdPrice) || notesTdPrice || Number(matchedPlot?.land_appraisal_price || 0) || resolvedSalePrice;
           const resolvedExpTransfer = s.expectedTransferDate || extractExpectedTransferDate(matchedLead?.notes) || customerExpectedTransferDay(s) || null;
 
@@ -407,6 +440,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
             leadDate: resolvedLeadDate,
             salePrice: resolvedSalePrice,
             tdPrice: resolvedTdPrice,
+            landOfficePrice: salesEnteredTdPrice,
             expectedTransferDate: resolvedExpTransfer,
             dealType: s.dealType || s.deal_type || matchedLead?.deal_type || null,
             rentalProgram: s.rentalProgram || s.rental_program || matchedLead?.rental_program || null,
@@ -764,6 +798,14 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
         const leadVisitDate = matchingLead?.actual_visit_date?.split('T')[0] || matchingLead?.lead_date?.split('T')[0] || null;
         const createdDate = data.canonical ? customerLeadDate ?? null : customerLeadDate || leadVisitDate || s.leadDate?.split('T')[0] || bookDate || s.created_at?.split('T')[0] || '2025-01-01';
         const tdPrice = s.saleId ? tdPriceMap.get(s.saleId) : null;
+        const rawSalesEnteredTd = Number(s.landOfficePrice ?? s.land_office_price ?? tdPrice ?? 0);
+        const salesEnteredTdPrice =
+          Number.isFinite(rawSalesEnteredTd) && rawSalesEnteredTd > 0
+            ? rawSalesEnteredTd
+            : (() => {
+                const fromNotes = extractAgreedPrices(matchingLead?.notes).landAppraisalPrice;
+                return fromNotes && fromNotes > 0 ? fromNotes : null;
+              })();
         const resolvedTdPrice = tdPrice ?? s.tdPrice ?? matchingPlot?.land_appraisal_price ?? salePrice;
         const expectedTransfer = customerExpectedTransferDay(s) || s.expectedTransferDate || extractExpectedTransferDate(s.notes) || extractExpectedTransferDate(matchingLead?.notes) || extractExpectedTransferDate(matchingPlot?.highlight_note) || null;
 
@@ -822,6 +864,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
           agent_name: s.ownerName || '-',
           salePrice,
           tdPrice: resolvedTdPrice,
+          landOfficePrice: salesEnteredTdPrice,
           status,
           statusLabel,
           stage: effectiveStage,
@@ -844,7 +887,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
           isPurchase: rentalClassification.isPurchase,
           isConflict: rentalClassification.isConflict,
           plot: matchingPlot || { id: s.plotId, plot_name: s.plotName, project_name: s.projectName, selling_price: salePrice, land_appraisal_price: resolvedTdPrice },
-          sale: { ...s, stage: effectiveStage, tdPrice: resolvedTdPrice, expectedTransferDate: expectedTransfer, dealType, rentalProgram, rentalStatus, rentalStartDate, contractDate, isRental, isRentalContracted, isRentalPending: rentalClassification.isRentalPending }
+          sale: { ...s, stage: effectiveStage, tdPrice: resolvedTdPrice, landOfficePrice: salesEnteredTdPrice, expectedTransferDate: expectedTransfer, dealType, rentalProgram, rentalStatus, rentalStartDate, contractDate, isRental, isRentalContracted, isRentalPending: rentalClassification.isRentalPending }
         };
       });
     } else if (data.fallbackSales && data.fallbackSales.length > 0) {
@@ -854,6 +897,14 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
           (s.lead_id ? data.leads?.find((l: any) => l.id === s.lead_id) : undefined) ||
           data.leads?.find((l: any) => l.customer_name && s.customer_name && l.customer_name.trim() === s.customer_name.trim());
         const salePrice = s.sale_price ? Number(s.sale_price) : Number(matchingPlot?.selling_price || 0);
+        const rawFallbackTd = Number(s.land_office_price);
+        const fallbackNotesTd = extractAgreedPrices(matchingLead?.notes).landAppraisalPrice;
+        const fallbackLandOfficePrice =
+          Number.isFinite(rawFallbackTd) && rawFallbackTd > 0
+            ? rawFallbackTd
+            : fallbackNotesTd && fallbackNotesTd > 0
+            ? fallbackNotesTd
+            : null;
         const isCancelled = s.contract_status === 'Cancelled' || s.crm_stage === 'cancelled';
         const isTransferred = !isCancelled && (s.contract_status === 'Transferred' || s.crm_stage === 'transferred' || Boolean(s.transferred_at) || Boolean(matchingLead?.transferred_date));
         
@@ -903,6 +954,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
           phone: matchingLead?.phone || s.phone || '-',
           agent_name: matchingLead?.agent_name || s.agent_name || '-',
           salePrice,
+          landOfficePrice: fallbackLandOfficePrice,
           status,
           stage: effectiveStage,
           bookDate: s.booked_at?.split('T')[0] || matchingLead?.booking_date?.split('T')[0] || (!isCancelled ? s.created_at?.split('T')[0] : null) || null,
@@ -923,7 +975,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
           isPurchase: rentalClassification.isPurchase,
           isConflict: rentalClassification.isConflict,
           plot: matchingPlot,
-          sale: { ...s, dealType, rentalProgram, rentalStatus, rentalStartDate, contractDate, isRental, isRentalContracted, isRentalPending: rentalClassification.isRentalPending }
+          sale: { ...s, landOfficePrice: fallbackLandOfficePrice, dealType, rentalProgram, rentalStatus, rentalStartDate, contractDate, isRental, isRentalContracted, isRentalPending: rentalClassification.isRentalPending }
         };
       });
     }
@@ -1391,6 +1443,19 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
           ? '-'
           : (sale?.agent_name || sale?.ownerName || matchedLead?.agent_name || contract?.agent_name || '-');
       const price = Number(plot.price || sale?.salePrice || plot.selling_price || 0);
+      const rawSalesTd =
+        sale?.landOfficePrice ??
+        sale?.sale?.landOfficePrice ??
+        sale?.land_office_price ??
+        sale?.sale?.land_office_price ??
+        extractAgreedPrices(matchedLead?.notes).landAppraisalPrice ??
+        null;
+      const landOfficePrice =
+        kind === 'available' || kind === 'rent_contracted' || kind === 'rent_pending'
+          ? null
+          : Number.isFinite(Number(rawSalesTd)) && Number(rawSalesTd) > 0
+          ? Number(rawSalesTd)
+          : null;
       const monthlyRent = Number(contract?.monthly_rent || plot.monthly_rent || matchedLead?.rental_monthly_rent || 0);
 
       let dateLabel = '';
@@ -1436,6 +1501,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
         phone,
         agentName,
         price,
+        landOfficePrice,
         monthlyRent,
         dateLabel,
         dateValue,
@@ -2050,7 +2116,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
             <div className="bg-indigo-50 p-2.5 px-4 rounded-xl border border-indigo-100 shadow-sm flex items-center gap-4">
               <div>
                 <div className="text-indigo-800 text-[10px] font-bold uppercase tracking-wider mb-0.5 flex items-center gap-1">
-                  <div className="w-1.5 h-1.5 rounded-full bg-indigo-500"></div> ยอดขายรวม (โอน + จอง) ปี {selectedYear}
+                  <div className="w-1.5 h-1.5 rounded-full bg-indigo-500"></div> ยอดขายรวม (โอน + รอโอน) ปี {selectedYear}
                 </div>
                 <div className="flex items-baseline gap-2">
                   <div className="text-xl font-black text-indigo-700">{fmtM(metrics.sumYearSalesVal)}</div>
@@ -3954,67 +4020,134 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                 }
 
                 if (drilldownModal.type === 'plots') {
+                  const showTdColumn =
+                    filtered.some((i: any) => i.landOfficePrice != null) ||
+                    filtered.some((i: any) => !(i.monthlyRent > 0) && i.statusLabel !== 'บ้านว่าง');
+                  const totalSalePrice = filtered.reduce((sum: number, i: any) => sum + (Number(i.price) > 0 ? Number(i.price) : 0), 0);
+                  const totalLandOfficePrice = filtered.reduce((sum: number, i: any) => sum + (Number(i.landOfficePrice) > 0 ? Number(i.landOfficePrice) : 0), 0);
+                  const tdEnteredCount = filtered.filter((i: any) => Number(i.landOfficePrice) > 0).length;
+
                   return (
-                    <table className="w-full text-sm text-left">
-                      <thead className="bg-slate-50 text-slate-600 text-xs uppercase sticky top-0 z-10 border-b border-gray-200">
-                        <tr>
-                          <th className="px-3 py-2.5 font-bold whitespace-nowrap w-12 text-center">ลำดับ</th>
-                          <th className="px-3 py-2.5 font-bold whitespace-nowrap">โครงการ / แปลง</th>
-                          <th className="px-3 py-2.5 font-bold whitespace-nowrap">ลูกค้า / ผู้เช่า</th>
-                          <th className="px-3 py-2.5 font-bold whitespace-nowrap">เบอร์โทร</th>
-                          <th className="px-3 py-2.5 font-bold whitespace-nowrap">เซลส์ผู้ดูแล</th>
-                          <th className="px-3 py-2.5 font-bold whitespace-nowrap text-right">ราคา / ค่าเช่า</th>
-                          <th className="px-3 py-2.5 font-bold whitespace-nowrap">วันที่</th>
-                          <th className="px-3 py-2.5 font-bold whitespace-nowrap text-center">สถานะ</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-gray-100">
-                        {filtered.map((item: any, idx: number) => {
-                          const toneCls =
-                            item.statusTone === 'emerald' ? 'bg-emerald-100 text-emerald-800 border-emerald-200' :
-                            item.statusTone === 'amber' ? 'bg-amber-100 text-amber-800 border-amber-200' :
-                            item.statusTone === 'teal' ? 'bg-teal-100 text-teal-800 border-teal-200' :
-                            item.statusTone === 'cyan' ? 'bg-cyan-100 text-cyan-800 border-cyan-200' :
-                            'bg-slate-100 text-slate-700 border-slate-200';
-                          return (
-                            <tr key={item.key || item.plotId || idx} className="hover:bg-slate-50/80 transition-colors">
-                              <td className="px-3 py-2.5 text-gray-400 text-xs font-mono text-center">{idx + 1}</td>
-                              <td className="px-3 py-2.5 whitespace-nowrap">
-                                <div className="font-bold text-gray-900 text-xs">
-                                  {item.projectName} <span className="inline-block ml-1 px-1.5 py-0.5 bg-slate-100 rounded text-slate-800">แปลง {item.plotName}</span>
-                                </div>
-                                {item.houseModel && <div className="text-[11px] text-slate-400">{item.houseModel}</div>}
-                              </td>
-                              <td className="px-3 py-2.5 font-bold text-gray-800 text-xs max-w-[240px] leading-snug">{item.customerName}</td>
-                              <td className="px-3 py-2.5 text-gray-600 text-xs font-mono whitespace-nowrap">{item.phone}</td>
-                              <td className="px-3 py-2.5 text-gray-600 text-xs whitespace-nowrap">{item.agentName}</td>
-                              <td className="px-3 py-2.5 text-right whitespace-nowrap text-xs font-bold">
-                                {item.monthlyRent > 0 ? (
-                                  <div>
-                                    <div className="text-teal-700">฿{item.monthlyRent.toLocaleString()}/ด.</div>
-                                    {item.price > 0 && <div className="text-[10px] text-slate-400">บ้าน ฿{item.price.toLocaleString()}</div>}
+                    <div>
+                      {showTdColumn && (
+                        <div
+                          data-testid="plots-drilldown-totals-header"
+                          className="px-4 py-3 bg-gradient-to-r from-slate-50 via-emerald-50/40 to-blue-50/50 border-b border-gray-200 flex flex-wrap items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="font-bold text-slate-600">
+                            แสดง <span className="text-slate-900 font-black">{filtered.length}</span> รายการ
+                            <span className="text-slate-400 font-medium ml-2">
+                              (ระบุราคา ทด. แล้ว {tdEnteredCount}/{filtered.length} หลัง)
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-3 sm:gap-5">
+                            <div className="flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-xl border border-emerald-200/80 shadow-2xs">
+                              <span className="text-slate-500 font-semibold">ยอดรวมราคาขาย:</span>
+                              <span className="font-black text-emerald-700 text-sm">
+                                ฿{totalSalePrice.toLocaleString('th-TH')}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-xl border border-blue-200/80 shadow-2xs">
+                              <span className="text-slate-500 font-semibold">ยอดรวมราคา ทด.:</span>
+                              <span className="font-black text-blue-700 text-sm">
+                                {totalLandOfficePrice > 0 ? `฿${totalLandOfficePrice.toLocaleString('th-TH')}` : '-'}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                      <table className="w-full text-sm text-left">
+                        <thead className="bg-slate-50 text-slate-600 text-xs uppercase sticky top-0 z-10 border-b border-gray-200">
+                          <tr>
+                            <th className="px-3 py-2.5 font-bold whitespace-nowrap w-12 text-center">ลำดับ</th>
+                            <th className="px-3 py-2.5 font-bold whitespace-nowrap">โครงการ / แปลง</th>
+                            <th className="px-3 py-2.5 font-bold whitespace-nowrap">ลูกค้า / ผู้เช่า</th>
+                            <th className="px-3 py-2.5 font-bold whitespace-nowrap">เบอร์โทร</th>
+                            <th className="px-3 py-2.5 font-bold whitespace-nowrap">เซลส์ผู้ดูแล</th>
+                            <th className="px-3 py-2.5 font-bold whitespace-nowrap text-right">ราคา / ค่าเช่า</th>
+                            {showTdColumn && (
+                              <th className="px-3 py-2.5 font-bold whitespace-nowrap text-right text-blue-700">ราคา ทด.</th>
+                            )}
+                            <th className="px-3 py-2.5 font-bold whitespace-nowrap">วันที่</th>
+                            <th className="px-3 py-2.5 font-bold whitespace-nowrap text-center">สถานะ</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-100">
+                          {filtered.map((item: any, idx: number) => {
+                            const toneCls =
+                              item.statusTone === 'emerald' ? 'bg-emerald-100 text-emerald-800 border-emerald-200' :
+                              item.statusTone === 'amber' ? 'bg-amber-100 text-amber-800 border-amber-200' :
+                              item.statusTone === 'teal' ? 'bg-teal-100 text-teal-800 border-teal-200' :
+                              item.statusTone === 'cyan' ? 'bg-cyan-100 text-cyan-800 border-cyan-200' :
+                              'bg-slate-100 text-slate-700 border-slate-200';
+                            return (
+                              <tr key={item.key || item.plotId || idx} className="hover:bg-slate-50/80 transition-colors">
+                                <td className="px-3 py-2.5 text-gray-400 text-xs font-mono text-center">{idx + 1}</td>
+                                <td className="px-3 py-2.5 whitespace-nowrap">
+                                  <div className="font-bold text-gray-900 text-xs">
+                                    {item.projectName} <span className="inline-block ml-1 px-1.5 py-0.5 bg-slate-100 rounded text-slate-800">แปลง {item.plotName}</span>
                                   </div>
-                                ) : item.price > 0 ? (
-                                  <span className="text-slate-800">฿{item.price.toLocaleString()}</span>
-                                ) : (
-                                  <span className="text-slate-400">-</span>
+                                  {item.houseModel && <div className="text-[11px] text-slate-400">{item.houseModel}</div>}
+                                </td>
+                                <td className="px-3 py-2.5 font-bold text-gray-800 text-xs max-w-[240px] leading-snug">{item.customerName}</td>
+                                <td className="px-3 py-2.5 text-gray-600 text-xs font-mono whitespace-nowrap">{item.phone}</td>
+                                <td className="px-3 py-2.5 text-gray-600 text-xs whitespace-nowrap">{item.agentName}</td>
+                                <td className="px-3 py-2.5 text-right whitespace-nowrap text-xs font-bold">
+                                  {item.monthlyRent > 0 ? (
+                                    <div>
+                                      <div className="text-teal-700">฿{item.monthlyRent.toLocaleString()}/ด.</div>
+                                      {item.price > 0 && <div className="text-[10px] text-slate-400">บ้าน ฿{item.price.toLocaleString()}</div>}
+                                    </div>
+                                  ) : item.price > 0 ? (
+                                    <span className="text-slate-800">฿{item.price.toLocaleString()}</span>
+                                  ) : (
+                                    <span className="text-slate-400">-</span>
+                                  )}
+                                </td>
+                                {showTdColumn && (
+                                  <td className="px-3 py-2.5 text-right whitespace-nowrap text-xs font-bold">
+                                    {item.landOfficePrice > 0 ? (
+                                      <span className="text-blue-700">฿{item.landOfficePrice.toLocaleString('th-TH')}</span>
+                                    ) : (
+                                      <span className="text-slate-300 font-medium">-</span>
+                                    )}
+                                  </td>
                                 )}
+                                <td className="px-3 py-2.5 text-gray-600 text-xs whitespace-nowrap font-medium">
+                                  {item.dateValue && item.dateValue !== '-' ? (
+                                    <span>{item.dateLabel ? `${item.dateLabel}: ` : ''}{item.dateValue}</span>
+                                  ) : '-'}
+                                </td>
+                                <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                                  <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${toneCls}`}>
+                                    {item.statusLabel}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                        {showTdColumn && (
+                          <tfoot
+                            data-testid="plots-drilldown-totals-footer"
+                            className="bg-slate-50 border-t-2 border-slate-200 sticky bottom-0 z-10 text-xs"
+                          >
+                            <tr>
+                              <td colSpan={5} className="px-3 py-3 font-black text-slate-700 text-right">
+                                รวมทั้งหมด ({filtered.length} หลัง • ระบุราคา ทด. แล้ว {tdEnteredCount} หลัง)
                               </td>
-                              <td className="px-3 py-2.5 text-gray-600 text-xs whitespace-nowrap font-medium">
-                                {item.dateValue && item.dateValue !== '-' ? (
-                                  <span>{item.dateLabel ? `${item.dateLabel}: ` : ''}{item.dateValue}</span>
-                                ) : '-'}
+                              <td className="px-3 py-3 text-right font-black text-emerald-700 whitespace-nowrap">
+                                ฿{totalSalePrice.toLocaleString('th-TH')}
                               </td>
-                              <td className="px-3 py-2.5 text-center whitespace-nowrap">
-                                <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${toneCls}`}>
-                                  {item.statusLabel}
-                                </span>
+                              <td className="px-3 py-3 text-right font-black text-blue-700 whitespace-nowrap">
+                                {totalLandOfficePrice > 0 ? `฿${totalLandOfficePrice.toLocaleString('th-TH')}` : '-'}
                               </td>
+                              <td colSpan={2} className="px-3 py-3" />
                             </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
+                          </tfoot>
+                        )}
+                      </table>
+                    </div>
                   );
                 }
 

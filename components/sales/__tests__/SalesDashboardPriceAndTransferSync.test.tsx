@@ -267,4 +267,103 @@ describe('SalesDashboard and WaitingForTransferDetails Price & Transfer Sync', (
       expect(modal.getAllByText('ยกเลิกแล้ว').length).toBe(1);
     });
   });
+
+  it('shows sales-entered ราคา ทด. column and dynamic sale/TD totals in โอนสำเร็จ + รอโอน drilldown modal', async () => {
+    const { fetchSalesWithoutLimit } = await import('@/lib/sales/fetchWithoutLimit');
+    vi.mocked(fetchSalesWithoutLimit).mockImplementation(async (table: string) => {
+      if (table === 'plots') {
+        return [
+          {
+            id: 'plot-td-1',
+            plot_name: '10',
+            selling_price: 3900000,
+            land_appraisal_price: 4500000, // catalog appraisal must NOT leak when Sales has not entered TD
+            project_name: 'ไอลิน6',
+            sale_status: 'transferred',
+          },
+          {
+            id: 'plot-td-2',
+            plot_name: '11',
+            selling_price: 3200000,
+            land_appraisal_price: 3500000,
+            project_name: 'ไอลิน6',
+            sale_status: 'reserved',
+          },
+        ];
+      }
+      if (table === 'leads') {
+        return [
+          {
+            id: 'lead-td-1',
+            customer_name: 'คุณลูกค้า ใส่ทดแล้ว',
+            project_name: 'ไอลิน6',
+            status: 'Transferred',
+            booking_date: '2026-10-01T05:00:00+00:00',
+            transferred_date: '2026-11-15T05:00:00+00:00',
+            interested_plot_id: 'plot-td-1',
+            interested_plot_name: '10',
+            notes: '• ราคาขายสุทธิ: ฿3,784,000 บาท\n• ราคา ทด.13: ฿4,040,000 บาท',
+          },
+          {
+            id: 'lead-td-2',
+            customer_name: 'คุณลูกค้า ยังไม่ใส่ทด',
+            project_name: 'ไอลิน6',
+            status: 'Reserved',
+            booking_date: '2026-10-10T05:00:00+00:00',
+            interested_plot_id: 'plot-td-2',
+            interested_plot_name: '11',
+            notes: '• ราคาขายสุทธิ: ฿3,100,000 บาท',
+          },
+        ];
+      }
+      if (table === 'sales') {
+        return [
+          {
+            id: 'sale-td-1',
+            lead_id: 'lead-td-1',
+            plot_id: 'plot-td-1',
+            sale_price: 3784000,
+            land_office_price: 4040000,
+            contract_status: 'Transferred',
+            crm_stage: 'transferred',
+            booked_at: '2026-10-01T05:00:00+00:00',
+            transferred_at: '2026-11-15T05:00:00+00:00',
+          },
+          {
+            id: 'sale-td-2',
+            lead_id: 'lead-td-2',
+            plot_id: 'plot-td-2',
+            sale_price: 3100000,
+            land_office_price: null,
+            contract_status: 'Reserved',
+            crm_stage: 'booked',
+            booked_at: '2026-10-10T05:00:00+00:00',
+            transferred_at: null,
+          },
+        ];
+      }
+      return [];
+    });
+
+    render(<SalesDashboardExcelStyle isActive={true} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Monthly Sale Report/)).toBeInTheDocument();
+    });
+
+    const drilldownButtons = await screen.findAllByRole('button', { name: /โอนสำเร็จ \+ รอโอน/ });
+    fireEvent.click(drilldownButtons[0]);
+
+    const headerSummary = await screen.findByTestId('plots-drilldown-totals-header');
+    const footerSummary = screen.getByTestId('plots-drilldown-totals-footer');
+
+    // Header & footer must sum sale_price (3,784,000 + 3,100,000 = 6,884,000)
+    // and ONLY sales-entered land_office_price (4,040,000, NOT catalog 3,500,000)
+    expect(headerSummary.textContent).toContain('6,884,000');
+    expect(headerSummary.textContent).toContain('4,040,000');
+    expect(headerSummary.textContent).toContain('ระบุราคา ทด. แล้ว 1/2 หลัง');
+    expect(footerSummary.textContent).toContain('6,884,000');
+    expect(footerSummary.textContent).toContain('4,040,000');
+    expect(screen.getByRole('columnheader', { name: 'ราคา ทด.' })).toBeInTheDocument();
+  });
 });

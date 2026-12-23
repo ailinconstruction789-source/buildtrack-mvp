@@ -134,7 +134,7 @@ describe('SalesDashboardExcelStyle - Year Scoped Metrics', () => {
 
     // Red Box 1: KPI Badge should show 2026 sales (4,000,000 transferred + 2,500,000 waiting = 6,500,000, 2 units)
     // and NOT 3,000,000 from 2024
-    expect(screen.getByText(/ยอดขายรวม \(โอน \+ จอง\) ปี 2026/)).toBeInTheDocument();
+    expect(screen.getByText(/ยอดขายรวม \(โอน \+ รอโอน\) ปี 2026/)).toBeInTheDocument();
     expect(screen.getByText('2 หลัง')).toBeInTheDocument();
     expect(screen.getByText('฿6,500,000')).toBeInTheDocument();
 
@@ -167,7 +167,7 @@ describe('SalesDashboardExcelStyle - Year Scoped Metrics', () => {
     await screen.findByText(/Monthly Sale Report 2024/);
 
     // Red Box 1: KPI Badge should now show 2024 sales (3,000,000 transferred = 3,000,000, 1 unit)
-    expect(screen.getByText(/ยอดขายรวม \(โอน \+ จอง\) ปี 2024/)).toBeInTheDocument();
+    expect(screen.getByText(/ยอดขายรวม \(โอน \+ รอโอน\) ปี 2024/)).toBeInTheDocument();
     expect(screen.getAllByText(/1\s*หลัง/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('฿3,000,000').length).toBeGreaterThanOrEqual(1);
 

@@ -90,8 +90,8 @@ BEGIN
     v_target_stage := lower(btrim(p_crm_stage));
     IF v_target_stage NOT IN (
       'booked', 'contracted', 'downpayment', 'document_prep',
-      'loan_submitted', 'loan_rejected', 'transfer_pending',
-      'transferred', 'handover'
+      'loan_submitted', 'loan_rejected', 'loan_approved',
+      'transfer_pending', 'transferred', 'handover'
     ) THEN
       RAISE EXCEPTION 'CRM_DEAL_STATUS_INVALID_STAGE';
     END IF;
