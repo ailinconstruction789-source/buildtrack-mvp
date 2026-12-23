@@ -248,11 +248,29 @@ export default function WaitingForTransferDetails({ plots, carriedOverPlots = EM
 
   // Helper: check if plot is rental
   const isRentalPlot = (plot: any) => Boolean(
+    plot.isRentalPlotFlag ||
     plot.current_tenant_name || 
     plot.rental_program || 
     plot.sale_status === 'Rented' ||
-    (plot as any).activeSale?.sale_status === 'Rented'
+    (plot as any).activeSale?.isRental ||
+    (plot as any).activeSale?.sale_status === 'Rented' ||
+    (plot as any).activeSale?.rentalProgram ||
+    (plot as any).activeSale?.rental_program ||
+    (plot.highlight_note && /เช่า:|จองเช่า:/i.test(plot.highlight_note))
   );
+
+  const isRentalContractedPlot = (plot: any) => {
+    if (typeof plot.isRentalContracted === 'boolean') return plot.isRentalContracted;
+    if (typeof (plot as any).activeSale?.isRentalContracted === 'boolean') return (plot as any).activeSale.isRentalContracted;
+    return Boolean(
+      plot.sale_status === 'Rented' ||
+      (plot as any).activeSale?.sale_status === 'Rented' ||
+      (plot as any).activeSale?.stage === 'rented' ||
+      (plot as any).activeSale?.rentalStatus === 'Active' ||
+      (plot.lease_start_date && plot.current_tenant_name) ||
+      (plot.highlight_note && /เช่า:/i.test(plot.highlight_note) && !/จองเช่า:/i.test(plot.highlight_note))
+    );
+  };
 
   // Helper: get rental monthly rate
   const getRentalRate = (plot: any) => {
@@ -312,8 +330,12 @@ export default function WaitingForTransferDetails({ plots, carriedOverPlots = EM
         return naturalCompare(nameA, nameB);
       }
       if (sortBy === 'date') {
-        const expA = customerExpectedTransferDay(transferForecastRecord(a, validRecords, canonicalMode) ?? {}) ?? '9999-99-99';
-        const expB = customerExpectedTransferDay(transferForecastRecord(b, validRecords, canonicalMode) ?? {}) ?? '9999-99-99';
+        const expA = (isRentalPlot(a) ? (a.rental_lease_start_date || a.lease_start_date || a.activeSale?.rentalStartDate) : null) ||
+          customerExpectedTransferDay(transferForecastRecord(a, validRecords, canonicalMode) ?? {}) ||
+          '9999-99-99';
+        const expB = (isRentalPlot(b) ? (b.rental_lease_start_date || b.lease_start_date || b.activeSale?.rentalStartDate) : null) ||
+          customerExpectedTransferDay(transferForecastRecord(b, validRecords, canonicalMode) ?? {}) ||
+          '9999-99-99';
         return expA.localeCompare(expB);
       }
       return 0;
@@ -341,15 +363,23 @@ export default function WaitingForTransferDetails({ plots, carriedOverPlots = EM
             }
           };
 
+          const isRental = isRentalPlot(plot);
+          const isRentalContracted = isRental && isRentalContractedPlot(plot);
+          const rentalRate = getRentalRate(plot);
+          const rawRentalStart = isRental
+            ? (plot.rental_lease_start_date || plot.lease_start_date || (plot as any).activeSale?.rentalStartDate || rawExpected || null)
+            : null;
+          const formattedRentalStart = rawRentalStart ? formatThaiDate(rawRentalStart) : 'ยังไม่ระบุ';
+
           const expectedTransfer = rawExpected ? formatThaiDate(rawExpected) : 'ยังไม่ระบุ';
           const rawActual = currentRecord?.transferDate || currentRecord?.transferredAt || (plot.sale_status === 'Transferred' ? 'โอนแล้ว' : 'ยังไม่โอน');
           const actualTransfer = rawActual && rawActual !== 'ยังไม่โอน' && rawActual !== 'โอนแล้ว' ? formatThaiDate(rawActual) : rawActual;
-          const customerName = currentRecord?.customer_name || currentRecord?.customerName || (plot as any).activeSale?.customerName || plot.customer_name;
+          const customerName = isRental
+            ? (plot.current_tenant_name || (plot as any).activeSale?.customerName || (plot as any).activeSale?.customer_name || currentRecord?.customer_name || currentRecord?.customerName || plot.customer_name)
+            : (currentRecord?.customer_name || currentRecord?.customerName || (plot as any).activeSale?.customerName || plot.customer_name);
           const displaySalePrice = Number(currentRecord?.salePrice || (plot as any).activeSale?.salePrice || plot.price || plot.selling_price || 0);
           const displayTdPrice = Number(currentRecord?.tdPrice || (currentRecord as any)?.landOfficePrice || (currentRecord as any)?.land_office_price || (currentRecord as any)?.sale?.tdPrice || (currentRecord as any)?.sale?.land_office_price || (plot as any).activeSale?.tdPrice || (plot as any).activeSale?.land_office_price || plot.appraisal || plot.land_appraisal_price || displaySalePrice);
           const progress = actualProgress[plot.id] ?? (plot.progress || 0);
-          const isRental = isRentalPlot(plot);
-          const rentalRate = getRentalRate(plot);
 
           // Plot Fresh Inspection & Promotions Data
           const freshPlotData = plotsDataMap[plot.id] || plot;
@@ -410,15 +440,19 @@ export default function WaitingForTransferDetails({ plots, carriedOverPlots = EM
                 )}
                 <div className="absolute top-0 left-0 w-full h-full bg-gradient-to-t from-slate-900/80 to-transparent"></div>
                 <div className="absolute bottom-4 left-4 right-4 text-white">
-                  {actualTransfer !== 'ยังไม่โอน' ? (
+                  {isRental ? (
+                    <>
+                      <div className={`text-sm font-bold px-2 py-1 rounded inline-block mb-2 text-white ${isRentalContracted ? 'bg-teal-500/95' : 'bg-cyan-600/95'}`}>
+                        {isRentalContracted ? 'ทำสัญญาเช่าแล้ว' : 'รอทำสัญญาเช่า'}
+                      </div>
+                      <div className="text-sm font-bold bg-teal-700/95 px-2 py-1 rounded inline-block mb-2 ml-1.5 text-white shadow-xs">
+                        🏷️ บ้านเช่า
+                      </div>
+                    </>
+                  ) : actualTransfer !== 'ยังไม่โอน' ? (
                     <div className="text-sm font-bold bg-emerald-500/90 px-2 py-1 rounded inline-block mb-2 text-white">โอนสำเร็จ</div>
                   ) : (
                     <div className="text-sm font-bold bg-amber-500/90 px-2 py-1 rounded inline-block mb-2 text-white">รอโอน (สร้างเสร็จ)</div>
-                  )}
-                  {(plot.current_tenant_name || plot.rental_program || plot.sale_status === 'Rented') && (
-                    <div className="text-sm font-bold bg-teal-600/95 px-2 py-1 rounded inline-block mb-2 ml-1.5 text-white shadow-xs">
-                      🏷️ บ้านเช่า
-                    </div>
                   )}
                   <h3 className="font-black text-xl">{plot.house_types?.type_name || plot.type || 'ไม่ระบุแบบบ้าน'}</h3>
                   <div className="flex items-center gap-1.5 text-slate-200 text-sm mt-1 mb-1">
@@ -427,12 +461,12 @@ export default function WaitingForTransferDetails({ plots, carriedOverPlots = EM
                   </div>
                   {customerName && (
                     <div className="text-xs font-bold text-amber-300 mb-1 truncate">
-                      👤 ลูกค้า: {customerName}
+                      👤 {isRental ? 'ผู้เช่า' : 'ลูกค้า'}: {customerName}
                     </div>
                   )}
-                  {(plot.current_tenant_name || plot.rental_program || plot.sale_status === 'Rented') && (
+                  {isRental && (
                     <div className="text-[10px] font-black text-teal-200 bg-teal-950/80 border border-teal-500/60 px-2 py-0.5 rounded-md inline-flex items-center gap-1 mb-1.5 shadow-xs">
-                      🏷️ มีผู้เช่าอยู่{plot.current_tenant_name ? `: ${plot.current_tenant_name}` : ''}
+                      🏷️ {isRentalContracted ? 'มีผู้เช่าอยู่' : 'จองเช่า'}{customerName ? `: ${customerName}` : ''}
                     </div>
                   )}
                   {displaySalePrice > 0 && (
@@ -458,18 +492,27 @@ export default function WaitingForTransferDetails({ plots, carriedOverPlots = EM
                   <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
                     <div className="text-xs text-slate-500 font-bold mb-1 flex items-center gap-1"><Calendar size={12}/> สถานะล่าสุด</div>
                     <div className="text-sm font-bold text-slate-700 truncate flex items-center gap-1.5">
-                      <span>{currentRecord?.status || plot.sale_status || '-'}</span>
-                      {(plot.current_tenant_name || plot.rental_program || plot.sale_status === 'Rented') && (
+                      <span>{isRental ? (isRentalContracted ? 'ทำสัญญาเช่าแล้ว' : 'รอทำสัญญาเช่า') : (currentRecord?.status || plot.sale_status || '-')}</span>
+                      {isRental && (
                         <span className="text-[9px] font-black text-teal-700 bg-teal-100 border border-teal-200 px-1.5 py-0.2 rounded-md">เช่า</span>
                       )}
                     </div>
                   </div>
                   <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
-                    <div className="text-xs text-slate-500 font-bold mb-1 flex items-center gap-1"><Clock size={12}/> วันที่โอน</div>
-                    <div className="text-sm font-bold text-blue-600 truncate">
-                      <span className="text-[10px] text-slate-400 block mb-0.5">คาดการณ์: {expectedTransfer}</span>
-                      {actualTransfer !== 'ยังไม่โอน' ? actualTransfer : 'รอดำเนินการ'}
+                    <div className="text-xs text-slate-500 font-bold mb-1 flex items-center gap-1">
+                      <Clock size={12}/> {isRental ? 'วันเริ่มสัญญาเช่า' : 'วันที่โอน'}
                     </div>
+                    {isRental ? (
+                      <div className="text-sm font-bold text-teal-700 truncate">
+                        <span className="text-[10px] text-slate-400 block mb-0.5">{isRentalContracted ? 'ทำสัญญาแล้ว' : 'คาดเริ่มเช่า'}</span>
+                        {formattedRentalStart}
+                      </div>
+                    ) : (
+                      <div className="text-sm font-bold text-blue-600 truncate">
+                        <span className="text-[10px] text-slate-400 block mb-0.5">คาดการณ์: {expectedTransfer}</span>
+                        {actualTransfer !== 'ยังไม่โอน' ? actualTransfer : 'รอดำเนินการ'}
+                      </div>
+                    )}
                   </div>
                   <div className="bg-blue-50/70 p-3 rounded-xl border border-blue-100">
                     <div className="text-xs text-blue-700 font-bold mb-1 flex items-center gap-1">ราคาขาย (ตกลง)</div>

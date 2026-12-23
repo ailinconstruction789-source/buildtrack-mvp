@@ -258,6 +258,30 @@ describe('SalesDashboard Card 3 Pipeline - Sales vs Rental Separation', () => {
 
     const ytdScope = within(ytdSection);
 
+    // 0. Top total button "บ้านทั้งหมด ปี 2026" (6 = 6 มีลูกค้า + 0 ไม่มีลูกค้า) & "บ้านที่มีลูกค้า" (6)
+    const allHousesBtn = ytdScope.getByRole('button', { name: /🏘️ บ้านทั้งหมด ปี 2026/i });
+    expect(allHousesBtn.textContent).toContain('6');
+    fireEvent.click(allHousesBtn);
+    await waitFor(() => {
+      const heading = screen.getByText('บ้านทั้งหมด ปี 2026');
+      const modal = within(heading.closest('.rounded-3xl') as HTMLElement);
+      expect(modal.getByText('คุณสมชาย ใจดี')).toBeInTheDocument();
+      expect(modal.getByText('บจก.อาร์ติแฟคท์')).toBeInTheDocument();
+      expect(modal.getByText('คุณวิชัย ลูกค้าเช่า')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'ปิดหน้าต่าง' }));
+
+    const customerOccupiedBtn = ytdScope.getByRole('button', { name: /👥 บ้านที่มีลูกค้า/i });
+    expect(customerOccupiedBtn.textContent).toContain('6');
+    fireEvent.click(customerOccupiedBtn);
+    await waitFor(() => {
+      const heading = screen.getByText('บ้านที่มีลูกค้า ปี 2026');
+      const modal = within(heading.closest('.rounded-3xl') as HTMLElement);
+      expect(modal.getByText('คุณสมชาย ใจดี')).toBeInTheDocument();
+      expect(modal.getByText('คุณนภา ผู้เช่าเก่า')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'ปิดหน้าต่าง' }));
+
     // 1. Click "โอนสำเร็จ + รอโอน" -> shows the 3 waiting purchase plots
     const salesCommittedBtn = ytdScope.getByRole('button', { name: /โอนสำเร็จ \+ รอโอน/i });
     expect(salesCommittedBtn.textContent).toContain('3');
@@ -371,5 +395,39 @@ describe('SalesDashboard Card 3 Pipeline - Sales vs Rental Separation', () => {
     expect(mScope.getAllByText('แบบ A').length).toBe(2);
     expect(mScope.getAllByText('แบบ B').length).toBe(2);
     expect(mScope.getAllByText('แบบ C').length).toBe(2);
+  }, 15000);
+
+  it('includes rental plots matching TransferTrackingMatrixView for the selected month inside WaitingForTransferDetails', async () => {
+    render(<SalesDashboardExcelStyle isActive={true} />);
+
+    let waitingSection!: HTMLElement;
+    await waitFor(() => {
+      const heading = screen.getByText('รายละเอียดบ้านที่รอโอน (Waiting for Transfer)');
+      waitingSection = heading.closest('.mt-8.mb-6') as HTMLElement;
+      expect(waitingSection).toBeInTheDocument();
+    });
+
+    const wScope = within(waitingSection);
+
+    // Selected month = October 2026:
+    // - Sales (1): ไอลิน6-10 (expected_transfer_date = 2026-10-28)
+    // - Rental matching TransferTrackingMatrixView (1): โยริว-35 (lease_start_date = 2026-10-01)
+    // - Excluded rentals: ไอลิน6-44 (lease_start_date = 2026-07-01, other month) and โยริว-42 (no lease/expected date)
+    expect(wScope.getByRole('button', { name: /📌 ทั้งหมด \(2\)/ })).toBeInTheDocument();
+    expect(wScope.getByRole('button', { name: /🔑 บ้านรอโอนขาย \(1\)/ })).toBeInTheDocument();
+    expect(wScope.getByRole('button', { name: /🏷️ บ้านเช่า \(1\)/ })).toBeInTheDocument();
+
+    // Both the sales plot and the October rental plot are visible under ทั้งหมด
+    expect(wScope.getByText(/โครงการ ไอลิน6 - แปลง 10/)).toBeInTheDocument();
+    expect(wScope.getByText(/โครงการ โยริว - แปลง 35/)).toBeInTheDocument();
+    expect(wScope.getAllByText(/บจก\.อาร์ติแฟคท์/).length).toBeGreaterThanOrEqual(1);
+    expect(wScope.getByText(/1 ต\.ค\. 2569/)).toBeInTheDocument();
+    expect(wScope.queryByText(/โครงการ ไอลิน6 - แปลง 44/)).toBeNull();
+    expect(wScope.queryByText(/โครงการ โยริว - แปลง 42/)).toBeNull();
+
+    // Switch to 🏷️ บ้านเช่า tab -> shows only โยริว-35
+    fireEvent.click(wScope.getByRole('button', { name: /🏷️ บ้านเช่า \(1\)/ }));
+    expect(wScope.getByText(/โครงการ โยริว - แปลง 35/)).toBeInTheDocument();
+    expect(wScope.queryByText(/โครงการ ไอลิน6 - แปลง 10/)).toBeNull();
   }, 15000);
 });

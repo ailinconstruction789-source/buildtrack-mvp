@@ -228,4 +228,56 @@ describe('WaitingForTransferDetails component', () => {
     // 2026-09-24 -> 24 ก.ย. 2569
     expect(screen.getByText(/คาดการณ์: 24 ก\.ย\. 2569/)).toBeInTheDocument();
   });
+
+  it('renders contracted and pending rental plots with lease start date, tenant name, and rental tab counts', async () => {
+    const contractedRentalPlot = {
+      id: 'plot-ailin3-65',
+      plot_name: '65',
+      project_name: 'ไอลิน 3',
+      selling_price: 2990000,
+      progress: 100,
+      sale_status: 'Rented',
+      isRentalPlotFlag: true,
+      isRentalContracted: true,
+      rental_lease_start_date: '2026-12-05',
+      current_tenant_name: 'Nathan Alexander Tomlinson',
+      monthly_rent: 18000,
+      house_types: { type_name: 'มากเศรษฐทรัพย์' },
+    };
+
+    const pendingRentalPlot = {
+      id: 'plot-ailin3-70',
+      plot_name: '70',
+      project_name: 'ไอลิน 3',
+      selling_price: 2990000,
+      progress: 100,
+      sale_status: 'Reserved',
+      isRentalPlotFlag: true,
+      isRentalContracted: false,
+      rental_lease_start_date: '2026-12-20',
+      current_tenant_name: 'คุณสมใจ จองเช่า',
+      monthly_rent: 15000,
+      house_types: { type_name: 'มากเศรษฐทรัพย์' },
+    };
+
+    await act(async () => {
+      render(
+        <WaitingForTransferDetails
+          plots={[samplePlot, contractedRentalPlot, pendingRentalPlot]}
+          carriedOverPlots={[]}
+          validRecords={sampleRecords}
+        />
+      );
+    });
+
+    expect(screen.getByRole('button', { name: /📌 ทั้งหมด \(3\)/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /🔑 บ้านรอโอนขาย \(1\)/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /🏷️ บ้านเช่า \(2\)/ })).toBeInTheDocument();
+    expect(screen.getAllByText('ทำสัญญาเช่าแล้ว').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('รอทำสัญญาเช่า').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('5 ธ.ค. 2569')).toBeInTheDocument();
+    expect(screen.getByText('20 ธ.ค. 2569')).toBeInTheDocument();
+    expect(screen.getByText('฿18,000/ด.')).toBeInTheDocument();
+    expect(screen.getByText('฿15,000/ด.')).toBeInTheDocument();
+  });
 });
