@@ -366,4 +366,100 @@ describe('SalesDashboard and WaitingForTransferDetails Price & Transfer Sync', (
     expect(footerSummary.textContent).toContain('4,040,000');
     expect(screen.getByRole('columnheader', { name: 'ราคา ทด.' })).toBeInTheDocument();
   });
+
+  it('shows วันที่จอง column before วันที่ยกเลิก, badges cross-year cancellations, and filters cross-year items in cancellation modal', async () => {
+    const { fetchSalesWithoutLimit } = await import('@/lib/sales/fetchWithoutLimit');
+    vi.mocked(fetchSalesWithoutLimit).mockImplementation(async (table: string) => {
+      if (table === 'plots') {
+        return [
+          { id: 'plot-cx-1', plot_name: '11', project_name: 'ไอลิน 4', selling_price: 3000000, sale_status: 'ready_for_sale' },
+          { id: 'plot-cx-2', plot_name: '12', project_name: 'ไอลิน 4', selling_price: 3200000, sale_status: 'ready_for_sale' },
+        ];
+      }
+      if (table === 'leads') {
+        return [
+          {
+            id: 'lead-cx-same',
+            customer_name: 'คุณจองปีนี้ยกเลิกปีนี้',
+            project_name: 'ไอลิน 4',
+            interested_plot_id: 'plot-cx-1',
+            interested_plot_name: '11',
+            status: 'Cancelled',
+            booking_date: '2026-03-10',
+            notes: 'ยกเลิกจองวันที่ 2026-05-20',
+            lost_reason_detail: '[ยกเลิกเมื่อ: 2026-05-20]',
+          },
+          {
+            id: 'lead-cx-cross',
+            customer_name: 'คุณจองข้ามปี2025',
+            project_name: 'ไอลิน 4',
+            interested_plot_id: 'plot-cx-2',
+            interested_plot_name: '12',
+            status: 'Cancelled',
+            booking_date: '2025-11-15',
+            notes: 'ยกเลิกจองวันที่ 2026-02-10',
+            lost_reason_detail: '[ยกเลิกเมื่อ: 2026-02-10]',
+          },
+        ];
+      }
+      if (table === 'sales') {
+        return [
+          {
+            id: 'sale-cx-same',
+            lead_id: 'lead-cx-same',
+            plot_id: 'plot-cx-1',
+            sale_price: 3000000,
+            contract_status: 'Cancelled',
+            crm_stage: 'cancelled',
+            booked_at: '2026-03-10T05:00:00+00:00',
+            cancelled_at: '2026-05-20T05:00:00+00:00',
+          },
+          {
+            id: 'sale-cx-cross',
+            lead_id: 'lead-cx-cross',
+            plot_id: 'plot-cx-2',
+            sale_price: 3200000,
+            contract_status: 'Cancelled',
+            crm_stage: 'cancelled',
+            booked_at: '2025-11-15T05:00:00+00:00',
+            cancelled_at: '2026-02-10T05:00:00+00:00',
+          },
+        ];
+      }
+      return [];
+    });
+
+    render(<SalesDashboardExcelStyle isActive={true} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Monthly Sale Report/)).toBeInTheDocument();
+    });
+
+    // Card 1 shows cross-year breakdown badge under ยอดลูกค้ายกเลิกสะสม
+    expect(screen.getByText(/จองปี 2026: 1 ราย/)).toBeInTheDocument();
+    expect(screen.getByText(/🔁 ข้ามปี: 1 ราย/)).toBeInTheDocument();
+
+    // Open cancellation modal
+    fireEvent.click(screen.getByText('ยอดลูกค้ายกเลิกสะสม'));
+
+    const modalHeading = await screen.findByText(/รายชื่อลูกค้ายกเลิกสะสม ปี 2026/);
+    const modal = within(modalHeading.closest('.rounded-3xl') as HTMLElement);
+
+    // Column order: วันที่จอง must appear right before วันที่ยกเลิก
+    const headers = modal.getAllByRole('columnheader').map(h => h.textContent?.trim());
+    const bookColIdx = headers.indexOf('วันที่จอง');
+    const cancelColIdx = headers.indexOf('วันที่ยกเลิก');
+    expect(bookColIdx).toBeGreaterThan(-1);
+    expect(cancelColIdx).toBe(bookColIdx + 1);
+
+    // Both rows visible with booking date + cancel date + cross-year badge
+    expect(modal.getByText('2025-11-15')).toBeInTheDocument();
+    expect(modal.getByText('2026-02-10')).toBeInTheDocument();
+    expect(modal.getAllByText(/ยกเลิกข้ามปี \(จองปี 2025\)/).length).toBeGreaterThanOrEqual(1);
+
+    // Filter to cross-year cancellations only
+    fireEvent.click(modal.getByRole('button', { name: /🔁 ยกเลิกข้ามปี \/ จองปีก่อน \(1\)/ }));
+    expect(modal.getByText('คุณจองข้ามปี2025')).toBeInTheDocument();
+    expect(modal.queryByText('คุณจองปีนี้ยกเลิกปีนี้')).toBeNull();
+  });
 });

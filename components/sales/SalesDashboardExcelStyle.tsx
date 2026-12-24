@@ -1702,11 +1702,26 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
         }
       }
 
+      const bookYear = r.bookDate ? String(r.bookDate).slice(0, 4) : '';
+      const cancelYear = r.cancelDate ? String(r.cancelDate).slice(0, 4) : '';
+      const isCrossYearCancel = Boolean(
+        isCancelledRow && cancelYear && (!bookYear || bookYear < cancelYear)
+      );
+      const cancelOriginKey: 'same_year' | 'cross_year' = isCrossYearCancel ? 'cross_year' : 'same_year';
+      const cancelOriginLabel = isCrossYearCancel
+        ? (bookYear ? `ยกเลิกข้ามปี (จองปี ${bookYear})` : 'ยกเลิกข้ามปี (ไม่ระบุวันจอง)')
+        : (bookYear ? `จองปี ${bookYear}` : '');
+
       return {
         key: `${isCancel ? 'cancel' : 'book'}:${r.saleId || r.id || r.customerId}:${r.plot_id || ''}`,
         saleId: r.isSyntheticLead ? null : normalizeUuid(r.saleId || r.id),
         leadId: normalizeUuid(r.leadId || r.lead_id || r.customerId),
         bookDate: r.bookDate || '',
+        bookYear,
+        cancelYear,
+        isCrossYearCancel,
+        cancelOriginKey,
+        cancelOriginLabel,
         dateValue: isCancel ? (r.cancelDate || '-') : (r.bookDate || '-'),
         customerName: r.customer_name || r.customerName || 'ลูกค้าไม่ระบุชื่อ',
         phone: r.phone || '-',
@@ -1731,11 +1746,15 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
     const bookedAccBuyItems = bookedAcc.filter((r: any) => !r.isRental).map((r: any) => toBookingDrilldownItem(r, false));
     const bookedAccRentItems = bookedAcc.filter((r: any) => r.isRental).map((r: any) => toBookingDrilldownItem(r, false));
     const cancelAccItems = cancelAcc.map((r: any) => toBookingDrilldownItem(r, true));
+    const cancelAccCrossYearCount = cancelAccItems.filter((i: any) => i.isCrossYearCancel).length;
+    const cancelAccSameYearCount = cancelAccItems.length - cancelAccCrossYearCount;
 
     const bookedMonthItems = bookedMonth.map((r: any) => toBookingDrilldownItem(r, false));
     const bookedMonthBuyItems = bookedMonth.filter((r: any) => !r.isRental).map((r: any) => toBookingDrilldownItem(r, false));
     const bookedMonthRentItems = bookedMonth.filter((r: any) => r.isRental).map((r: any) => toBookingDrilldownItem(r, false));
     const cancelMonthItems = cancelMonth.map((r: any) => toBookingDrilldownItem(r, true));
+    const cancelMonthCrossYearCount = cancelMonthItems.filter((i: any) => i.isCrossYearCancel).length;
+    const cancelMonthSameYearCount = cancelMonthItems.length - cancelMonthCrossYearCount;
     const transferMonthItems = transferMonth.map((r: any) => {
       const plotObj = r.plot || {
         id: r.plot_id,
@@ -2221,10 +2240,14 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
       bookedAccBuyItems,
       bookedAccRentItems,
       cancelAccItems,
+      cancelAccCrossYearCount,
+      cancelAccSameYearCount,
       bookedMonthItems,
       bookedMonthBuyItems,
       bookedMonthRentItems,
       cancelMonthItems,
+      cancelMonthCrossYearCount,
+      cancelMonthSameYearCount,
       transferMonthItems,
       ytdTransferredItems,
       ytdWaitingItems,
@@ -2561,21 +2584,33 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
               </div>
             </div>
             <div
-              className="flex justify-between items-center bg-red-50 hover:bg-red-100/80 p-3 -mx-3 rounded-lg border border-red-100 cursor-pointer transition-colors group"
+              className="bg-red-50 hover:bg-red-100/80 p-3 -mx-3 rounded-lg border border-red-100 cursor-pointer transition-colors group"
               onClick={() => setDrilldownModal({
                 isOpen: true,
                 title: `รายชื่อลูกค้ายกเลิกสะสม ปี ${selectedYear}`,
-                subtitle: `ยอดลูกค้ายกเลิกสะสมทั้งหมด ${metrics.cancelAcc.length} ราย`,
+                subtitle: metrics.cancelAccCrossYearCount > 0
+                  ? `ยอดลูกค้ายกเลิกสะสมทั้งหมด ${metrics.cancelAcc.length} ราย (จองปี ${selectedYear}: ${metrics.cancelAccSameYearCount} ราย • ยกเลิกข้ามปี/จองปีก่อน: ${metrics.cancelAccCrossYearCount} ราย)`
+                  : `ยอดลูกค้ายกเลิกสะสมทั้งหมด ${metrics.cancelAcc.length} ราย`,
                 type: 'cancellations',
                 items: metrics.cancelAccItems || []
               })}
               title="คลิกเพื่อดูรายชื่อลูกค้ายกเลิกสะสม"
             >
-              <span className="font-bold text-red-600 text-sm">ยอดลูกค้ายกเลิกสะสม</span>
-              <span className="inline-flex items-center gap-1.5">
-                <Eye className="w-3.5 h-3.5 text-red-400 group-hover:text-red-600" />
-                <span className="text-2xl font-black text-red-600 underline decoration-red-200 decoration-2 underline-offset-4">{metrics.cancelAcc.length}</span>
-              </span>
+              <div className="flex justify-between items-center">
+                <span className="font-bold text-red-600 text-sm">ยอดลูกค้ายกเลิกสะสม</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <Eye className="w-3.5 h-3.5 text-red-400 group-hover:text-red-600" />
+                  <span className="text-2xl font-black text-red-600 underline decoration-red-200 decoration-2 underline-offset-4">{metrics.cancelAcc.length}</span>
+                </span>
+              </div>
+              {metrics.cancelAccCrossYearCount > 0 && (
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold text-red-700/80">
+                  <span>จองปี {selectedYear}: {metrics.cancelAccSameYearCount} ราย</span>
+                  <span className="bg-amber-100/90 text-amber-900 border border-amber-200 px-1.5 py-0.5 rounded-md font-bold">
+                    🔁 ข้ามปี: {metrics.cancelAccCrossYearCount} ราย
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* โซนสรุปสถานะบ้าน & พอร์ตเช่า (กดดูรายการได้ทุกตัวเลข) */}
@@ -3081,7 +3116,9 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                 onClick={() => setDrilldownModal({
                   isOpen: true,
                   title: `รายชื่อลูกค้ายกเลิก ประจำเดือน ${selectedMonth}/${selectedYear}`,
-                  subtitle: `ยอดยกเลิกทั้งหมด ${metrics.cancelMonth.length} ราย`,
+                  subtitle: metrics.cancelMonthCrossYearCount > 0
+                    ? `ยอดยกเลิกทั้งหมด ${metrics.cancelMonth.length} ราย (จองปี ${selectedYear}: ${metrics.cancelMonthSameYearCount} ราย • ยกเลิกข้ามปี/จองปีก่อน: ${metrics.cancelMonthCrossYearCount} ราย)`
+                    : `ยอดยกเลิกทั้งหมด ${metrics.cancelMonth.length} ราย`,
                   type: 'cancellations',
                   items: metrics.cancelMonthItems || []
                 })}
@@ -4631,8 +4668,42 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                 ].filter(p => p.show);
 
                 return (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {pills.map(p => (
+                        <button
+                          key={p.key}
+                          type="button"
+                          onClick={() => setModalOutcomeFilter(p.key)}
+                          className={`px-2.5 py-1 rounded-full text-xs font-bold border transition-colors cursor-pointer ${
+                            modalOutcomeFilter === p.key ? p.activeCls : p.idleCls
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                    {metrics.cancelAccCrossYearCount > 0 && drilldownModal.title.includes('รายชื่อลูกค้าจองสะสม') && (
+                      <div className="text-[11px] font-semibold text-amber-800 bg-amber-50/80 border border-amber-200/80 rounded-xl px-3 py-1.5">
+                        หมายเหตุ: ตารางนี้แสดงเฉพาะลูกค้าที่ <span className="font-black">จองในปี {selectedYear}</span> เท่านั้น — ยังมีลูกค้าที่จองปีก่อนและมายกเลิกในปี {selectedYear} อีก <span className="font-black">{metrics.cancelAccCrossYearCount} ราย</span> ในช่อง &ldquo;ยอดลูกค้ายกเลิกสะสม&rdquo;
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {drilldownModal.type === 'cancellations' && (() => {
+                const items = drilldownModal.items || [];
+                const sameYearCount = items.filter((i: any) => !i.isCrossYearCancel).length;
+                const crossYearCount = items.filter((i: any) => i.isCrossYearCancel).length;
+                const cancelPills = [
+                  { key: 'all', label: `ทั้งหมด (${items.length})`, activeCls: 'bg-slate-800 text-white border-slate-800', idleCls: 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100' },
+                  { key: 'same_year', label: `📅 จองและยกเลิกปีเดียวกัน (${sameYearCount})`, activeCls: 'bg-rose-600 text-white border-rose-600', idleCls: 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100' },
+                  { key: 'cross_year', label: `🔁 ยกเลิกข้ามปี / จองปีก่อน (${crossYearCount})`, activeCls: 'bg-amber-600 text-white border-amber-600', idleCls: 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100' },
+                ];
+                return (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {pills.map(p => (
+                    {cancelPills.map(p => (
                       <button
                         key={p.key}
                         type="button"
@@ -4657,6 +4728,9 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                   if (drilldownModal.type === 'bookings' && modalOutcomeFilter !== 'all' && item.outcomeKey !== modalOutcomeFilter) {
                     return false;
                   }
+                  if (drilldownModal.type === 'cancellations' && modalOutcomeFilter !== 'all' && item.cancelOriginKey !== modalOutcomeFilter) {
+                    return false;
+                  }
                   if (!term) return true;
                   const cName = (item.customerName || item.customer_name || '').toLowerCase();
                   const phone = (item.phone || '').toLowerCase();
@@ -4666,7 +4740,10 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                   const statusTxt = (item.outcomeLabel || item.statusLabel || item.status || '').toLowerCase();
                   const dealTxt = (item.dealTypeLabel || '').toLowerCase();
                   const progTxt = (item.programLabel || '').toLowerCase();
-                  return cName.includes(term) || phone.includes(term) || proj.includes(term) || plot.includes(term) || agent.includes(term) || statusTxt.includes(term) || dealTxt.includes(term) || progTxt.includes(term);
+                  const cancelOriginTxt = (item.cancelOriginLabel || '').toLowerCase();
+                  const bookDateTxt = (item.bookDate || '').toLowerCase();
+                  const dateTxt = (item.dateValue || '').toLowerCase();
+                  return cName.includes(term) || phone.includes(term) || proj.includes(term) || plot.includes(term) || agent.includes(term) || statusTxt.includes(term) || dealTxt.includes(term) || progTxt.includes(term) || cancelOriginTxt.includes(term) || bookDateTxt.includes(term) || dateTxt.includes(term);
                 });
 
                 if (filtered.length === 0) {
@@ -4813,12 +4890,16 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                 }
 
                 if (drilldownModal.type === 'bookings' || drilldownModal.type === 'cancellations') {
+                  const isCancelModal = drilldownModal.type === 'cancellations';
                   return (
                     <table className="w-full text-sm text-left">
                       <thead className="bg-slate-50 text-slate-600 text-xs uppercase sticky top-0 z-10 border-b border-gray-200">
                         <tr>
                           <th className="px-3 py-2.5 font-bold whitespace-nowrap w-12 text-center">ลำดับ</th>
-                          <th className="px-3 py-2.5 font-bold whitespace-nowrap">{drilldownModal.type === 'cancellations' ? 'วันที่ยกเลิก' : 'วันที่จอง'}</th>
+                          <th className="px-3 py-2.5 font-bold whitespace-nowrap">วันที่จอง</th>
+                          {isCancelModal && (
+                            <th className="px-3 py-2.5 font-bold whitespace-nowrap text-rose-700">วันที่ยกเลิก</th>
+                          )}
                           <th className="px-3 py-2.5 font-bold whitespace-nowrap">ชื่อลูกค้า</th>
                           <th className="px-3 py-2.5 font-bold whitespace-nowrap">เบอร์โทร</th>
                           <th className="px-3 py-2.5 font-bold whitespace-nowrap">โครงการ / แปลง</th>
@@ -4837,38 +4918,42 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                             item.outcomeTone === 'rose' ? 'bg-rose-100 text-rose-700 border-rose-200' :
                             'bg-slate-100 text-slate-700 border-slate-200';
                           return (
-                            <tr key={item.key || idx} className="hover:bg-slate-50/80 transition-colors">
+                            <tr
+                              key={item.key || idx}
+                              className={`transition-colors ${
+                                isCancelModal && item.isCrossYearCancel
+                                  ? 'bg-amber-50/40 hover:bg-amber-50/80'
+                                  : 'hover:bg-slate-50/80'
+                              }`}
+                            >
                               <td className="px-3 py-2.5 text-gray-400 text-xs font-mono text-center">{idx + 1}</td>
                               <td className="px-3 py-2.5 text-gray-600 whitespace-nowrap text-xs font-medium">
-                                {drilldownModal.type === 'bookings' ? (
-                                  isAdmin && (item.saleId || item.leadId) ? (
+                                <div className="flex flex-col gap-1">
+                                  {isAdmin && (item.saleId || item.leadId) ? (
                                     <AdminBookingDateControl
                                       value={item.bookDate || ''}
                                       ariaLabel={`วันที่จองของ ${item.customerName}`}
                                       saving={savingBookingKeys.includes(item.key)}
+                                      compact={isCancelModal}
                                       onSave={(newDate) => handleAdminUpdateBookingDate(item, newDate)}
                                     />
                                   ) : (
-                                    item.dateValue || '-'
-                                  )
-                                ) : (
-                                  <div className="flex flex-col gap-1">
-                                    <span>{item.dateValue || '-'}</span>
-                                    {isAdmin && (item.saleId || item.leadId) && (
-                                      <div className="inline-flex items-center gap-1">
-                                        <span className="text-[10px] font-bold text-indigo-700">จอง:</span>
-                                        <AdminBookingDateControl
-                                          value={item.bookDate || ''}
-                                          ariaLabel={`วันที่จองของ ${item.customerName}`}
-                                          saving={savingBookingKeys.includes(item.key)}
-                                          compact
-                                          onSave={(newDate) => handleAdminUpdateBookingDate(item, newDate)}
-                                        />
-                                      </div>
-                                    )}
-                                  </div>
-                                )}
+                                    <span className={!item.bookDate ? 'text-slate-400 italic' : ''}>
+                                      {item.bookDate || (isCancelModal ? 'ไม่ระบุวันจอง' : item.dateValue || '-')}
+                                    </span>
+                                  )}
+                                  {isCancelModal && item.isCrossYearCancel && (
+                                    <span className="inline-flex items-center gap-1 w-fit text-[10px] font-black px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300">
+                                      🔁 {item.cancelOriginLabel}
+                                    </span>
+                                  )}
+                                </div>
                               </td>
+                              {isCancelModal && (
+                                <td className="px-3 py-2.5 text-rose-700 whitespace-nowrap text-xs font-bold">
+                                  {item.dateValue || '-'}
+                                </td>
+                              )}
                               <td className="px-3 py-2.5 font-bold text-gray-900 text-xs max-w-[240px] leading-snug">{item.customerName}</td>
                               <td className="px-3 py-2.5 text-gray-600 text-xs font-mono whitespace-nowrap">{item.phone}</td>
                               <td className="px-3 py-2.5 text-gray-700 whitespace-nowrap text-xs font-medium">
@@ -4887,11 +4972,15 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                                   <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${outcomeCls}`}>
                                     {item.outcomeLabel || item.statusLabel}
                                   </span>
-                                  {item.outcomeDate && (
+                                  {isCancelModal && item.isCrossYearCancel ? (
+                                    <span className="text-[10px] text-amber-800 font-bold">
+                                      {item.cancelOriginLabel}
+                                    </span>
+                                  ) : item.outcomeDate ? (
                                     <span className="text-[10px] text-slate-500 font-medium">
                                       {item.outcomeDateLabel ? `${item.outcomeDateLabel}: ` : ''}{item.outcomeDate}
                                     </span>
-                                  )}
+                                  ) : null}
                                 </div>
                               </td>
                             </tr>

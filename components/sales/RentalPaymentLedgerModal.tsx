@@ -24,7 +24,10 @@ import {
   AlertTriangle,
   Printer,
   Smartphone,
-  Wrench
+  Wrench,
+  Image as ImageIcon,
+  Trash2,
+  Loader2
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { 
@@ -96,7 +99,12 @@ export default function RentalPaymentLedgerModal({
   const [payMethod, setPayMethod] = useState<'transfer' | 'cash' | 'credit_card' | 'other'>('transfer');
   const [payNotes, setPayNotes] = useState<string>('');
   const [slipUrl, setSlipUrl] = useState<string>('');
-  const [viewingSlipUrl, setViewingSlipUrl] = useState<string | null>(null);
+  const [uploadingSlip, setUploadingSlip] = useState(false);
+  const [slipUploadError, setSlipUploadError] = useState<string | null>(null);
+  const [slipWarningBanner, setSlipWarningBanner] = useState<string | null>(null);
+  const [autoOpenReceipt, setAutoOpenReceipt] = useState<boolean>(true);
+  const [viewingSlip, setViewingSlip] = useState<{ url: string; isCash: boolean } | null>(null);
+  const slipFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Contract-specific history must never merge another tenancy on the same plot.
   const fetchData = useCallback(async () => {
@@ -151,7 +159,10 @@ export default function RentalPaymentLedgerModal({
     setUnlinkedPayments([]);
     setPaymentDialog({ isOpen: false, period: null });
     setReceiptModalData(null);
-    setViewingSlipUrl(null);
+    setViewingSlip(null);
+    setSlipWarningBanner(null);
+    setSlipUploadError(null);
+    setUploadingSlip(false);
     if (isOpen) void fetchData();
     return () => { ++loadVersion.current; };
   }, [isOpen, fetchData]);
@@ -161,9 +172,135 @@ export default function RentalPaymentLedgerModal({
     return calculateRentalPaymentSummary(payments);
   }, [payments]);
 
+  const missingSlipPaidCount = useMemo(
+    () => payments.filter(p => p.payment_status === 'Paid' && !p.slip_url).length,
+    [payments]
+  );
+
   if (!isOpen) return null;
 
   const currentProgram = contract ? RENTAL_PROGRAM_DETAILS[contract.program_type] : null;
+
+  const compressSlipImage = (file: File): Promise<File> => {
+    return new Promise((resolve) => {
+      // Keep small crisp slips (<= 300KB) untouched; only compress large camera photos
+      if (
+        file.size <= 300 * 1024 ||
+        typeof window === 'undefined' ||
+        typeof document === 'undefined' ||
+        !file.type.startsWith('image/')
+      ) {
+        return resolve(file);
+      }
+      if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+        return resolve(file);
+      }
+      let settled = false;
+      const finish = (out: File) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(fallbackTimer);
+        resolve(out);
+      };
+      const objUrl = URL.createObjectURL(file);
+      const fallbackTimer = window.setTimeout(() => {
+        URL.revokeObjectURL(objUrl);
+        finish(file);
+      }, 3000);
+      const img = new window.Image();
+      img.onload = () => {
+        URL.revokeObjectURL(objUrl);
+        try {
+          const canvas = document.createElement('canvas');
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return finish(file);
+          const MAX_DIM = 1400;
+          let { width, height } = img;
+          if (width > MAX_DIM || height > MAX_DIM) {
+            if (width > height) {
+              height = Math.round((height * MAX_DIM) / width);
+              width = MAX_DIM;
+            } else {
+              width = Math.round((width * MAX_DIM) / height);
+              height = MAX_DIM;
+            }
+          }
+          canvas.width = width;
+          canvas.height = height;
+          ctx.drawImage(img, 0, 0, width, height);
+          const outputName = file.name.replace(/\.(heic|heif|png|webp)$/i, '.jpg');
+          canvas.toBlob(
+            (blob) => {
+              canvas.width = 0;
+              canvas.height = 0;
+              if (!blob) return finish(file);
+              try {
+                finish(new File([blob], outputName, { type: 'image/jpeg', lastModified: Date.now() }));
+              } catch {
+                finish(file);
+              }
+            },
+            'image/jpeg',
+            0.78
+          );
+        } catch {
+          finish(file);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        finish(file);
+      };
+      img.src = objUrl;
+    });
+  };
+
+  const handleSlipFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !contract || !paymentDialog.period) return;
+    if (!file.type.startsWith('image/')) {
+      setSlipUploadError('รองรับเฉพาะไฟล์รูปภาพ (.jpg, .png, .webp)');
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      setSlipUploadError('ไฟล์รูปมีขนาดใหญ่เกิน 15MB กรุณาเลือกรูปที่เล็กลง');
+      return;
+    }
+
+    const requestScope = currentScope.current;
+    setUploadingSlip(true);
+    setSlipUploadError(null);
+    try {
+      const processedFile = await compressSlipImage(file);
+      const rawExt = processedFile.name.split('.').pop()?.toLowerCase() || 'jpg';
+      const safeExt = /^[a-z0-9]{2,5}$/.test(rawExt) ? rawExt : 'jpg';
+      const safeContractId = String(contract.id || 'contract').replace(/[^a-zA-Z0-9-_]/g, '') || 'contract';
+      const filePath = `rental-slips/${safeContractId}/period-${paymentDialog.period.period_month}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${safeExt}`;
+
+      const { error: uploadError } = await supabase.storage
+        .from('task_images')
+        .upload(filePath, processedFile, { contentType: processedFile.type || 'image/jpeg', upsert: false });
+      if (uploadError) throw uploadError;
+
+      const { data: publicUrlData } = supabase.storage.from('task_images').getPublicUrl(filePath);
+      if (!publicUrlData?.publicUrl) {
+        throw new Error('ไม่สามารถสร้างลิงก์รูปภาพได้');
+      }
+      if (requestScope === currentScope.current) {
+        setSlipUrl(publicUrlData.publicUrl);
+      }
+    } catch (err) {
+      if (requestScope === currentScope.current) {
+        const msg = err instanceof Error ? err.message : (err as { message?: string })?.message || 'อัปโหลดรูปไม่สำเร็จ กรุณาลองใหม่';
+        setSlipUploadError(`อัปโหลดรูปไม่สำเร็จ: ${msg}`);
+      }
+    } finally {
+      if (requestScope === currentScope.current) {
+        setUploadingSlip(false);
+      }
+    }
+  };
 
   // Open Payment Dialog for a specific installment
   const handleOpenPaymentDialog = (period: any) => {
@@ -178,6 +315,8 @@ export default function RentalPaymentLedgerModal({
     setPayMethod(period.payment_method || 'transfer');
     setPayNotes(period.notes || '');
     setSlipUrl(period.slip_url || '');
+    setSlipUploadError(null);
+    setAutoOpenReceipt(true);
   };
 
   // Resume after an acknowledged primary payment write; do not insert it again.
@@ -255,9 +394,37 @@ export default function RentalPaymentLedgerModal({
       }
       if (requestScope !== currentScope.current) return;
       saveProgress.current = null;
+      const parsedFinalAmount = parseFloat(payAmount) || 0;
+      const isFinalPaid = parsedFinalAmount >= period.amount_due;
+      const savedWithoutSlip = parsedFinalAmount > 0 && !slipUrl.trim();
+      const savedAsCash = payMethod === 'cash';
+      const savedPeriodForReceipt: RentalPaymentRecord = {
+        ...period,
+        contract_id: contract.id,
+        amount_paid: parsedFinalAmount,
+        savings_amount: contract.program_type === 'program_b' && isFinalPaid ? contract.savings_per_month || 5000 : 0,
+        paid_date: parsedFinalAmount > 0 ? payDate + 'T12:00:00Z' : null,
+        payment_status: isFinalPaid ? 'Paid' : period.payment_status,
+        payment_method: payMethod,
+        slip_url: slipUrl.trim() || null,
+        notes: payNotes.trim() || null,
+      };
       setPaymentDialog({ isOpen: false, period: null });
+      if (savedWithoutSlip) {
+        setSlipWarningBanner(
+          savedAsCash
+            ? `บันทึกค่างวด ${period.period_label} แล้ว แต่ยังไม่มีรูปหลักฐานการรับเงินสด (กดปุ่ม "แก้ไข / สลิป" เพื่ออัปโหลดแนบภายหลังได้)`
+            : `บันทึกค่างวด ${period.period_label} แล้ว แต่ยังไม่มีสลิปการโอน (กดปุ่ม "แก้ไข / สลิป" เพื่ออัปโหลดแนบภายหลังได้)`
+        );
+      } else {
+        setSlipWarningBanner(null);
+      }
       const refreshed = await fetchData();
-      if (!refreshed) setErrorMsg('บันทึกค่างวดสำเร็จแล้ว แต่โหลดประวัติล่าสุดไม่สำเร็จ กรุณาปิดแล้วเปิดตารางใหม่ ไม่ต้องบันทึกซ้ำ');
+      if (!refreshed) {
+        setErrorMsg('บันทึกค่างวดสำเร็จแล้ว แต่โหลดประวัติล่าสุดไม่สำเร็จ กรุณาปิดแล้วเปิดตารางใหม่ ไม่ต้องบันทึกซ้ำ');
+      } else if (isFinalPaid && autoOpenReceipt) {
+        handleOpenReceipt(savedPeriodForReceipt);
+      }
       onSaved?.();
     } catch (error) {
       if (requestScope === currentScope.current) {
@@ -285,7 +452,7 @@ export default function RentalPaymentLedgerModal({
     const receiptData: RentalReceiptData = {
       receiptNo: rcNo,
       receiptType: isPaid ? 'receipt' : 'invoice',
-      issueDate: new Date().toISOString().split('T')[0],
+      issueDate: isPaid && period.paid_date ? period.paid_date.split('T')[0] : new Date().toISOString().split('T')[0],
       dueDate: period.due_date,
       projectName: contract.project_name || projectName,
       plotName: contract.plot_name || contract.plot_id,
@@ -455,6 +622,38 @@ export default function RentalPaymentLedgerModal({
             </div>
           </div>
 
+          {/* ⚠️ Missing Slip Warning Banner (Post-save or Persistent for Paid Periods without Slip) */}
+          {(slipWarningBanner || missingSlipPaidCount > 0) && (
+            <div
+              role="status"
+              className="p-3 bg-amber-50 border border-amber-300 rounded-2xl flex items-start justify-between gap-3 text-xs text-amber-950"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  {slipWarningBanner && (
+                    <div className="font-bold text-amber-950">{slipWarningBanner}</div>
+                  )}
+                  {missingSlipPaidCount > 0 && (
+                    <div className="font-semibold text-amber-800">
+                      ⚠️ มีค่างวดที่ชำระแล้วแต่ยังไม่มีสลิป/รูปรับเงินจำนวน <span className="font-black">{missingSlipPaidCount} งวด</span> — กดปุ่ม &ldquo;แก้ไข / สลิป&rdquo; เพื่ออัปโหลดแนบภายหลังได้
+                    </div>
+                  )}
+                </div>
+              </div>
+              {slipWarningBanner && (
+                <button
+                  type="button"
+                  onClick={() => setSlipWarningBanner(null)}
+                  className="text-amber-600 hover:text-amber-900 p-0.5 cursor-pointer shrink-0"
+                  aria-label="ปิดแจ้งเตือนสลิป"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+          )}
+
           {/* 📋 Monthly Installment Table */}
           <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
             <div className="px-4 py-3 bg-slate-50/80 border-b border-slate-200 flex items-center justify-between">
@@ -530,9 +729,20 @@ export default function RentalPaymentLedgerModal({
                         {/* Payment Status Badge */}
                         <td className="px-3.5 py-3">
                           {isPaid ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                              <CheckCircle2 size={11} /> ชำระแล้ว
-                            </span>
+                            <div className="flex flex-col items-start gap-1">
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                <CheckCircle2 size={11} /> ชำระแล้ว
+                              </span>
+                              {!period.slip_url ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                                  <AlertTriangle size={10} /> {period.payment_method === 'cash' ? 'ยังไม่มีรูปรับเงิน' : 'ยังไม่มีสลิป'}
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+                                  <ImageIcon size={10} /> {period.payment_method === 'cash' ? 'มีรูปรับเงินแล้ว' : 'มีสลิปแล้ว'}
+                                </span>
+                              )}
+                            </div>
                           ) : isOverdue ? (
                             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200 animate-pulse">
                               <AlertTriangle size={11} /> ค้างชำระ / เกินกำหนด
@@ -549,9 +759,9 @@ export default function RentalPaymentLedgerModal({
                           {period.slip_url && (
                             <button
                               type="button"
-                              onClick={() => setViewingSlipUrl(period.slip_url || null)}
+                              onClick={() => setViewingSlip({ url: period.slip_url || '', isCash: period.payment_method === 'cash' })}
                               className="p-1 text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
-                              title="ดูสลิปการโอน"
+                              title={period.payment_method === 'cash' ? 'ดูรูปหลักฐานการรับเงินสด' : 'ดูสลิปการโอน'}
                             >
                               <Eye size={15} />
                             </button>
@@ -605,8 +815,8 @@ export default function RentalPaymentLedgerModal({
         {/* 💳 Quick Payment Record Dialog */}
         {paymentDialog.isOpen && paymentDialog.period && (
           <SalesOverlay className="fixed inset-0 z-[350] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-fade-in">
-            <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden my-auto">
-              <div className="bg-gradient-to-r from-blue-900 to-indigo-900 text-white p-4 flex items-center justify-between">
+            <div className="bg-white rounded-2xl max-w-md w-full max-h-[92vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden my-auto">
+              <div className="bg-gradient-to-r from-blue-900 to-indigo-900 text-white p-4 flex items-center justify-between shrink-0">
                 <div>
                   <h4 className="font-bold text-sm text-white flex items-center gap-1.5">
                     <Receipt size={16} /> บันทึกรับเงินค่าเช่า: {paymentDialog.period.period_label}
@@ -624,7 +834,7 @@ export default function RentalPaymentLedgerModal({
                 </button>
               </div>
 
-              <form onSubmit={handleSavePayment} className="p-5 space-y-3.5 text-xs">
+              <form onSubmit={handleSavePayment} className="p-5 space-y-3.5 text-xs overflow-y-auto flex-1">
                 {/* Due Date & Expected Rent */}
                 <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex justify-between items-center text-xs">
                   <div>
@@ -680,16 +890,115 @@ export default function RentalPaymentLedgerModal({
                   </select>
                 </div>
 
-                {/* Slip URL / Image link */}
-                <div>
-                  <label className="block text-slate-700 font-bold mb-1">ลิงก์รูปภาพสลิปการโอน (Slip URL - ถ้ามี)</label>
+                {/* Slip / Cash Proof Image Upload + URL fallback */}
+                <div className="space-y-2">
+                  <label className="block text-slate-700 font-bold">
+                    {payMethod === 'cash'
+                      ? 'รูปหลักฐานการรับเงินสด (อัปโหลดรูป)'
+                      : 'รูปสลิปการโอน / หลักฐานชำระเงิน (อัปโหลดรูป)'}
+                  </label>
+
                   <input
-                        disabled={submitting || (saveProgress.current?.completed || 0) > 0}
+                    ref={slipFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    aria-label={payMethod === 'cash' ? 'อัปโหลดรูปหลักฐานการรับเงินสด' : 'อัปโหลดรูปสลิปการโอน'}
+                    disabled={submitting || uploadingSlip || (saveProgress.current?.completed || 0) > 0}
+                    onChange={handleSlipFileUpload}
+                    className="hidden"
+                  />
+
+                  {slipUrl.trim() ? (
+                    <div className="p-2.5 bg-emerald-50/60 border border-emerald-200 rounded-xl space-y-2">
+                      <div className="relative bg-white border border-slate-200 rounded-lg overflow-hidden flex items-center justify-center p-1.5">
+                        <img
+                          src={slipUrl}
+                          alt={payMethod === 'cash' ? 'รูปหลักฐานการรับเงินสด' : 'รูปสลิปการโอน'}
+                          className="max-h-36 w-auto object-contain rounded"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-emerald-800 flex items-center gap-1">
+                          <CheckCircle2 size={13} className="text-emerald-600" />
+                          {payMethod === 'cash' ? 'แนบรูปหลักฐานรับเงินสดแล้ว' : 'แนบสลิปเรียบร้อยแล้ว'}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setViewingSlip({ url: slipUrl, isCash: payMethod === 'cash' })}
+                            className="px-2 py-1 rounded-lg bg-white hover:bg-blue-50 border border-slate-200 text-blue-700 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Eye size={12} /> ดูเต็ม
+                          </button>
+                          <button
+                            type="button"
+                            disabled={submitting || uploadingSlip || (saveProgress.current?.completed || 0) > 0}
+                            onClick={() => slipFileInputRef.current?.click()}
+                            className="px-2 py-1 rounded-lg bg-white hover:bg-indigo-50 border border-slate-200 text-indigo-700 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <Upload size={12} /> เปลี่ยนรูป
+                          </button>
+                          <button
+                            type="button"
+                            disabled={submitting || uploadingSlip || (saveProgress.current?.completed || 0) > 0}
+                            onClick={() => setSlipUrl('')}
+                            className="px-2 py-1 rounded-lg bg-white hover:bg-rose-50 border border-slate-200 text-rose-600 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            title="ลบรูป"
+                          >
+                            <Trash2 size={12} /> ลบ
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={submitting || uploadingSlip || (saveProgress.current?.completed || 0) > 0}
+                        onClick={() => slipFileInputRef.current?.click()}
+                        className="w-full py-3 px-3 border-2 border-dashed border-blue-300 hover:border-blue-500 bg-blue-50/40 hover:bg-blue-50 rounded-xl text-blue-800 font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {uploadingSlip ? (
+                          <>
+                            <Loader2 size={15} className="animate-spin text-blue-600" />
+                            <span>กำลังอัปโหลดรูป...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Upload size={15} className="text-blue-600" />
+                            <span>
+                              {payMethod === 'cash'
+                                ? 'อัปโหลดรูปหลักฐานการรับเงินสด'
+                                : 'อัปโหลดรูปสลิปการโอน'}
+                            </span>
+                          </>
+                        )}
+                      </button>
+
+                      <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-xl flex items-start gap-2 text-[11px] text-amber-900 font-semibold">
+                        <AlertTriangle size={14} className="text-amber-600 shrink-0 mt-0.5" />
+                        <span>
+                          {payMethod === 'cash'
+                            ? 'แจ้งเตือน: ยังไม่มีรูปหลักฐานการรับเงินสด (สามารถบันทึกก่อนแล้วมาแนบรูปภายหลังได้)'
+                            : 'แจ้งเตือน: ยังไม่มีสลิปการโอน (สามารถบันทึกก่อนแล้วมาแนบสลิปภายหลังได้)'}
+                        </span>
+                      </div>
+                    </>
+                  )}
+
+                  {slipUploadError && (
+                    <div role="alert" className="p-2 bg-rose-50 border border-rose-200 rounded-lg text-[11px] font-bold text-rose-700">
+                      {slipUploadError}
+                    </div>
+                  )}
+
+                  <input
+                    disabled={submitting || uploadingSlip || (saveProgress.current?.completed || 0) > 0}
                     type="url"
                     value={slipUrl}
                     onChange={e => setSlipUrl(e.target.value)}
-                    placeholder="https://..."
-                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-medium text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none font-mono"
+                    placeholder="หรือวางลิงก์รูปภาพสลิป / หลักฐาน (https://...)"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-1.5 font-medium text-[11px] focus:ring-2 focus:ring-blue-500 focus:outline-none font-mono text-slate-600"
                   />
                 </div>
 
@@ -706,6 +1015,21 @@ export default function RentalPaymentLedgerModal({
                   />
                 </div>
 
+                {/* Auto-open Official Receipt toggle */}
+                <label className="flex items-center gap-2 p-2.5 bg-indigo-50/70 border border-indigo-200/80 rounded-xl cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={autoOpenReceipt}
+                    disabled={submitting || uploadingSlip || (saveProgress.current?.completed || 0) > 0}
+                    onChange={e => setAutoOpenReceipt(e.target.checked)}
+                    className="w-4 h-4 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer shrink-0"
+                  />
+                  <span className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                    <Printer size={13} className="text-indigo-600 shrink-0" />
+                    ออกใบเสร็จรับเงินทันทีหลังบันทึก (เมื่อชำระครบ)
+                  </span>
+                </label>
+
                 {/* Actions */}
                 <div className="pt-2 flex gap-2">
                   <button
@@ -717,10 +1041,10 @@ export default function RentalPaymentLedgerModal({
                   </button>
                   <button
                     type="submit"
-                    disabled={submitting || loading}
+                    disabled={submitting || uploadingSlip || loading}
                     className="flex-1 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-bold rounded-xl shadow-md transition-all cursor-pointer disabled:opacity-50"
                   >
-                    {submitting ? 'กำลังบันทึก...' : '✓ บันทึกรับเงิน'}
+                    {uploadingSlip ? 'กำลังอัปโหลดรูป...' : submitting ? 'กำลังบันทึก...' : '✓ บันทึกรับเงิน'}
                   </button>
                 </div>
               </form>
@@ -729,16 +1053,18 @@ export default function RentalPaymentLedgerModal({
         )}
 
         {/* View Slip Modal */}
-        {viewingSlipUrl && (
-          <SalesOverlay className="fixed inset-0 z-[400] flex items-center justify-center bg-black/80 p-4 animate-fade-in" onClick={() => setViewingSlipUrl(null)}>
+        {viewingSlip && (
+          <SalesOverlay className="fixed inset-0 z-[400] flex items-center justify-center bg-black/80 p-4 animate-fade-in" onClick={() => setViewingSlip(null)}>
             <div className="relative max-w-lg w-full bg-white rounded-2xl overflow-hidden p-2" onClick={e => e.stopPropagation()}>
               <div className="flex justify-between items-center p-2">
-                <span className="font-bold text-xs text-slate-800">สลิปการโอนเงิน</span>
-                <button type="button" onClick={() => setViewingSlipUrl(null)} className="text-slate-400 hover:text-slate-600">
+                <span className="font-bold text-xs text-slate-800">
+                  {viewingSlip.isCash ? 'รูปหลักฐานการรับเงินสด' : 'สลิปการโอนเงิน'}
+                </span>
+                <button type="button" onClick={() => setViewingSlip(null)} className="text-slate-400 hover:text-slate-600">
                   <X size={18} />
                 </button>
               </div>
-              <img src={viewingSlipUrl} alt="Slip" className="w-full max-h-[70vh] object-contain rounded-xl" />
+              <img src={viewingSlip.url} alt={viewingSlip.isCash ? 'Cash Receipt Proof' : 'Slip'} className="w-full max-h-[70vh] object-contain rounded-xl" />
             </div>
           </SalesOverlay>
         )}

@@ -1,7 +1,8 @@
 import React, { useState, useMemo } from 'react';
 import { customerActualTransferDay } from '@/lib/sales/customerBusinessDate';
-import { Calendar, Home, TrendingUp, DollarSign, CalendarDays, Users, Lightbulb, Target, MapIcon, Flame, ClipboardCheck, AlertTriangle } from 'lucide-react';
+import { Calendar, Home, TrendingUp, DollarSign, CalendarDays, Users, Lightbulb, Target, MapIcon, Flame, ClipboardCheck, AlertTriangle, FileDown } from 'lucide-react';
 import { STATUS_CONFIG } from './SalesKanban';
+import { buildFlatSalesReportDataset, exportSalesReportPdf } from '@/lib/sales/salesReportPdfExport';
 import { ComposedChart, Area, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer } from 'recharts';
 
 interface SalesReportsProps {
@@ -306,7 +307,7 @@ export default function SalesReports({ leads, projectName, viewType = 'reports' 
               
               return (
                 <>
-                  <div className="flex justify-end mb-2">
+                  <div className="flex flex-wrap items-center justify-end gap-3 mb-2">
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-semibold text-slate-600">เลือกปี:</span>
                       <select 
@@ -321,6 +322,25 @@ export default function SalesReports({ leads, projectName, viewType = 'reports' 
                         ))}
                       </select>
                     </div>
+                    <button
+                      type="button"
+                      disabled={filteredKeys.length === 0}
+                      onClick={() => {
+                        const dataset = buildFlatSalesReportDataset({
+                          kind: 'booking',
+                          year: displayBookingYear,
+                          projectName,
+                          grouped: bookingSummary.grouped,
+                          resolveStatusLabel: (st) => (STATUS_CONFIG[st] || STATUS_CONFIG['Visit'])?.label || st,
+                        });
+                        exportSalesReportPdf(dataset);
+                      }}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      title="Export รายงานสรุปยอดจองทั้งปีรวมทุกหลังเป็น PDF (เรียงจากต้นปี)"
+                    >
+                      <FileDown size={16} />
+                      <span>Export PDF</span>
+                    </button>
                   </div>
                   
                   {filteredKeys.length === 0 ? (
@@ -412,7 +432,7 @@ export default function SalesReports({ leads, projectName, viewType = 'reports' 
               
               return (
                 <>
-                  <div className="flex justify-end mb-2">
+                  <div className="flex flex-wrap items-center justify-end gap-3 mb-2">
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-semibold text-slate-600">เลือกปี:</span>
                       <select 
@@ -427,6 +447,24 @@ export default function SalesReports({ leads, projectName, viewType = 'reports' 
                         ))}
                       </select>
                     </div>
+                    <button
+                      type="button"
+                      disabled={filteredKeys.length === 0}
+                      onClick={() => {
+                        const dataset = buildFlatSalesReportDataset({
+                          kind: 'transfer',
+                          year: displayTransferYear,
+                          projectName,
+                          grouped: transferSummary.grouped,
+                        });
+                        exportSalesReportPdf(dataset);
+                      }}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      title="Export รายงานสรุปยอดโอนทั้งปีรวมทุกหลังเป็น PDF (เรียงจากต้นปี)"
+                    >
+                      <FileDown size={16} />
+                      <span>Export PDF</span>
+                    </button>
                   </div>
                   
                   {filteredKeys.length === 0 ? (
