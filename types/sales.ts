@@ -107,6 +107,8 @@ export interface RentalPaymentSummary {
   hasOverdue: boolean;
 }
 
+export type RentalWithholdingTaxMode = 'none' | 'gross_up_5' | 'deduct_5';
+
 export interface RentalContract {
   id: string;
   lead_id?: string | null;
@@ -115,6 +117,12 @@ export interface RentalContract {
   plot_name?: string | null;
   tenant_name: string;
   tenant_phone?: string | null;
+  billing_tenant_name?: string | null;
+  tenant_address?: string | null;
+  tenant_tax_id?: string | null;
+  house_number?: string | null;
+  withholding_tax_mode?: RentalWithholdingTaxMode | null;
+  invoice_remarks?: string | null;
   agent_name: string;
   program_type: RentalProgramType;
   monthly_rent: number;
@@ -310,23 +318,35 @@ export interface RentalMaintenanceTicket {
 }
 
 export interface RentalReceiptData {
+  contractId?: string;
   receiptNo: string;
   receiptType: 'receipt' | 'invoice';
   issueDate: string;
   dueDate?: string;
   projectName: string;
   plotName: string;
+  houseNumber?: string;
   tenantName: string;
+  billingTenantName?: string;
   tenantPhone?: string;
+  tenantAddress?: string;
+  tenantTaxId?: string;
   periodLabel: string;
   programName: string;
   programCode: string;
   rentAmount: number;
+  waterFee?: number;
+  electricityFee?: number;
+  otherFee?: number;
+  previousBalance?: number;
+  discountAmount?: number;
+  withholdingTaxMode?: RentalWithholdingTaxMode;
   savingsAmount?: number;
   securityDeposit?: number;
   advanceRent?: number;
   totalAmount: number;
   paidAmount?: number;
+  amountReceived?: number;
   paymentMethod?: string;
   paymentStatus: 'Paid' | 'Pending' | 'Overdue';
   companyName?: string;
@@ -352,6 +372,7 @@ export interface RentalAlertItem {
   plotName: string;
   projectName: string;
   tenantName: string;
+  billingTenantName?: string;
   tenantPhone?: string;
   leadId?: string;
   contractId?: string;

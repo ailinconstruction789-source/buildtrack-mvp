@@ -10,6 +10,8 @@ export interface RentalBillingSettings {
   bankAccountNo: string;
   bankAccountName: string;
   bankBranch: string;
+  preparedByName: string;
+  preparedBySignatureUrl: string;
   updatedBy?: string | null;
   updatedAt?: string | null;
 }
@@ -33,6 +35,8 @@ export const DEFAULT_RENTAL_BILLING_SETTINGS: RentalBillingSettings = {
   bankAccountNo: '',
   bankAccountName: 'บริษัท สมสมัย พร็อพเพอร์ตี้ จำกัด',
   bankBranch: 'สาขาสันทราย เชียงใหม่',
+  preparedByName: '',
+  preparedBySignatureUrl: '',
 };
 
 let memoryCache: { settings: RentalBillingSettings; fromDb: boolean } | null = null;
@@ -76,6 +80,14 @@ function sanitizeSettings(partial: Partial<RentalBillingSettings>): RentalBillin
       partial.bankBranch !== undefined
         ? String(partial.bankBranch).trim()
         : DEFAULT_RENTAL_BILLING_SETTINGS.bankBranch,
+    preparedByName:
+      partial.preparedByName !== undefined
+        ? String(partial.preparedByName).trim()
+        : DEFAULT_RENTAL_BILLING_SETTINGS.preparedByName,
+    preparedBySignatureUrl:
+      partial.preparedBySignatureUrl !== undefined
+        ? String(partial.preparedBySignatureUrl).trim()
+        : DEFAULT_RENTAL_BILLING_SETTINGS.preparedBySignatureUrl,
     updatedBy: partial.updatedBy ?? null,
     updatedAt: partial.updatedAt ?? null,
   };
@@ -92,6 +104,9 @@ function mapDbRowToSettings(row: Record<string, unknown>): RentalBillingSettings
     bankAccountNo: typeof row.bank_account_no === 'string' ? row.bank_account_no : undefined,
     bankAccountName: typeof row.bank_account_name === 'string' ? row.bank_account_name : undefined,
     bankBranch: typeof row.bank_branch === 'string' ? row.bank_branch : undefined,
+    preparedByName: typeof row.prepared_by_name === 'string' ? row.prepared_by_name : undefined,
+    preparedBySignatureUrl:
+      typeof row.prepared_by_signature_url === 'string' ? row.prepared_by_signature_url : undefined,
     updatedBy: typeof row.updated_by === 'string' ? row.updated_by : null,
     updatedAt: typeof row.updated_at === 'string' ? row.updated_at : null,
   });
@@ -165,16 +180,40 @@ export async function loadRentalBillingSettings(): Promise<{
     const query = supabase
       .from('rental_billing_settings')
       .select(
-        'id, company_name, company_address, tax_id, logo_text, contact_phone, bank_name, bank_account_no, bank_account_name, bank_branch, updated_by, updated_at'
+        'id, company_name, company_address, tax_id, logo_text, contact_phone, bank_name, bank_account_no, bank_account_name, bank_branch, prepared_by_name, prepared_by_signature_url, updated_by, updated_at'
       )
       .eq('id', 'default');
 
-    const result =
+    let result =
       typeof query?.maybeSingle === 'function'
         ? await query.maybeSingle()
         : typeof query?.single === 'function'
           ? await query.single()
           : { data: null, error: null };
+
+    // Graceful fallback if DB migration for prepared_by_* columns has not been run yet
+    if (result?.error && /prepared_by_/i.test(String(result.error.message || ''))) {
+      const legacyQuery = supabase
+        .from('rental_billing_settings')
+        .select(
+          'id, company_name, company_address, tax_id, logo_text, contact_phone, bank_name, bank_account_no, bank_account_name, bank_branch, updated_by, updated_at'
+        )
+        .eq('id', 'default');
+      result =
+        typeof legacyQuery?.maybeSingle === 'function'
+          ? await legacyQuery.maybeSingle()
+          : { data: null, error: null };
+      if (!result?.error && result?.data) {
+        const mappedLegacy = mapDbRowToSettings({
+          ...(result.data as Record<string, unknown>),
+          prepared_by_name: cached.settings.preparedByName,
+          prepared_by_signature_url: cached.settings.preparedBySignatureUrl,
+        });
+        memoryCache = { settings: mappedLegacy, fromDb: true };
+        writeLocalCache(mappedLegacy);
+        return { settings: mappedLegacy, fromDb: true };
+      }
+    }
 
     if (!result?.error && result?.data) {
       const mapped = mapDbRowToSettings(result.data as Record<string, unknown>);
@@ -227,6 +266,8 @@ export async function saveRentalBillingSettings(
       bank_account_no: sanitized.bankAccountNo,
       bank_account_name: sanitized.bankAccountName,
       bank_branch: sanitized.bankBranch,
+      prepared_by_name: sanitized.preparedByName,
+      prepared_by_signature_url: sanitized.preparedBySignatureUrl,
       updated_by: sanitized.updatedBy || null,
       updated_at: sanitized.updatedAt,
     };
@@ -236,6 +277,31 @@ export async function saveRentalBillingSettings(
       .upsert(payload, { onConflict: 'id' })
       .select()
       .maybeSingle();
+
+    if (error && /prepared_by_/i.test(String(error.message || ''))) {
+      // Retry without new columns so basic header/bank settings still sync while signature stays cached locally
+      const { prepared_by_name: _pbn, prepared_by_signature_url: _pbs, ...legacyPayload } = payload;
+      const legacyRes = await supabase
+        .from('rental_billing_settings')
+        .upsert(legacyPayload, { onConflict: 'id' })
+        .select()
+        .maybeSingle();
+      if (!legacyRes.error) {
+        const merged = sanitizeSettings({
+          ...(legacyRes.data ? mapDbRowToSettings(legacyRes.data) : sanitized),
+          preparedByName: sanitized.preparedByName,
+          preparedBySignatureUrl: sanitized.preparedBySignatureUrl,
+        });
+        memoryCache = { settings: merged, fromDb: false };
+        writeLocalCache(merged);
+        return {
+          ok: true,
+          syncedToDb: false,
+          settings: merged,
+          error: 'กรุณารันไฟล์ SQL 20261227_rental_contract_billing_profile.sql เพื่อซิงค์ชื่อผู้จัดทำและลายเซ็นต์ข้ามเครื่อง',
+        };
+      }
+    }
 
     if (error) {
       return {

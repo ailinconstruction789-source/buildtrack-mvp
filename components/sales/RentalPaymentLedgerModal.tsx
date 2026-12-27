@@ -450,24 +450,32 @@ export default function RentalPaymentLedgerModal({
     const isPaid = period.payment_status === 'Paid';
     const rcNo = generateReceiptNumber(isPaid ? 'receipt' : 'invoice', period.period_month, contract.plot_name || contract.plot_id);
     const receiptData: RentalReceiptData = {
+      contractId: contract.id,
       receiptNo: rcNo,
       receiptType: isPaid ? 'receipt' : 'invoice',
       issueDate: isPaid && period.paid_date ? period.paid_date.split('T')[0] : new Date().toISOString().split('T')[0],
       dueDate: period.due_date,
       projectName: contract.project_name || projectName,
       plotName: contract.plot_name || contract.plot_id,
+      houseNumber: contract.house_number || undefined,
       tenantName: contract.tenant_name,
+      billingTenantName: contract.billing_tenant_name || undefined,
       tenantPhone: contract.tenant_phone || undefined,
+      tenantAddress: contract.tenant_address || undefined,
+      tenantTaxId: contract.tenant_tax_id || undefined,
       periodLabel: period.period_label,
       programName: currentProgram?.name || 'เช่าบ้าน',
       programCode: currentProgram?.code || 'A',
       rentAmount: period.amount_due,
+      withholdingTaxMode: contract.withholding_tax_mode || 'none',
       savingsAmount: period.savings_amount,
       totalAmount: period.amount_due,
       paidAmount: isPaid ? (period.amount_paid || period.amount_due) : undefined,
+      amountReceived: isPaid ? (period.amount_paid || period.amount_due) : (period.amount_paid || 0),
       paymentMethod: period.payment_method || 'transfer',
       paymentStatus: period.payment_status as any,
-      agentName: user?.username || contract.agent_name || 'ตัวแทนโครงการ'
+      agentName: user?.username || contract.agent_name || 'ตัวแทนโครงการ',
+      notes: contract.invoice_remarks || period.notes || undefined,
     };
     setReceiptModalData(receiptData);
   };
@@ -1079,6 +1087,21 @@ export default function RentalPaymentLedgerModal({
           data={receiptModalData}
           userRole={user?.role}
           actorName={user?.username || user?.displayName || null}
+          onBillingProfileSaved={(profile) => {
+            setContract((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    billing_tenant_name: profile.billingTenantName || null,
+                    tenant_address: profile.tenantAddress || null,
+                    tenant_tax_id: profile.tenantTaxId || null,
+                    house_number: profile.houseNumber || null,
+                    withholding_tax_mode: profile.withholdingTaxMode,
+                    invoice_remarks: profile.invoiceRemarks || null,
+                  }
+                : prev
+            );
+          }}
         />
       )}
 
