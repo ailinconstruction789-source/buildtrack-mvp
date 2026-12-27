@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
 import { Loader2, Save, AlertCircle, Upload, Download } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import CurrencyInput from '@/components/ui/CurrencyInput';
 
 export default function SalesPricing({ project }: { project?: any }) {
   const [plots, setPlots] = useState<any[]>([]);
@@ -254,10 +255,9 @@ export default function SalesPricing({ project }: { project?: any }) {
                   <td className="py-3 px-4">
                     <div className="relative">
                       <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">฿</span>
-                      <input 
-                        type="number" 
-                        value={plot.selling_price || ''} 
-                        onChange={e => handleInputChange(plot.id, 'selling_price', e.target.value)}
+                      <CurrencyInput
+                        value={plot.selling_price || ''}
+                        onValueChange={(val) => handleInputChange(plot.id, 'selling_price', val)}
                         placeholder="0"
                         className="w-full border border-slate-200 rounded-lg pl-7 pr-3 py-1.5 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 font-semibold text-emerald-700"
                       />

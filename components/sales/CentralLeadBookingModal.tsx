@@ -35,6 +35,7 @@ import {
 import { formatConditionLabel } from '@/lib/promotions/conditionBuilder';
 import { insertPlotPromotionsResilient } from '@/lib/promotions/promotionSetsService';
 import { loadProjectPromotions } from '@/lib/promotions/projectPromotionsService';
+import CurrencyInput from '@/components/ui/CurrencyInput';
 
 interface Props {
   isOpen: boolean;
@@ -1735,10 +1736,9 @@ export default function CentralLeadBookingModal({
                     <label className="block text-[11px] font-bold text-emerald-900 mb-1">
                       มูลค่าส่วนลดที่จะนำไปหักลดราคาบ้าน (บาท) <span className="text-rose-500">*</span>
                     </label>
-                    <input
-                      type="text"
+                    <CurrencyInput
                       value={freebieDiscount}
-                      onChange={e => setFreebieDiscount(e.target.value)}
+                      onValueChange={setFreebieDiscount}
                       placeholder="เช่น 100,000"
                       className="w-full text-sm font-black text-emerald-950 bg-white border-2 border-emerald-300 rounded-xl px-3 py-2 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                     />
@@ -1777,10 +1777,9 @@ export default function CentralLeadBookingModal({
                     <span className="flex items-center gap-1"><DollarSign size={13} className="text-slate-500" /> ราคาก่อนส่วนลด (บาท) <span className="text-rose-500">*</span></span>
                     {plotInfo?.selling_price && <span className="text-[10px] text-emerald-600 font-semibold">(ดึงจากระบบ)</span>}
                   </label>
-                  <input
-                    type="text"
+                  <CurrencyInput
                     value={listPrice}
-                    onChange={(e) => setListPrice(e.target.value)}
+                    onValueChange={setListPrice}
                     placeholder="เช่น 2,793,000"
                     className="w-full text-xs font-bold bg-white border border-slate-200 rounded-xl px-3 py-2 text-slate-800 focus:ring-2 focus:ring-orange-500"
                   />
@@ -1790,10 +1789,9 @@ export default function CentralLeadBookingModal({
                   <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
                     <Tag size={13} className="text-rose-500" /> ส่วนลดโปรโมชั่นเพิ่มเติม (บาท)
                   </label>
-                  <input
-                    type="text"
+                  <CurrencyInput
                     value={discount}
-                    onChange={(e) => setDiscount(e.target.value)}
+                    onValueChange={setDiscount}
                     placeholder="0"
                     className="w-full text-xs font-bold bg-white border border-slate-200 rounded-xl px-3 py-2 text-rose-700 focus:ring-2 focus:ring-orange-500"
                   />
@@ -1879,10 +1877,9 @@ export default function CentralLeadBookingModal({
                 <label className="block text-xs font-bold text-orange-800 mb-1 flex items-center gap-1">
                   <Receipt size={13} className="text-orange-600" /> เงินจองที่รับ (บาท) <span className="text-rose-500">*</span>
                 </label>
-                <input
-                  type="text"
+                <CurrencyInput
                   value={deposit}
-                  onChange={(e) => setDeposit(e.target.value)}
+                  onValueChange={setDeposit}
                   placeholder="10000"
                   className="w-full text-xs font-extrabold bg-white border-2 border-orange-300 rounded-xl px-3 py-2 text-orange-950 focus:ring-2 focus:ring-orange-500"
                 />

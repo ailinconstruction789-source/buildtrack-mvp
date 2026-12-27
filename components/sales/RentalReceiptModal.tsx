@@ -27,6 +27,7 @@ import {
   PenTool
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import CurrencyInput from '@/components/ui/CurrencyInput';
 import { RentalReceiptData, RentalWithholdingTaxMode, RENTAL_PROGRAM_DETAILS } from '@/types/sales';
 import { formatThaiBahtText } from '@/lib/rentalHelper';
 import {
@@ -638,67 +639,49 @@ ${billingSettings.companyName}
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
                   <div>
                     <label className="block text-[10px] font-bold text-slate-500 mb-0.5">ค่าน้ำ / Water</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
+                    <CurrencyInput
                       value={waterFeeInput}
-                      onChange={(e) => setWaterFeeInput(e.target.value)}
+                      onValueChange={setWaterFeeInput}
                       className="w-full border border-slate-300 rounded-lg p-1.5 text-xs font-mono font-bold text-slate-800"
                     />
                   </div>
                   <div>
                     <label className="block text-[10px] font-bold text-slate-500 mb-0.5">ค่าไฟ / Electricity</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
+                    <CurrencyInput
                       value={electricityFeeInput}
-                      onChange={(e) => setElectricityFeeInput(e.target.value)}
+                      onValueChange={setElectricityFeeInput}
                       className="w-full border border-slate-300 rounded-lg p-1.5 text-xs font-mono font-bold text-slate-800"
                     />
                   </div>
                   <div>
                     <label className="block text-[10px] font-bold text-slate-500 mb-0.5">ค่าใช้จ่ายอื่น / Other</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
+                    <CurrencyInput
                       value={otherFeeInput}
-                      onChange={(e) => setOtherFeeInput(e.target.value)}
+                      onValueChange={setOtherFeeInput}
                       className="w-full border border-slate-300 rounded-lg p-1.5 text-xs font-mono font-bold text-slate-800"
                     />
                   </div>
                   <div>
                     <label className="block text-[10px] font-bold text-slate-500 mb-0.5">ยอดค้างเดิม / Previous</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
+                    <CurrencyInput
                       value={previousBalanceInput}
-                      onChange={(e) => setPreviousBalanceInput(e.target.value)}
+                      onValueChange={setPreviousBalanceInput}
                       className="w-full border border-slate-300 rounded-lg p-1.5 text-xs font-mono font-bold text-slate-800"
                     />
                   </div>
                   <div>
                     <label className="block text-[10px] font-bold text-slate-500 mb-0.5">ส่วนลด / Discount (-)</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
+                    <CurrencyInput
                       value={discountInput}
-                      onChange={(e) => setDiscountInput(e.target.value)}
+                      onValueChange={setDiscountInput}
                       className="w-full border border-slate-300 rounded-lg p-1.5 text-xs font-mono font-bold text-slate-800"
                     />
                   </div>
                   <div>
                     <label className="block text-[10px] font-bold text-slate-500 mb-0.5">รับชำระแล้ว / Received</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
+                    <CurrencyInput
                       value={amountReceivedInput}
-                      onChange={(e) => setAmountReceivedInput(e.target.value)}
+                      onValueChange={setAmountReceivedInput}
                       className="w-full border border-slate-300 rounded-lg p-1.5 text-xs font-mono font-bold text-slate-800"
                     />
                   </div>

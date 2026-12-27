@@ -30,6 +30,7 @@ import {
   Loader2
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import CurrencyInput from '@/components/ui/CurrencyInput';
 import { 
   RentalContract, 
   RentalPaymentRecord, 
@@ -871,13 +872,12 @@ export default function RentalPaymentLedgerModal({
                 {/* Amount Paid */}
                 <div>
                   <label className="block text-slate-700 font-bold mb-1">จำนวนเงินที่ได้รับ (บาท) *</label>
-                  <input
-                        disabled={submitting || (saveProgress.current?.completed || 0) > 0}
-                    type="number"
+                  <CurrencyInput
+                    disabled={submitting || (saveProgress.current?.completed || 0) > 0}
                     required
                     value={payAmount}
-                    onChange={e => setPayAmount(e.target.value)}
-                    placeholder="เช่น 15000"
+                    onValueChange={setPayAmount}
+                    placeholder="เช่น 15,000"
                     className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-black text-sm text-slate-800 focus:ring-2 focus:ring-blue-500 focus:outline-none font-mono"
                   />
                 </div>

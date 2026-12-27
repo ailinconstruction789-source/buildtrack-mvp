@@ -20,6 +20,7 @@ import {
 import { supabase } from '@/lib/supabase';
 import { RentalMaintenanceTicket, Lead } from '@/types/sales';
 import SalesOverlay from './SalesOverlay';
+import CurrencyInput from '@/components/ui/CurrencyInput';
 
 interface RentalMaintenanceModalProps {
   isOpen: boolean;
@@ -299,10 +300,9 @@ export default function RentalMaintenanceModal({
 
                 <div>
                   <label className="block text-slate-700 font-bold mb-1">ประมาณการค่าใช้จ่าย (บาท)</label>
-                  <input
-                    type="number"
+                  <CurrencyInput
                     value={estimatedCost}
-                    onChange={e => setEstimatedCost(e.target.value)}
+                    onValueChange={setEstimatedCost}
                     className="w-full bg-white border border-slate-300 rounded-xl p-2.5 font-bold focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
                 </div>

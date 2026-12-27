@@ -25,6 +25,7 @@ import {
   Receipt
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import CurrencyInput from '@/components/ui/CurrencyInput';
 import { canEditSalesRole, getLeadStage } from '@/lib/sales/leadStage';
 import { classifySalesDeal } from '@/lib/sales/dealClassification';
 import {
@@ -1259,14 +1260,11 @@ export default function RentalContractModal({
                         ยอดเงินจองเช่า / ล็อกแปลง (บาท) <span className="text-rose-500">*</span>
                       </label>
                       <div className="relative">
-                        <input
+                        <CurrencyInput
                           id="rental-booking-amount"
-                          type="number"
                           required
-                          min="0"
-                          step="any"
                           value={bookingAmount}
-                          onChange={e => setBookingAmount(e.target.value)}
+                          onValueChange={setBookingAmount}
                           placeholder="เช่น 5,000 หรือ 10,000"
                           className="w-full bg-slate-50/80 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 focus:bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none pr-8"
                         />
@@ -1296,14 +1294,11 @@ export default function RentalContractModal({
                         ค่าเช่าต่อเดือนโดยประมาณ (บาท) <span className="text-rose-500">*</span>
                       </label>
                       <div className="relative">
-                        <input
+                        <CurrencyInput
                           id="rental-monthly-rent"
-                          type="number"
                           required
-                          min="0"
-                          step="any"
                           value={monthlyRent}
-                          onChange={e => setMonthlyRent(e.target.value)}
+                          onValueChange={setMonthlyRent}
                           placeholder="เช่น 15,000"
                           className="w-full bg-slate-50/80 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 focus:bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none pr-14"
                         />
@@ -1326,13 +1321,10 @@ export default function RentalContractModal({
                         </span>
                       </div>
                       <div className="relative min-w-[200px]">
-                        <input
+                        <CurrencyInput
                           id="rental-booking-base-price"
-                          type="number"
-                          min="0"
-                          step="any"
                           value={basePrice}
-                          onChange={e => setBasePrice(e.target.value)}
+                          onValueChange={setBasePrice}
                           placeholder="ระบุราคาบ้าน"
                           className="w-full bg-amber-50/50 border border-amber-300 rounded-xl px-3 py-1.5 text-xs font-black text-amber-950 focus:bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none pr-10"
                         />
@@ -1389,13 +1381,10 @@ export default function RentalContractModal({
                         เงินจอง / มัดจำ (บาท)
                       </label>
                       <div className="relative">
-                        <input
+                        <CurrencyInput
                           id="rental-booking-amount"
-                          type="number"
-                          min="0"
-                          step="any"
                           value={bookingAmount}
-                          onChange={e => setBookingAmount(e.target.value)}
+                          onValueChange={setBookingAmount}
                           placeholder="เช่น 10,000"
                           className="w-full bg-slate-50/80 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none pr-8"
                         />
@@ -1461,14 +1450,11 @@ export default function RentalContractModal({
                         ค่าเช่าต่อเดือน (บาท) <span className="text-rose-500">*</span>
                       </label>
                       <div className="relative">
-                        <input
+                        <CurrencyInput
                           id="rental-monthly-rent"
-                          type="number"
                           required
-                          min="0"
-                          step="any"
                           value={monthlyRent}
-                          onChange={e => setMonthlyRent(e.target.value)}
+                          onValueChange={setMonthlyRent}
                           className="w-full bg-slate-50/80 border border-slate-300 rounded-xl px-3 py-2 font-black text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none text-sm pr-16"
                         />
                         <span className="absolute right-3 top-2.5 text-xs text-slate-400 font-bold pointer-events-none">บาท/เดือน</span>
@@ -1534,13 +1520,10 @@ export default function RentalContractModal({
                         </div>
                       </div>
                       <div className="relative">
-                        <input
+                        <CurrencyInput
                           id="rental-custom-deposit"
-                          type="number"
-                          min="0"
-                          step="any"
                           value={customDeposit}
-                          onChange={e => setCustomDeposit(e.target.value)}
+                          onValueChange={setCustomDeposit}
                           className="w-full bg-slate-50/80 border border-slate-300 rounded-xl px-3 py-2 font-bold text-slate-800 focus:bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none text-xs pr-10"
                         />
                         <span className="absolute right-3 top-2.5 text-xs text-slate-400 font-bold pointer-events-none">บาท</span>
@@ -1619,14 +1602,11 @@ export default function RentalContractModal({
                         <label htmlFor="rental-base-price-b" className="block text-amber-900 font-bold mb-1">
                           ราคาบ้านที่ตกลงซื้อขาย (บาท) <span className="text-rose-500">*</span>
                         </label>
-                        <input
+                        <CurrencyInput
                           id="rental-base-price-b"
-                          type="number"
-                          min="0"
-                          step="any"
                           required
                           value={basePrice}
-                          onChange={e => setBasePrice(e.target.value)}
+                          onValueChange={setBasePrice}
                           className="w-full bg-white border border-amber-300 rounded-xl px-3 py-2 font-black text-amber-950 focus:ring-2 focus:ring-amber-500 focus:outline-none"
                         />
                         <span className="text-[10px] text-amber-800 mt-0.5 block">
@@ -1638,13 +1618,10 @@ export default function RentalContractModal({
                         <label htmlFor="rental-savings-b" className="block text-amber-900 font-bold mb-1">
                           เงินสะสมเพื่อซื้อบ้านรายเดือน (บาท/เดือน)
                         </label>
-                        <input
+                        <CurrencyInput
                           id="rental-savings-b"
-                          type="number"
-                          min="0"
-                          step="any"
                           value={savingsPerMonth}
-                          onChange={e => setSavingsPerMonth(e.target.value)}
+                          onValueChange={setSavingsPerMonth}
                           className="w-full bg-white border border-amber-300 rounded-xl px-3 py-2 font-black text-amber-950 focus:ring-2 focus:ring-amber-500 focus:outline-none"
                         />
                         <span className="text-[10px] text-amber-800 mt-0.5 block">
@@ -1707,14 +1684,11 @@ export default function RentalContractModal({
                         <label htmlFor="rental-base-price-c" className="block text-emerald-800 font-bold mb-1">
                           ราคาตั้ง / Base Price (บาท) <span className="text-rose-500">*</span>
                         </label>
-                        <input
+                        <CurrencyInput
                           id="rental-base-price-c"
-                          type="number"
-                          min="0"
-                          step="any"
                           required
                           value={basePrice}
-                          onChange={e => setBasePrice(e.target.value)}
+                          onValueChange={setBasePrice}
                           className="w-full bg-white border border-emerald-300 rounded-xl px-3 py-2 font-black text-emerald-950 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                         />
                         <span className="text-[10px] text-emerald-700 mt-0.5 block">
@@ -1727,13 +1701,10 @@ export default function RentalContractModal({
                           <span>ค่าทำสัญญา (บาท)</span>
                           <span className="text-[10px] font-normal text-emerald-700 bg-emerald-200/80 px-1.5 py-0.2 rounded">เฉพาะแบบ C</span>
                         </label>
-                        <input
+                        <CurrencyInput
                           id="rental-contract-fee-c"
-                          type="number"
-                          min="0"
-                          step="any"
                           value={contractFee}
-                          onChange={e => setContractFee(e.target.value)}
+                          onValueChange={setContractFee}
                           className="w-full bg-white border border-emerald-300 rounded-xl px-3 py-2 font-black text-emerald-950 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                         />
                         <span className="text-[10px] text-emerald-700 mt-0.5 block">
@@ -1802,14 +1773,11 @@ export default function RentalContractModal({
                                   ค่างวดที่ตกลงใหม่ปีที่ 4 (ก่อนดอกเบี้ย):
                                 </label>
                                 <div className="relative">
-                                  <input
+                                  <CurrencyInput
                                     id="rental-year4-agreed-rent"
-                                    type="number"
-                                    min="0"
-                                    step="any"
-                                    placeholder={monthlyRent || '15000'}
+                                    placeholder={monthlyRent ? Number(monthlyRent).toLocaleString('en-US') : '15,000'}
                                     value={year4AgreedRent}
-                                    onChange={e => setYear4AgreedRent(e.target.value)}
+                                    onValueChange={setYear4AgreedRent}
                                     className="w-full bg-white border border-amber-300 rounded-lg px-2.5 py-1.5 font-bold text-amber-950 focus:ring-2 focus:ring-amber-500 focus:outline-none text-xs"
                                   />
                                   <span className="absolute right-2.5 top-1.5 text-[11px] text-amber-700 pointer-events-none">บ./ด.</span>

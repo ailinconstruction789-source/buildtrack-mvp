@@ -45,7 +45,7 @@ describe('booking draft lifetime', () => {
     const note = screen.getByPlaceholderText(/ระบุโปรโมชั่น เช่น/);
     fireEvent.change(note, { target: { value: 'Unsubmitted draft' } });
     view.rerender(<CentralLeadBookingModal {...props()} />);
-    expect(price()).toHaveValue('2,650,000'); expect(screen.getByPlaceholderText('10000')).toHaveValue('25000');
+    expect(price()).toHaveValue('2,650,000'); expect(screen.getByPlaceholderText('10000')).toHaveValue('25,000');
     expect(note).toHaveValue('Unsubmitted draft'); expect(mocks.plot).toHaveBeenCalledOnce();
   });
   it('loads the same plot again when the dialog is closed and reopened', async () => {
@@ -73,7 +73,7 @@ describe('booking draft lifetime', () => {
     fireEvent.change(screen.getByPlaceholderText('10000'), { target: { value: '25000' } });
     view.rerender(<CentralLeadBookingModal {...props()} currentUser={{ ...actor, id: 'U2' }} />);
     await waitFor(() => expect(mocks.plot).toHaveBeenCalledTimes(2));
-    expect(screen.getByPlaceholderText('10000')).toHaveValue('10000');
+    expect(screen.getByPlaceholderText('10000')).toHaveValue('10,000');
     await waitFor(() => expect(price()).toHaveValue('2,793,000'));
   });
   it('does not let a pending price from a previous customer replace the new customer context', async () => {

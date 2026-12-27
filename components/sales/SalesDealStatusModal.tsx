@@ -28,6 +28,7 @@ import {
 } from '@/lib/promotions/transferPromotions';
 import { insertPlotPromotionsResilient } from '@/lib/promotions/promotionSetsService';
 import TransferPromotionPricingPanel from './TransferPromotionPricingPanel';
+import CurrencyInput from '@/components/ui/CurrencyInput';
 const CustomerDealDetailsEditor = dynamic(() => import('./CustomerDealDetailsEditor'), {
   loading: () => <p role="status">กำลังเปิดฟอร์มแก้ข้อมูล…</p>,
 });
@@ -1728,7 +1729,31 @@ function DealEditor({ lead, currentUser, onClose, onSaved, renderEditor }: Props
     }
   }
   const locked = busy || loading || !resolved || Boolean(progress.current.payload);
-  const field = (key: keyof Draft, label: string, disabled = false) => <label className="block text-sm font-semibold">{label}<input aria-label={label} value={draft[key]} disabled={locked || disabled} onChange={e => setDraft({ ...draft, [key]: e.target.value })} className="block w-full border rounded-xl p-2 mt-1 disabled:bg-slate-50" /></label>;
+  const field = (key: keyof Draft, label: string, disabled = false) =>
+    key === 'price' || key === 'landOfficePrice' ? (
+      <label className="block text-sm font-semibold">
+        {label}
+        <CurrencyInput
+          aria-label={label}
+          allowNegative={true}
+          value={draft[key]}
+          disabled={locked || disabled}
+          onValueChange={(val) => setDraft({ ...draft, [key]: val })}
+          className="block w-full border rounded-xl p-2 mt-1 disabled:bg-slate-50"
+        />
+      </label>
+    ) : (
+      <label className="block text-sm font-semibold">
+        {label}
+        <input
+          aria-label={label}
+          value={draft[key]}
+          disabled={locked || disabled}
+          onChange={e => setDraft({ ...draft, [key]: e.target.value })}
+          className="block w-full border rounded-xl p-2 mt-1 disabled:bg-slate-50"
+        />
+      </label>
+    );
   const resolveConflict = () => {
     const authoritative = serverSnapshot.current;
     const freshStage = authoritative?.stage || stageOf(lead);

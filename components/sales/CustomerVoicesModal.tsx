@@ -6,6 +6,7 @@ import { supabase } from '@/lib/supabase';
 import { CustomerVoice, Lead } from '@/types/sales';
 import SalesOverlay from './SalesOverlay';
 import { appAlert } from '@/lib/ui/appDialog';
+import CurrencyInput from '@/components/ui/CurrencyInput';
 
 interface CustomerVoicesModalProps {
   isOpen: boolean;
@@ -342,10 +343,10 @@ export default function CustomerVoicesModal({
                 </div>
                 <div>
                   <label className="block text-slate-600 font-bold mb-1">ค่าเช่าต่อเดือน (ถ้ามี)</label>
-                  <input
-                    type="number"
-                    value={form.monthly_rent || 0}
-                    onChange={e => setForm({ ...form, monthly_rent: Number(e.target.value) })}
+                  <CurrencyInput
+                    value={form.monthly_rent || ''}
+                    onValueChange={(val) => setForm({ ...form, monthly_rent: Number(val) || 0 })}
+                    placeholder="0"
                     className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
                 </div>

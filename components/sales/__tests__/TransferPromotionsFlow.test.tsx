@@ -265,7 +265,7 @@ describe('Transfer-Conditioned Promotions Integration (Waiting View + Transfer-D
 
     // Click 1-click discount deduction button -> 2,950,000 - 50,000 = 2,900,000
     fireEvent.click(screen.getByRole('button', { name: /หักส่วนลด ฿50,000 จากราคาขาย/i }));
-    expect(screen.getByRole('textbox', { name: 'ราคาขายสุทธิ' })).toHaveValue('2900000');
+    expect(screen.getByRole('textbox', { name: 'ราคาขายสุทธิ' })).toHaveValue('2,900,000');
 
     // Confirm and save
     fireEvent.click(screen.getByRole('checkbox', { name: 'ยืนยันรายการ' }));

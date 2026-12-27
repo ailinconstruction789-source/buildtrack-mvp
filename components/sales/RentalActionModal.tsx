@@ -20,6 +20,7 @@ import {
   FileCheck
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import CurrencyInput from '@/components/ui/CurrencyInput';
 import { 
   Lead, 
   RentalContract, 
@@ -1135,26 +1136,20 @@ export default function RentalActionModal({
 
                 <div>
                   <label className="block text-slate-700 font-bold mb-1">ยอดเงินจอง/เงินสะสมที่นำมาหัก (บาท)</label>
-                  <input
+                  <CurrencyInput
                     disabled={submitting || (actionProgress.current?.completed || 0) > 0}
-                    type="number"
-                    min="0"
-                    step="any"
                     value={appliedBookingCredit}
-                    onChange={e => setAppliedBookingCredit(e.target.value)}
+                    onValueChange={setAppliedBookingCredit}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-bold text-emerald-800 focus:ring-2 focus:ring-emerald-500 focus:bg-white focus:outline-none"
                   />
                 </div>
 
                 <div>
                   <label className="block text-slate-700 font-bold mb-1">ราคาขายสุทธิหลังหักส่วนลด (บาท)</label>
-                  <input
+                  <CurrencyInput
                     disabled={submitting || (actionProgress.current?.completed || 0) > 0}
-                    type="number"
-                    min="0"
-                    step="any"
                     value={customPurchasePrice}
-                    onChange={e => setCustomPurchasePrice(e.target.value)}
+                    onValueChange={setCustomPurchasePrice}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-black text-slate-900 focus:ring-2 focus:ring-emerald-500 focus:bg-white focus:outline-none"
                   />
                 </div>
@@ -1209,13 +1204,10 @@ export default function RentalActionModal({
 
                 <div>
                   <label className="block text-slate-700 font-bold mb-1">ค่าเช่าต่อเดือนใหม่ (บาท)</label>
-                  <input
+                  <CurrencyInput
                     disabled={submitting || (actionProgress.current?.completed || 0) > 0}
-                    type="number"
-                    min="0"
-                    step="any"
                     value={newMonthlyRent}
-                    onChange={e => setNewMonthlyRent(e.target.value)}
+                    onValueChange={setNewMonthlyRent}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-bold text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-none"
                   />
                 </div>
@@ -1283,39 +1275,30 @@ export default function RentalActionModal({
 
                 <div>
                   <label className="block text-slate-700 font-bold mb-1">หักค่าน้ำ / ค่าไฟค้างชำระ (บาท)</label>
-                  <input
+                  <CurrencyInput
                     disabled={submitting || (actionProgress.current?.completed || 0) > 0}
-                    type="number"
-                    min="0"
-                    step="any"
                     value={utilityDeduction}
-                    onChange={e => setUtilityDeduction(e.target.value)}
+                    onValueChange={setUtilityDeduction}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-medium focus:ring-2 focus:ring-rose-500 focus:outline-none"
                   />
                 </div>
 
                 <div>
                   <label className="block text-slate-700 font-bold mb-1">หักค่าความเสียหาย/ซ่อมแซม (บาท)</label>
-                  <input
+                  <CurrencyInput
                     disabled={submitting || (actionProgress.current?.completed || 0) > 0}
-                    type="number"
-                    min="0"
-                    step="any"
                     value={damageDeduction}
-                    onChange={e => setDamageDeduction(e.target.value)}
+                    onValueChange={setDamageDeduction}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-medium focus:ring-2 focus:ring-rose-500 focus:outline-none"
                   />
                 </div>
 
                 <div>
                   <label className="block text-slate-700 font-bold mb-1">หักค่าทำความสะอาด (บาท)</label>
-                  <input
+                  <CurrencyInput
                     disabled={submitting || (actionProgress.current?.completed || 0) > 0}
-                    type="number"
-                    min="0"
-                    step="any"
                     value={cleaningDeduction}
-                    onChange={e => setCleaningDeduction(e.target.value)}
+                    onValueChange={setCleaningDeduction}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-medium focus:ring-2 focus:ring-rose-500 focus:outline-none"
                   />
                 </div>

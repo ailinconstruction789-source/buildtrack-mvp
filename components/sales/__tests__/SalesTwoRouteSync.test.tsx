@@ -77,7 +77,7 @@ async function openHub(name: string) {
   await waitFor(() => expect(screen.getByRole('textbox', { name: 'ชื่อลูกค้า' })).not.toBeDisabled());
   return view;
 }
-const edit = (name: string, value: string) => fireEvent.change(screen.getByRole(name === 'ธนาคาร' ? 'combobox' : mapMode && ['ราคาขายสุทธิ', 'ราคาประเมิน'].includes(name) ? 'spinbutton' : 'textbox', { name }), { target: { value } });
+const edit = (name: string, value: string) => fireEvent.change(screen.getByRole(name === 'ธนาคาร' ? 'combobox' : 'textbox', { name }), { target: { value } });
 async function save() {
   fireEvent.click(screen.getByRole('button', { name: mapMode ? 'บันทึกการเปลี่ยนแปลง' : 'บันทึกข้อมูล' }));
   await waitFor(() => expect(mapMode ? screen.queryByRole('textbox', { name: 'ชื่อลูกค้า' }) : screen.queryByRole('dialog', { name: 'สถานะหลังจอง' })).not.toBeInTheDocument());
@@ -94,14 +94,14 @@ describe('bidirectional customer editing with mock database only', () => {
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'ชื่อลูกค้า' })).toHaveValue('Updated from Lead'));
     expect(screen.getByRole('textbox', { name: 'เบอร์โทรศัพท์' })).toHaveValue('0899999999');
     expect(screen.getByRole('textbox', { name: 'อาชีพ' })).toHaveValue('Engineer');
-    expect(screen.getByRole('spinbutton', { name: 'ราคาขายสุทธิ' })).toHaveValue(2650000);
+    expect(screen.getByRole('textbox', { name: 'ราคาขายสุทธิ' })).toHaveValue('2,650,000');
     expect(screen.getByRole('button', { name: STATUS_CONFIG.Contracted.label })).toHaveAttribute('aria-pressed', 'true');
     choose('document_prep');
     expect(screen.getByRole('combobox', { name: 'ธนาคาร' })).toHaveValue('กสิกรไทย');
     edit('ชื่อลูกค้า', 'Updated from Map'); edit('ธนาคาร', 'ไทยพาณิชย์'); edit('ราคาขายสุทธิ', '2600000'); edit('หมายเหตุสถานะ', 'Map note');
     await save(); map.unmount();
     await openHub('Updated from Map');
-    expect(screen.getByRole('textbox', { name: 'ราคาขายสุทธิ' })).toHaveValue('2600000'); expect(screen.getByRole('combobox', { name: 'ธนาคาร' })).toHaveValue('ไทยพาณิชย์');
+    expect(screen.getByRole('textbox', { name: 'ราคาขายสุทธิ' })).toHaveValue('2,600,000'); expect(screen.getByRole('combobox', { name: 'ธนาคาร' })).toHaveValue('ไทยพาณิชย์');
     expect(db.lead.notes).toContain('Lead note'); expect(db.lead.notes).toContain('Map note'); expect(db.lead.notes).toContain('Original history');
     expect(db.writes.mock.calls.map(call => call[0])).toEqual(['sales', 'leads', 'status_history', 'sales', 'leads', 'status_history']);
     expect(db.sale.crm_stage).toBe('document_prep');

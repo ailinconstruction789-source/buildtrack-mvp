@@ -688,7 +688,7 @@ describe('Transfer promotions display, net price calculation, and post-handover 
 
     // landOfficePrice should be pre-populated from plots.land_appraisal_price instead of blank
     const landInput = screen.getByRole('textbox', { name: 'ราคา ทด.13 (ประเมินที่ดิน)' }) as HTMLInputElement;
-    expect(landInput.value).toBe('3750000');
+    expect(landInput.value).toBe('3,750,000');
 
     // Transition to transferred WITHOUT re-typing landOfficePrice
     fireEvent.change(stageSelect, { target: { value: 'transferred' } });
@@ -757,7 +757,7 @@ describe('Transfer promotions display, net price calculation, and post-handover 
 
     const landInput = await screen.findByRole('textbox', { name: 'ราคา ทด.13 (ประเมินที่ดิน)' }) as HTMLInputElement;
     await waitFor(() => expect(landInput).not.toBeDisabled());
-    expect(landInput.value).toBe('3750000');
+    expect(landInput.value).toBe('3,750,000');
 
     fireEvent.change(landInput, { target: { value: '3900000' } });
     fireEvent.click(screen.getByRole('button', { name: 'บันทึกข้อมูล' }));

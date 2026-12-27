@@ -14,6 +14,7 @@ import { loadAvailablePlots } from '@/lib/sales/plotAvailabilityClient';
 import AvailablePlotSelect from './AvailablePlotSelect';
 import { CentralPendingError, clearCentralPending, readCentralPending, writeCentralPending } from '@/lib/sales/centralPending';
 import SalesOverlay from './SalesOverlay';
+import CurrencyInput from '@/components/ui/CurrencyInput';
 
 interface Props {
   snapshot: CentralSnapshot;
@@ -561,10 +562,9 @@ function CentralLeadFormSession({ snapshot, save, onSaved, onClose }: Props) {
                     <span className="flex items-center gap-1"><DollarSign size={12} className="text-slate-500" /> ราคาก่อนส่วนลด (บาท) <span className="text-rose-500">*</span></span>
                     {plotInfo?.selling_price && <span className="text-[10px] text-emerald-600 font-semibold">(ดึงจากระบบ)</span>}
                   </label>
-                  <input
-                    type="text"
+                  <CurrencyInput
                     value={listPrice}
-                    onChange={(e) => setListPrice(e.target.value)}
+                    onValueChange={setListPrice}
                     placeholder="เช่น 2,793,000"
                     className="w-full text-xs font-bold bg-white border border-slate-200 rounded-xl px-3 py-2 text-slate-800 focus:ring-2 focus:ring-orange-500"
                   />
@@ -574,10 +574,9 @@ function CentralLeadFormSession({ snapshot, save, onSaved, onClose }: Props) {
                   <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
                     <Tag size={12} className="text-rose-500" /> ส่วนลด (บาท - ใส่ 0 หากไม่มี)
                   </label>
-                  <input
-                    type="text"
+                  <CurrencyInput
                     value={discount}
-                    onChange={(e) => setDiscount(e.target.value)}
+                    onValueChange={setDiscount}
                     placeholder="0"
                     className="w-full text-xs font-bold bg-white border border-slate-200 rounded-xl px-3 py-2 text-rose-700 focus:ring-2 focus:ring-orange-500"
                   />
@@ -611,10 +610,9 @@ function CentralLeadFormSession({ snapshot, save, onSaved, onClose }: Props) {
                   <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
                     <CreditCard size={12} className="text-orange-600" /> เงินจองที่รับ (บาท) <span className="text-rose-500">*</span>
                   </label>
-                  <input
-                    type="text"
+                  <CurrencyInput
                     value={deposit}
-                    onChange={(e) => setDeposit(e.target.value)}
+                    onValueChange={setDeposit}
                     placeholder="10,000"
                     className="w-full text-xs font-bold bg-white border border-slate-200 rounded-xl px-3 py-2 text-slate-800 focus:ring-2 focus:ring-orange-500"
                   />

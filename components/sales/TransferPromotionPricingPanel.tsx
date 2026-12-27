@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import CurrencyInput from '@/components/ui/CurrencyInput';
 import {
   extractCashValueFromPromoRow,
   formatShortThaiDate,
@@ -169,25 +170,23 @@ export default function TransferPromotionPricingPanel({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <label className="block text-xs font-bold text-emerald-800">
             ราคาขายสุทธิ (บาท)
-            <input
-              type="number"
+            <CurrencyInput
               aria-label="ราคาขายสุทธิ (หลังโอน)"
               disabled={locked || savingStandalone}
               value={price}
-              onChange={(e) => onPriceChange?.(e.target.value)}
-              placeholder="เช่น 2080000"
+              onValueChange={(val) => onPriceChange?.(val)}
+              placeholder="เช่น 2,080,000"
               className="mt-1 block w-full border border-emerald-300 bg-emerald-50/40 rounded-xl px-3 py-2 text-sm font-bold text-slate-900 focus:outline-none focus:border-emerald-500 disabled:bg-slate-100"
             />
           </label>
           <label className="block text-xs font-bold text-blue-800">
             ราคา ทด.13 (บาท)
-            <input
-              type="number"
+            <CurrencyInput
               aria-label="ราคา ทด.13 (หลังโอน)"
               disabled={locked || savingStandalone}
               value={landOfficePrice}
-              onChange={(e) => onLandOfficePriceChange?.(e.target.value)}
-              placeholder="เช่น 2200000"
+              onValueChange={(val) => onLandOfficePriceChange?.(val)}
+              placeholder="เช่น 2,200,000"
               className="mt-1 block w-full border border-blue-300 bg-blue-50/40 rounded-xl px-3 py-2 text-sm font-bold text-slate-900 focus:outline-none focus:border-blue-500 disabled:bg-slate-100"
             />
           </label>
@@ -414,15 +413,12 @@ export default function TransferPromotionPricingPanel({
           )}
         </div>
         <div className={`grid gap-2 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
-          <input
-            type="number"
-            min={0}
-            step="any"
+          <CurrencyInput
             aria-label="ส่วนลดพิเศษเพิ่มเติม ณ วันโอน (บาท)"
             disabled={locked || savingStandalone}
             value={extraTransferDiscount}
-            onChange={(e) => onExtraTransferDiscountChange(e.target.value)}
-            placeholder="จำนวนเงินส่วนลด (บาท) เช่น 50000"
+            onValueChange={(val) => onExtraTransferDiscountChange(val)}
+            placeholder="จำนวนเงินส่วนลด (บาท) เช่น 50,000"
             className="w-full px-3 py-1.5 text-xs font-bold bg-white border border-sky-300 rounded-lg text-slate-900 focus:outline-none focus:border-sky-500 disabled:bg-slate-100"
           />
           <input

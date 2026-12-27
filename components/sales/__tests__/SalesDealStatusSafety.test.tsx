@@ -83,7 +83,7 @@ describe('shared Lead / Project Map customer editor safety', () => {
   });
   it('loads canonical profile, price and bank instead of stale parent values', async () => {
     open(); await ready(); expect(screen.getByRole('textbox', { name: 'ชื่อลูกค้า' })).toHaveValue('Fresh Customer');
-    expect(screen.getByRole('textbox', { name: 'ราคาขายสุทธิ' })).toHaveValue('2793000'); expect(screen.getByRole('combobox', { name: 'ธนาคาร' })).toHaveValue('ธนาคารเดิม');
+    expect(screen.getByRole('textbox', { name: 'ราคาขายสุทธิ' })).toHaveValue('2,793,000'); expect(screen.getByRole('combobox', { name: 'ธนาคาร' })).toHaveValue('ธนาคารเดิม');
     expect(screen.getByRole('button', { name: 'บันทึกข้อมูล' })).toBeDisabled(); expect(mocks.write).not.toHaveBeenCalled();
   });
   it('saves profile, price, bank and note without advancing the stage or changing plot prices', async () => {

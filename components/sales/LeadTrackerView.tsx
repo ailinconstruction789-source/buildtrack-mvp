@@ -31,6 +31,7 @@ import {
 } from '@/lib/sales/dealClassification';
 import CancelRentalBookingModal from './CancelRentalBookingModal';
 import { appAlert } from '@/lib/ui/appDialog';
+import CurrencyInput from '@/components/ui/CurrencyInput';
 
 interface LeadTrackerViewProps {
   leads: Lead[];
@@ -84,6 +85,8 @@ export default function LeadTrackerView({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [newLeadPlot, setNewLeadPlot] = useState<InterestedPlot | null>(null);
   const [visitPlot, setVisitPlot] = useState<InterestedPlot | null>(null);
+  const [bookingSalePrice, setBookingSalePrice] = useState('3000000');
+  const [bookingDepositAmount, setBookingDepositAmount] = useState('10000');
 
   // New Lead Form State
   const [newLeadForm, setNewLeadForm] = useState({
@@ -1213,8 +1216,8 @@ export default function LeadTrackerView({
               const selectedOpt = plotSelect.options[plotSelect.selectedIndex];
               const pId = selectedOpt.value;
               const pName = selectedOpt.text;
-              const price = Number(e.target.salePrice.value) || 0;
-              const deposit = Number(e.target.bookingAmount.value) || 0;
+              const price = Number(String(bookingSalePrice || e.target.salePrice?.value || '').replace(/,/g, '')) || 0;
+              const deposit = Number(String(bookingDepositAmount || e.target.bookingAmount?.value || '').replace(/,/g, '')) || 0;
               handleConvertToBooking(showBookingModal.lead!, pId, pName, price, deposit);
             }} className="space-y-4 text-xs">
               <div>
@@ -1236,21 +1239,21 @@ export default function LeadTrackerView({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-slate-700 font-bold mb-1">ราคาขายตกลง (บาท) *</label>
-                  <input
+                  <CurrencyInput
                     name="salePrice"
-                    type="number"
                     required
-                    defaultValue={3000000}
+                    value={bookingSalePrice}
+                    onValueChange={setBookingSalePrice}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 font-bold text-slate-800 focus:ring-2 focus:ring-orange-500 focus:bg-white focus:outline-none"
                   />
                 </div>
                 <div>
                   <label className="block text-slate-700 font-bold mb-1">เงินจอง (บาท) *</label>
-                  <input
+                  <CurrencyInput
                     name="bookingAmount"
-                    type="number"
                     required
-                    defaultValue={10000}
+                    value={bookingDepositAmount}
+                    onValueChange={setBookingDepositAmount}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 font-bold text-slate-800 focus:ring-2 focus:ring-orange-500 focus:bg-white focus:outline-none"
                   />
                 </div>
