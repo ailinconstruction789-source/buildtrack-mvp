@@ -198,9 +198,11 @@ export default function CentralLeadBookingModal({
     });
 
     const nextChoices: Record<string, PromotionBookingChoice> = {};
-    // Secondary (แลกส่วนลดได้): default to 'items' (รับของแถมแบบที่ 1)
+    // Secondary:
+    // - items_or_discount (เช่น เฟอร์นิเจอร์+ผ้าม่านแลกส่วนลดได้): default to 'items' (รับของแถมแบบที่ 1)
+    // - items_only (เช่น ชุดบ้านตัวอย่าง / Pool Villa ที่ยังไม่เปิดแลกส่วนลด): default to 'none' (opt-in เฉพาะแปลงบ้านตัวอย่าง)
     grouped.secondary.forEach((promo) => {
-      nextChoices[promo.id] = promo.reward_mode === 'discount_only' ? 'none' : 'items';
+      nextChoices[promo.id] = promo.reward_mode === 'items_or_discount' ? 'items' : 'none';
     });
     // Special / Monthly:
     // - Booking-day immediate discount (e.g. 72h): auto-check ONLY when visitDateIso qualifies!
@@ -1441,21 +1443,28 @@ export default function CentralLeadBookingModal({
                     )}
                   </div>
 
-                  {/* Column 2: โปรโมชั่นรอง (แลกเป็นส่วนลดได้ เช่น เฟอร์นิเจอร์ + ผ้าม่าน 1 ชั้น 100k / 2 ชั้น 150k) */}
+                  {/* Column 2: โปรโมชั่นรอง (แลกเป็นส่วนลดได้ หรือ แพ็กเกจเสริมเฉพาะแปลงเช่นบ้านตัวอย่าง) */}
                   {activePromosByTier.secondary.length > 0 && (
                     <div className="bg-amber-50/60 p-3 rounded-xl border border-amber-200 space-y-2">
                       <div className="flex items-center justify-between flex-wrap gap-1">
                         <span className="text-xs font-black text-amber-950 flex items-center gap-1.5">
-                          🛋️ 2. โปรโมชั่นรอง (แลกเป็นส่วนลดได้)
+                          🛋️ 2. โปรโมชั่นรอง{' '}
+                          {activePromosByTier.secondary.some((p) => p.reward_mode !== 'items_only')
+                            ? '(แลกเป็นส่วนลดได้)'
+                            : '(ชุดของแถมเสริม / บ้านตัวอย่าง)'}
                         </span>
                         <span className="text-[10px] font-bold text-amber-800">
-                          เลือกได้ว่าจะรับของแถม หรือไม่เอาแลกเป็นส่วนลด
+                          {activePromosByTier.secondary.some((p) => p.reward_mode !== 'items_only')
+                            ? 'เลือกได้ว่าจะรับของแถม หรือไม่เอาแลกเป็นส่วนลด'
+                            : 'เลือกกดรับของแถมเฉพาะแปลงที่ร่วมรายการ (ยังไม่เปิดแลกส่วนลด)'}
                         </span>
                       </div>
 
                       <div className="space-y-2">
                         {activePromosByTier.secondary.map((promo) => {
-                          const choice = promoChoices[promo.id] ?? 'items';
+                          const choice =
+                            promoChoices[promo.id] ??
+                            (promo.reward_mode === 'items_or_discount' ? 'items' : 'none');
                           const condText = promo.condition_label || formatConditionLabel(promo.condition_config);
                           return (
                             <div
