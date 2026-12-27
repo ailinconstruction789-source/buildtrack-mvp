@@ -36,7 +36,10 @@ import {
   FileCheck,
   X,
   Info,
-  User
+  User,
+  Pencil,
+  Save,
+  Loader2
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { 
@@ -68,9 +71,15 @@ import {
 import CancelRentalBookingModal from './CancelRentalBookingModal';
 import { canEditSalesRole } from '@/lib/sales/leadStage';
 import { isAdminWriteRole } from '@/lib/sales/rentalTxClient';
-import { subscribeToSalesSync } from '@/lib/sales/salesSyncBroadcast';
+import { broadcastSalesSync, subscribeToSalesSync } from '@/lib/sales/salesSyncBroadcast';
 import { getDeviceSwrMemory, readDeviceSwrCache, writeDeviceSwrCache } from '@/lib/cache/deviceSwrCache';
 import { appAlert } from '@/lib/ui/appDialog';
+import CurrencyInput from '@/components/ui/CurrencyInput';
+import {
+  computeGrossUp5Pct,
+  updateRentalInceptionFinancials,
+  type RentalInceptionEditTarget,
+} from '@/lib/sales/rentalContractEdit';
 
 interface RentalWorkspaceCachePayload {
   contracts: RentalContract[];
@@ -84,14 +93,117 @@ export interface RentalInceptionDetailModalProps {
   isOpen: boolean;
   onClose: () => void;
   details: RentalInceptionDetails | null;
+  contract?: RentalInceptionEditTarget | null;
+  canEdit?: boolean;
+  onSaved?: (updatedDetails: RentalInceptionDetails) => void | Promise<void>;
 }
 
 export const RentalInceptionDetailModal = React.memo(function RentalInceptionDetailModal({
   isOpen,
   onClose,
-  details
+  details,
+  contract,
+  canEdit = false,
+  onSaved,
 }: RentalInceptionDetailModalProps) {
+  const [isEditing, setIsEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [editError, setEditError] = useState('');
+  const [saveNotice, setSaveNotice] = useState('');
+  const [tenantNameInput, setTenantNameInput] = useState('');
+  const [monthlyRentInput, setMonthlyRentInput] = useState('');
+  const [bookingAmountInput, setBookingAmountInput] = useState('');
+  const [contractFeeInput, setContractFeeInput] = useState('');
+  const [securityDepositInput, setSecurityDepositInput] = useState('');
+  const [advanceRentInput, setAdvanceRentInput] = useState('');
+  const [syncUnpaidPayments, setSyncUnpaidPayments] = useState(true);
+
+  useEffect(() => {
+    if (!isOpen || !details) return;
+    setIsEditing(false);
+    setSaving(false);
+    setEditError('');
+    setSaveNotice('');
+    setTenantNameInput(details.tenantName || contract?.tenant_name || '');
+    setMonthlyRentInput(String(details.monthlyRent ?? contract?.monthly_rent ?? 0));
+    setBookingAmountInput(String(details.bookingAmount ?? contract?.booking_amount ?? 0));
+    setContractFeeInput(String(details.contractFee ?? contract?.contract_fee ?? 0));
+    setSecurityDepositInput(String(details.securityDeposit ?? contract?.security_deposit ?? 0));
+    setAdvanceRentInput(String(details.advanceRent ?? contract?.advance_rent ?? 0));
+    setSyncUnpaidPayments(true);
+  }, [isOpen, details, contract]);
+
   if (!isOpen || !details) return null;
+
+  const canModifyContract = Boolean(canEdit && contract);
+  const hasRealContract = Boolean(contract?.id && !String(contract.id).startsWith('lead-booking-'));
+
+  const handleStartEdit = () => {
+    setEditError('');
+    setSaveNotice('');
+    setTenantNameInput(details.tenantName || contract?.tenant_name || '');
+    setMonthlyRentInput(String(details.monthlyRent ?? contract?.monthly_rent ?? 0));
+    setBookingAmountInput(String(details.bookingAmount ?? contract?.booking_amount ?? 0));
+    setContractFeeInput(String(details.contractFee ?? contract?.contract_fee ?? 0));
+    setSecurityDepositInput(String(details.securityDeposit ?? contract?.security_deposit ?? 0));
+    setAdvanceRentInput(String(details.advanceRent ?? contract?.advance_rent ?? 0));
+    setSyncUnpaidPayments(true);
+    setIsEditing(true);
+  };
+
+  const handleApplyGrossUp5Pct = () => {
+    const base = parseFloat(monthlyRentInput) || 0;
+    if (base <= 0) return;
+    const grossed = computeGrossUp5Pct(base);
+    setMonthlyRentInput(String(grossed));
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!contract || saving) return;
+    setEditError('');
+    setSaveNotice('');
+    setSaving(true);
+    try {
+      const result = await updateRentalInceptionFinancials(
+        supabase,
+        contract,
+        {
+          tenantName: tenantNameInput,
+          monthlyRent: parseFloat(monthlyRentInput) || 0,
+          bookingAmount: parseFloat(bookingAmountInput) || 0,
+          contractFee: parseFloat(contractFeeInput) || 0,
+          securityDeposit: parseFloat(securityDepositInput) || 0,
+          advanceRent: parseFloat(advanceRentInput) || 0,
+          syncUnpaidPayments,
+        },
+        details
+      );
+
+      if (!result.success || !result.updatedDetails) {
+        setEditError(result.error || 'ไม่สามารถบันทึกการแก้ไขได้');
+        return;
+      }
+
+      broadcastSalesSync({
+        type: 'rental_contract_updated',
+        projectName: contract.project_name,
+        plotId: contract.plot_id,
+        leadId: contract.lead_id,
+      });
+      if (onSaved) {
+        await onSaved(result.updatedDetails);
+      }
+      setIsEditing(false);
+      setSaveNotice(
+        result.warnings && result.warnings.length > 0
+          ? `บันทึกสัญญาเช่าแล้ว (แจ้งเตือน: ${result.warnings.join(', ')})`
+          : 'บันทึกชื่อผู้เช่าและข้อมูลราคาเช่าเรียบร้อยแล้ว'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const formatDateDisplay = (dateStr?: string | null): string => {
     if (!dateStr || dateStr === '-') return '-';
@@ -111,13 +223,13 @@ export const RentalInceptionDetailModal = React.memo(function RentalInceptionDet
     ? (RENTAL_PROGRAM_DETAILS[details.programType] || RENTAL_PROGRAM_DETAILS.program_a)
     : RENTAL_PROGRAM_DETAILS.program_a;
 
-  // Total cash collected at inception
-  const bookingAmt = details.bookingAmount || 0;
-  const contractFeeAmt = details.contractFee || 0;
-  const depositAmt = details.securityDeposit || 0;
-  const advanceRentAmt = details.advanceRent || 0;
+  // Total cash collected at inception (live preview during edit)
+  const bookingAmt = isEditing ? (parseFloat(bookingAmountInput) || 0) : (details.bookingAmount || 0);
+  const contractFeeAmt = isEditing ? (parseFloat(contractFeeInput) || 0) : (details.contractFee || 0);
+  const depositAmt = isEditing ? (parseFloat(securityDepositInput) || 0) : (details.securityDeposit || 0);
+  const advanceRentAmt = isEditing ? (parseFloat(advanceRentInput) || 0) : (details.advanceRent || 0);
   const contractDayCash = contractFeeAmt + depositAmt + advanceRentAmt;
-  const totalInceptionCash = bookingAmt + contractDayCash;
+  const totalInceptionCash = Math.round((bookingAmt + contractDayCash) * 100) / 100;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
@@ -148,184 +260,389 @@ export const RentalInceptionDetailModal = React.memo(function RentalInceptionDet
 
         {/* Content Body */}
         <div className="p-6 space-y-5 overflow-y-auto">
-          
-          {/* Identity Header Card */}
-          <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-xs font-bold text-slate-500">
-                <Building2 size={14} className="text-slate-400" /> {details.projectName || 'ไม่ระบุโครงการ'}
-              </span>
-              <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border ${
-                details.programType === 'program_a'
-                  ? 'bg-blue-50 text-blue-800 border-blue-200'
-                  : details.programType === 'program_b'
-                  ? 'bg-amber-50 text-amber-900 border-amber-300'
-                  : 'bg-purple-50 text-purple-800 border-purple-200'
-              }`}>
-                {programInfo.name}
-              </span>
+          {saveNotice && !isEditing && (
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800 flex items-center gap-2">
+              <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
+              <span>{saveNotice}</span>
             </div>
-            
-            <div className="flex items-baseline justify-between pt-1 border-t border-slate-200/60">
-              <div className="text-xl font-black text-slate-900 flex items-center gap-2">
-                <Home size={18} className="text-amber-600" />
-                แปลง {details.plotName || '-'}
-              </div>
-              <div className="text-xs font-bold text-slate-700 flex items-center gap-1">
-                <User size={14} className="text-slate-400" />
-                {details.tenantName || 'ไม่ระบุผู้เช่า'}
-              </div>
-            </div>
-          </div>
+          )}
 
-          {/* 7 Key Financial Inception Items */}
-          <div className="space-y-3">
-            <div className="text-xs font-black text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
-              <Info size={14} className="text-amber-600" />
-              สรุปเงื่อนไขการเงิน 7 รายการหลัก
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              
-              {/* 1. แปลงที่ */}
-              <div className="p-3 bg-slate-50/80 rounded-xl border border-slate-200/70 space-y-0.5">
-                <div className="text-[11px] text-slate-500 font-bold flex items-center gap-1">
-                  <Home size={13} className="text-slate-400" /> 1. แปลงที่ & โครงการ
+          {isEditing ? (
+            <form id="rental-inception-edit-form" onSubmit={handleSaveEdit} className="space-y-4">
+              {/* Identity Context Banner */}
+              <div className="p-3.5 bg-amber-50/70 rounded-2xl border border-amber-200 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-black text-amber-950">
+                  <Home size={16} className="text-amber-600" />
+                  <span>{details.projectName || 'ไม่ระบุโครงการ'} • แปลง {details.plotName || '-'}</span>
                 </div>
-                <div className="text-sm font-black text-slate-900 font-mono">
-                  แปลง {details.plotName || '-'}
-                </div>
-                <div className="text-[10px] text-slate-400">{details.projectName || '-'}</div>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-white border border-amber-200 text-amber-800">
+                  {programInfo.name}
+                </span>
               </div>
 
-              {/* 2. วันที่จอง */}
-              <div className="p-3 bg-slate-50/80 rounded-xl border border-slate-200/70 space-y-0.5">
-                <div className="text-[11px] text-slate-500 font-bold flex items-center gap-1">
-                  <Calendar size={13} className="text-amber-600" /> 2. วันที่จองเช่า
+              {editError && (
+                <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-700 flex items-center gap-2">
+                  <AlertCircle size={15} className="shrink-0" />
+                  <span>{editError}</span>
                 </div>
-                <div className="text-sm font-black text-slate-900 font-mono">
-                  {formatDateDisplay(details.bookingDate)}
-                </div>
-                <div className="text-[10px] text-slate-400">วันชำระเงินจอง</div>
+              )}
+
+              {/* Tenant Name */}
+              <div>
+                <label htmlFor="inception-edit-tenant-name" className="block text-xs font-bold text-slate-800 mb-1">
+                  ชื่อผู้เช่า / ชื่อบริษัท *
+                </label>
+                <input
+                  id="inception-edit-tenant-name"
+                  type="text"
+                  required
+                  disabled={saving}
+                  value={tenantNameInput}
+                  onChange={(e) => setTenantNameInput(e.target.value)}
+                  placeholder="เช่น บริษัท รีแล็กซ์ แม็กซ์ (ไทยแลนด์) จำกัด"
+                  className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-bold text-slate-900 focus:ring-2 focus:ring-amber-500 focus:outline-none disabled:bg-slate-100"
+                />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  เมื่อบันทึก ระบบจะอัปเดตชื่อในสัญญาเช่า, แผนผังแปลง, ตารางค่างวด และ Lead ให้ตรงกันทั้งหมด
+                </p>
               </div>
 
-              {/* 3. ค่าจองเท่าไหร่ */}
-              <div className="p-3 bg-amber-50/50 rounded-xl border border-amber-200 space-y-0.5">
-                <div className="text-[11px] text-amber-800 font-bold flex items-center gap-1">
-                  <DollarSign size={13} className="text-amber-600" /> 3. ค่าจอง (เงินจองเช่า)
+              {/* Monthly Rent + Gross-up 5% helper */}
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label htmlFor="inception-edit-monthly-rent" className="text-xs font-bold text-slate-800">
+                    ค่าเช่ารายเดือน (บาท) *
+                  </label>
+                  <button
+                    type="button"
+                    disabled={saving || (parseFloat(monthlyRentInput) || 0) <= 0}
+                    onClick={handleApplyGrossUp5Pct}
+                    className="px-2 py-0.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-[10px] font-black text-indigo-800 transition-colors cursor-pointer disabled:opacity-40"
+                    title="คำนวณรวมภาษีหัก ณ ที่จ่าย 5% (ยอดสุทธิ ÷ 0.95)"
+                  >
+                    ⚡ คำนวณรวม 5% (÷ 0.95)
+                  </button>
                 </div>
-                <div className="text-base font-black text-amber-950 font-mono">
-                  {details.bookingAmount !== null && details.bookingAmount !== undefined
-                    ? `฿${details.bookingAmount.toLocaleString()} บ.`
-                    : '-'}
-                </div>
-                <div className="text-[10px] text-amber-700">ถือครองสิทธิ์แปลง</div>
+                <CurrencyInput
+                  id="inception-edit-monthly-rent"
+                  required
+                  disabled={saving}
+                  value={monthlyRentInput}
+                  onValueChange={setMonthlyRentInput}
+                  placeholder="เช่น 35,789.47"
+                  className="w-full bg-white border-2 border-indigo-300 rounded-xl px-3.5 py-2.5 text-sm font-black font-mono text-indigo-950 focus:ring-2 focus:ring-indigo-500 focus:outline-none disabled:bg-slate-100"
+                />
               </div>
 
-              {/* 4. วันที่ทำสัญญา */}
-              <div className="p-3 bg-slate-50/80 rounded-xl border border-slate-200/70 space-y-0.5">
-                <div className="text-[11px] text-slate-500 font-bold flex items-center gap-1">
-                  <Clock size={13} className="text-blue-600" /> 4. วันที่ทำสัญญา
+              {/* Financial Inception Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="inception-edit-booking-amount" className="block text-xs font-bold text-amber-900 mb-1">
+                    3. ค่าจอง / เงินจองเช่า (บาท)
+                  </label>
+                  <CurrencyInput
+                    id="inception-edit-booking-amount"
+                    disabled={saving}
+                    value={bookingAmountInput}
+                    onValueChange={setBookingAmountInput}
+                    placeholder="0"
+                    className="w-full bg-amber-50/40 border border-amber-300 rounded-xl px-3 py-2 text-xs font-black font-mono text-slate-900 focus:bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none disabled:bg-slate-100"
+                  />
                 </div>
-                <div className="text-sm font-black text-slate-900 font-mono">
-                  {formatDateDisplay(details.contractDate)}
+
+                <div>
+                  <label htmlFor="inception-edit-contract-fee" className="block text-xs font-bold text-purple-900 mb-1">
+                    5. ค่าทำสัญญา (Contract Fee)
+                  </label>
+                  <CurrencyInput
+                    id="inception-edit-contract-fee"
+                    disabled={saving}
+                    value={contractFeeInput}
+                    onValueChange={setContractFeeInput}
+                    placeholder="0"
+                    className="w-full bg-purple-50/40 border border-purple-300 rounded-xl px-3 py-2 text-xs font-black font-mono text-slate-900 focus:bg-white focus:ring-2 focus:ring-purple-500 focus:outline-none disabled:bg-slate-100"
+                  />
                 </div>
-                <div className="text-[10px] text-slate-400">วันลงนามสัญญาเช่าจริง</div>
+
+                <div>
+                  <label htmlFor="inception-edit-security-deposit" className="block text-xs font-bold text-emerald-900 mb-1">
+                    6. เงินประกันความเสียหาย (บาท)
+                  </label>
+                  <CurrencyInput
+                    id="inception-edit-security-deposit"
+                    disabled={saving}
+                    value={securityDepositInput}
+                    onValueChange={setSecurityDepositInput}
+                    placeholder="0"
+                    className="w-full bg-emerald-50/40 border border-emerald-300 rounded-xl px-3 py-2 text-xs font-black font-mono text-slate-900 focus:bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="inception-edit-advance-rent" className="block text-xs font-bold text-slate-800 mb-1">
+                    7. ค่าเช่าล่วงหน้า (บาท)
+                  </label>
+                  <CurrencyInput
+                    id="inception-edit-advance-rent"
+                    disabled={saving}
+                    value={advanceRentInput}
+                    onValueChange={setAdvanceRentInput}
+                    placeholder="0"
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-black font-mono text-slate-900 focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-none disabled:bg-slate-100"
+                  />
+                </div>
               </div>
 
-              {/* 5. ค่าทำสัญญาเท่าไหร่ */}
-              <div className="p-3 bg-purple-50/60 rounded-xl border border-purple-200 space-y-0.5">
-                <div className="text-[11px] text-purple-900 font-bold flex items-center gap-1">
-                  <FileCheck size={13} className="text-purple-600" /> 5. ค่าทำสัญญา (Contract Fee)
-                </div>
-                <div className="text-base font-black text-purple-950 font-mono">
-                  {details.contractFee !== null && details.contractFee !== undefined
-                    ? details.contractFee === 0
-                      ? '฿0 บ. (ไม่มีค่าสัญญา - เฉพาะแบบ C)'
-                      : `฿${details.contractFee.toLocaleString()} บ.`
-                    : details.programType !== 'program_c'
-                    ? '฿0 บ. (ไม่มีค่าสัญญา - เฉพาะแบบ C)'
-                    : '-'}
-                </div>
-                <div className="text-[10px] text-purple-700">
-                  {details.programType === 'program_c' ? 'ค่าธรรมเนียมสัญญาเช่าออมบ้าน' : 'เงื่อนไขเฉพาะ Program C'}
-                </div>
+              {/* Sync Unpaid Payments Toggle */}
+              {hasRealContract && (
+                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-blue-50/70 border border-blue-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={syncUnpaidPayments}
+                    disabled={saving}
+                    onChange={(e) => setSyncUnpaidPayments(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded text-blue-600 focus:ring-blue-500 cursor-pointer"
+                  />
+                  <div className="text-xs">
+                    <span className="font-bold text-blue-950 block">
+                      อัปเดตยอดค่างวดที่ยังไม่ชำระ (Pending / Overdue) ให้ตรงกับค่าเช่ารายเดือนใหม่
+                    </span>
+                    <span className="text-[10px] text-blue-700">
+                      จะไม่แก้ไขยอดของงวดที่รับชำระเงินไปแล้ว (Paid) เพื่อคงประวัติรับเงินเดิม
+                    </span>
+                  </div>
+                </label>
+              )}
+
+              {/* Live Total Preview */}
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-between">
+                <span className="text-xs font-bold text-amber-900">รวมเงินรับวันแรกเข้าทั้งหมด (ใหม่):</span>
+                <span className="text-lg font-black font-mono text-amber-950">
+                  ฿{totalInceptionCash.toLocaleString(undefined, { minimumFractionDigits: Number.isInteger(totalInceptionCash) ? 0 : 2, maximumFractionDigits: 2 })} บ.
+                </span>
               </div>
-
-              {/* 6. เงินประกันเท่าไหร่ */}
-              <div className="p-3 bg-slate-50/80 rounded-xl border border-slate-200/70 space-y-0.5">
-                <div className="text-[11px] text-slate-500 font-bold flex items-center gap-1">
-                  <ShieldCheck size={13} className="text-emerald-600" /> 6. เงินประกันความเสียหาย
-                </div>
-                <div className="text-base font-black text-slate-900 font-mono">
-                  {details.securityDeposit !== null && details.securityDeposit !== undefined
-                    ? `฿${details.securityDeposit.toLocaleString()} บ.`
-                    : '-'}
-                </div>
-                <div className="text-[10px] text-slate-400">เงินประกันคืนเมื่อย้ายออก</div>
-              </div>
-
-              {/* 7. ค่าล่วงหน้าเท่าไหร่ */}
-              <div className="p-3 bg-slate-50/80 rounded-xl border border-slate-200/70 space-y-0.5 sm:col-span-2">
-                <div className="text-[11px] text-slate-500 font-bold flex items-center gap-1">
-                  <CreditCard size={13} className="text-indigo-600" /> 7. ค่าเช่าล่วงหน้า
-                </div>
-                <div className="text-base font-black text-slate-900 font-mono">
-                  {details.advanceRent !== null && details.advanceRent !== undefined
-                    ? details.advanceRent === 0
-                      ? '฿0 บ. (ไม่เก็บค่าเช่าล่วงหน้า)'
-                      : `฿${details.advanceRent.toLocaleString()} บ.`
-                    : '-'}
-                </div>
-                <div className="text-[10px] text-slate-400">
-                  {details.monthlyRent ? `(ค่าเช่ารายเดือน: ฿${details.monthlyRent.toLocaleString()} บ./ด.)` : ''}
-                </div>
-              </div>
-
-            </div>
-          </div>
-
-          {/* Bottom Total Inception Cash Banner */}
-          {totalInceptionCash > 0 && (
-            <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="space-y-0.5">
-                  <span className="text-xs font-bold text-amber-900 flex items-center gap-1">
-                    <CheckCircle2 size={14} className="text-amber-600" /> รวมเงินรับวันแรกเข้าทั้งหมด
+            </form>
+          ) : (
+            <>
+              {/* Identity Header Card */}
+              <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 text-xs font-bold text-slate-500">
+                    <Building2 size={14} className="text-slate-400" /> {details.projectName || 'ไม่ระบุโครงการ'}
                   </span>
-                  <span className="text-[10px] text-amber-700 block">
-                    (เงินจอง + ค่าสัญญา + เงินประกัน + ค่าเช่าล่วงหน้า)
+                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border ${
+                    details.programType === 'program_a'
+                      ? 'bg-blue-50 text-blue-800 border-blue-200'
+                      : details.programType === 'program_b'
+                      ? 'bg-amber-50 text-amber-900 border-amber-300'
+                      : 'bg-purple-50 text-purple-800 border-purple-200'
+                  }`}>
+                    {programInfo.name}
                   </span>
                 </div>
-                <div className="text-xl font-black text-amber-950 font-mono">
-                  ฿{totalInceptionCash.toLocaleString()} <span className="text-xs font-normal text-amber-800">บ.</span>
+                
+                <div className="flex items-baseline justify-between gap-2 pt-1 border-t border-slate-200/60">
+                  <div className="text-xl font-black text-slate-900 flex items-center gap-2 shrink-0">
+                    <Home size={18} className="text-amber-600" />
+                    แปลง {details.plotName || '-'}
+                  </div>
+                  <div className="text-xs font-bold text-slate-700 flex items-center gap-1 text-right">
+                    <User size={14} className="text-slate-400 shrink-0" />
+                    <span>{details.tenantName || 'ไม่ระบุผู้เช่า'}</span>
+                  </div>
                 </div>
               </div>
 
-              {/* Sub-breakdown: เงินจอง vs ยอดชำระวันสัญญา */}
-              <div className="pt-2 border-t border-amber-200/80 grid grid-cols-2 gap-2 text-[11px] font-semibold">
-                <div className="bg-amber-100/70 p-2 rounded-xl text-amber-900 flex flex-col">
-                  <span className="text-[10px] text-amber-700 font-normal">ชำระแล้ว (เงินจอง):</span>
-                  <span className="font-black font-mono text-xs">฿{bookingAmt.toLocaleString()} บ.</span>
+              {/* 7 Key Financial Inception Items */}
+              <div className="space-y-3">
+                <div className="text-xs font-black text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
+                  <Info size={14} className="text-amber-600" />
+                  สรุปเงื่อนไขการเงิน 7 รายการหลัก
                 </div>
-                <div className="bg-amber-200/60 p-2 rounded-xl text-amber-950 flex flex-col">
-                  <span className="text-[10px] text-amber-800 font-normal">ยอดชำระวันสัญญา:</span>
-                  <span className="font-black font-mono text-xs">฿{contractDayCash.toLocaleString()} บ.</span>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  
+                  {/* 1. แปลงที่ */}
+                  <div className="p-3 bg-slate-50/80 rounded-xl border border-slate-200/70 space-y-0.5">
+                    <div className="text-[11px] text-slate-500 font-bold flex items-center gap-1">
+                      <Home size={13} className="text-slate-400" /> 1. แปลงที่ & โครงการ
+                    </div>
+                    <div className="text-sm font-black text-slate-900 font-mono">
+                      แปลง {details.plotName || '-'}
+                    </div>
+                    <div className="text-[10px] text-slate-400">{details.projectName || '-'}</div>
+                  </div>
+
+                  {/* 2. วันที่จอง */}
+                  <div className="p-3 bg-slate-50/80 rounded-xl border border-slate-200/70 space-y-0.5">
+                    <div className="text-[11px] text-slate-500 font-bold flex items-center gap-1">
+                      <Calendar size={13} className="text-amber-600" /> 2. วันที่จองเช่า
+                    </div>
+                    <div className="text-sm font-black text-slate-900 font-mono">
+                      {formatDateDisplay(details.bookingDate)}
+                    </div>
+                    <div className="text-[10px] text-slate-400">วันชำระเงินจอง</div>
+                  </div>
+
+                  {/* 3. ค่าจองเท่าไหร่ */}
+                  <div className="p-3 bg-amber-50/50 rounded-xl border border-amber-200 space-y-0.5">
+                    <div className="text-[11px] text-amber-800 font-bold flex items-center gap-1">
+                      <DollarSign size={13} className="text-amber-600" /> 3. ค่าจอง (เงินจองเช่า)
+                    </div>
+                    <div className="text-base font-black text-amber-950 font-mono">
+                      {details.bookingAmount !== null && details.bookingAmount !== undefined
+                        ? `฿${details.bookingAmount.toLocaleString()} บ.`
+                        : '-'}
+                    </div>
+                    <div className="text-[10px] text-amber-700">ถือครองสิทธิ์แปลง</div>
+                  </div>
+
+                  {/* 4. วันที่ทำสัญญา */}
+                  <div className="p-3 bg-slate-50/80 rounded-xl border border-slate-200/70 space-y-0.5">
+                    <div className="text-[11px] text-slate-500 font-bold flex items-center gap-1">
+                      <Clock size={13} className="text-blue-600" /> 4. วันที่ทำสัญญา
+                    </div>
+                    <div className="text-sm font-black text-slate-900 font-mono">
+                      {formatDateDisplay(details.contractDate)}
+                    </div>
+                    <div className="text-[10px] text-slate-400">วันลงนามสัญญาเช่าจริง</div>
+                  </div>
+
+                  {/* 5. ค่าทำสัญญาเท่าไหร่ */}
+                  <div className="p-3 bg-purple-50/60 rounded-xl border border-purple-200 space-y-0.5">
+                    <div className="text-[11px] text-purple-900 font-bold flex items-center gap-1">
+                      <FileCheck size={13} className="text-purple-600" /> 5. ค่าทำสัญญา (Contract Fee)
+                    </div>
+                    <div className="text-base font-black text-purple-950 font-mono">
+                      {details.contractFee !== null && details.contractFee !== undefined
+                        ? details.contractFee === 0
+                          ? '฿0 บ. (ไม่มีค่าสัญญา - เฉพาะแบบ C)'
+                          : `฿${details.contractFee.toLocaleString()} บ.`
+                        : details.programType !== 'program_c'
+                        ? '฿0 บ. (ไม่มีค่าสัญญา - เฉพาะแบบ C)'
+                        : '-'}
+                    </div>
+                    <div className="text-[10px] text-purple-700">
+                      {details.programType === 'program_c' ? 'ค่าธรรมเนียมสัญญาเช่าออมบ้าน' : 'เงื่อนไขเฉพาะ Program C'}
+                    </div>
+                  </div>
+
+                  {/* 6. เงินประกันเท่าไหร่ */}
+                  <div className="p-3 bg-slate-50/80 rounded-xl border border-slate-200/70 space-y-0.5">
+                    <div className="text-[11px] text-slate-500 font-bold flex items-center gap-1">
+                      <ShieldCheck size={13} className="text-emerald-600" /> 6. เงินประกันความเสียหาย
+                    </div>
+                    <div className="text-base font-black text-slate-900 font-mono">
+                      {details.securityDeposit !== null && details.securityDeposit !== undefined
+                        ? `฿${details.securityDeposit.toLocaleString()} บ.`
+                        : '-'}
+                    </div>
+                    <div className="text-[10px] text-slate-400">เงินประกันคืนเมื่อย้ายออก</div>
+                  </div>
+
+                  {/* 7. ค่าล่วงหน้าเท่าไหร่ */}
+                  <div className="p-3 bg-slate-50/80 rounded-xl border border-slate-200/70 space-y-0.5 sm:col-span-2">
+                    <div className="text-[11px] text-slate-500 font-bold flex items-center gap-1">
+                      <CreditCard size={13} className="text-indigo-600" /> 7. ค่าเช่าล่วงหน้า
+                    </div>
+                    <div className="text-base font-black text-slate-900 font-mono">
+                      {details.advanceRent !== null && details.advanceRent !== undefined
+                        ? details.advanceRent === 0
+                          ? '฿0 บ. (ไม่เก็บค่าเช่าล่วงหน้า)'
+                          : `฿${details.advanceRent.toLocaleString()} บ.`
+                        : '-'}
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      {details.monthlyRent ? `(ค่าเช่ารายเดือน: ฿${details.monthlyRent.toLocaleString()} บ./ด.)` : ''}
+                    </div>
+                  </div>
+
                 </div>
               </div>
-            </div>
+
+              {/* Bottom Total Inception Cash Banner */}
+              {totalInceptionCash > 0 && (
+                <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div className="space-y-0.5">
+                      <span className="text-xs font-bold text-amber-900 flex items-center gap-1">
+                        <CheckCircle2 size={14} className="text-amber-600" /> รวมเงินรับวันแรกเข้าทั้งหมด
+                      </span>
+                      <span className="text-[10px] text-amber-700 block">
+                        (เงินจอง + ค่าสัญญา + เงินประกัน + ค่าเช่าล่วงหน้า)
+                      </span>
+                    </div>
+                    <div className="text-xl font-black text-amber-950 font-mono">
+                      ฿{totalInceptionCash.toLocaleString()} <span className="text-xs font-normal text-amber-800">บ.</span>
+                    </div>
+                  </div>
+
+                  {/* Sub-breakdown: เงินจอง vs ยอดชำระวันสัญญา */}
+                  <div className="pt-2 border-t border-amber-200/80 grid grid-cols-2 gap-2 text-[11px] font-semibold">
+                    <div className="bg-amber-100/70 p-2 rounded-xl text-amber-900 flex flex-col">
+                      <span className="text-[10px] text-amber-700 font-normal">ชำระแล้ว (เงินจอง):</span>
+                      <span className="font-black font-mono text-xs">฿{bookingAmt.toLocaleString()} บ.</span>
+                    </div>
+                    <div className="bg-amber-200/60 p-2 rounded-xl text-amber-950 flex flex-col">
+                      <span className="text-[10px] text-amber-800 font-normal">ยอดชำระวันสัญญา:</span>
+                      <span className="font-black font-mono text-xs">฿{contractDayCash.toLocaleString()} บ.</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
           )}
 
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end">
-          <button
-            onClick={onClose}
-            className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition-colors cursor-pointer"
-          >
-            ปิดหน้าต่าง
-          </button>
+        <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
+          {isEditing ? (
+            <>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => {
+                  setIsEditing(false);
+                  setEditError('');
+                }}
+                className="px-4 py-2.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="submit"
+                form="rental-inception-edit-form"
+                disabled={saving}
+                className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs transition-colors cursor-pointer flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+              >
+                {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                {saving ? 'กำลังบันทึก...' : 'บันทึกการแก้ไข'}
+              </button>
+            </>
+          ) : (
+            <>
+              <div>
+                {canModifyContract && (
+                  <button
+                    type="button"
+                    onClick={handleStartEdit}
+                    className="px-4 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 font-bold text-xs transition-colors cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Pencil size={13} />
+                    แก้ไขชื่อผู้เช่า / ราคาเช่า
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition-colors cursor-pointer"
+              >
+                ปิดหน้าต่าง
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>
@@ -446,10 +763,20 @@ export default function RentalManagementWorkspace({
   const [inceptionModal, setInceptionModal] = useState<{
     isOpen: boolean;
     details: RentalInceptionDetails | null;
+    contract: RentalWorkspaceItem | null;
   }>({
     isOpen: false,
-    details: null
+    details: null,
+    contract: null,
   });
+
+  const openInceptionModal = (contractItem: RentalWorkspaceItem, details: RentalInceptionDetails) => {
+    setInceptionModal({
+      isOpen: true,
+      details,
+      contract: contractItem,
+    });
+  };
 
   const canWriteSales = canEditSalesRole(user?.role);
   const isAdmin = isAdminWriteRole(user?.role);
@@ -1251,10 +1578,7 @@ export default function RentalManagementWorkspace({
                           {contract.program_type === 'program_c' && (
                             <button
                               type="button"
-                              onClick={() => setInceptionModal({
-                                isOpen: true,
-                                details: inception
-                              })}
+                              onClick={() => openInceptionModal(contract, inception)}
                               className="text-[10px] text-purple-700 font-mono font-bold mt-0.5 hover:underline cursor-pointer flex items-center justify-end gap-1 ml-auto"
                               title="คลิกดูข้อมูลการเช่า & การเงินตั้งต้น (7 รายการ)"
                             >
@@ -1287,10 +1611,7 @@ export default function RentalManagementWorkspace({
                             <button
                               type="button"
                               aria-label="ดูข้อมูลการเงินตั้งต้น"
-                              onClick={() => setInceptionModal({
-                                isOpen: true,
-                                details: inception
-                              })}
+                              onClick={() => openInceptionModal(contract, inception)}
                               className="p-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 font-bold transition-colors cursor-pointer border border-purple-200/60"
                               title="ดูข้อมูลการเงินตั้งต้น 7 รายการ (วันจอง เงินจอง วันสัญญา ค่าสัญญา ประกัน ล่วงหน้า)"
                             >
@@ -1394,10 +1715,7 @@ export default function RentalManagementWorkspace({
                         {((effectiveContractFee > 0) || contract.program_type === 'program_c') && (
                           <button
                             type="button"
-                            onClick={() => setInceptionModal({
-                              isOpen: true,
-                              details: inception
-                            })}
+                            onClick={() => openInceptionModal(contract, inception)}
                             className="text-[10px] text-purple-700 font-mono font-bold mt-0.5 hover:underline cursor-pointer flex items-center justify-end gap-1 ml-auto"
                             title="คลิกดูข้อมูลการเช่า & การเงินตั้งต้น (7 รายการ)"
                           >
@@ -1460,10 +1778,7 @@ export default function RentalManagementWorkspace({
                           <button
                             type="button"
                             aria-label="ดูข้อมูลการเงินตั้งต้น"
-                            onClick={() => setInceptionModal({
-                              isOpen: true,
-                              details: inception
-                            })}
+                            onClick={() => openInceptionModal(contract, inception)}
                             className="p-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 font-bold transition-colors cursor-pointer border border-purple-200/60"
                             title="ดูข้อมูลการเงินตั้งต้น 7 รายการ (Inception Details)"
                           >
@@ -1633,10 +1948,7 @@ export default function RentalManagementWorkspace({
                       {contract.program_type === 'program_c' && (
                         <button
                           type="button"
-                          onClick={() => setInceptionModal({
-                            isOpen: true,
-                            details: inception
-                          })}
+                          onClick={() => openInceptionModal(contract, inception)}
                           className="text-[10px] text-purple-700 font-mono font-bold block mt-1 hover:underline cursor-pointer text-left"
                           title="คลิกดูข้อมูลการเช่า & การเงินตั้งต้น (7 รายการ)"
                         >
@@ -1658,10 +1970,7 @@ export default function RentalManagementWorkspace({
                     <button
                       type="button"
                       aria-label="ดูข้อมูลการเงินตั้งต้น"
-                      onClick={() => setInceptionModal({
-                        isOpen: true,
-                        details: inception
-                      })}
+                      onClick={() => openInceptionModal(contract, inception)}
                       className="p-2 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 transition-colors cursor-pointer"
                       title="ดูข้อมูลการเงินตั้งต้น 7 รายการ (Inception Details)"
                     >
@@ -1766,10 +2075,7 @@ export default function RentalManagementWorkspace({
                     {((effectiveContractFee > 0) || contract.program_type === 'program_c') && (
                       <button
                         type="button"
-                        onClick={() => setInceptionModal({
-                          isOpen: true,
-                          details: inception
-                        })}
+                        onClick={() => openInceptionModal(contract, inception)}
                         className="text-[10px] text-purple-700 font-mono font-bold block mt-1 hover:underline cursor-pointer text-left"
                         title="คลิกดูข้อมูลการเช่า & การเงินตั้งต้น (7 รายการ)"
                       >
@@ -1795,10 +2101,7 @@ export default function RentalManagementWorkspace({
                   <button
                     type="button"
                     aria-label="ดูข้อมูลการเงินตั้งต้น"
-                    onClick={() => setInceptionModal({
-                      isOpen: true,
-                      details: inception
-                    })}
+                    onClick={() => openInceptionModal(contract, inception)}
                     className="p-2 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 transition-colors cursor-pointer"
                     title="ดูข้อมูลการเงินตั้งต้น 7 รายการ (Inception Details)"
                   >
@@ -1958,8 +2261,28 @@ export default function RentalManagementWorkspace({
       {inceptionModal.isOpen && (
         <RentalInceptionDetailModal
           isOpen={inceptionModal.isOpen}
-          onClose={() => setInceptionModal({ isOpen: false, details: null })}
+          onClose={() => setInceptionModal({ isOpen: false, details: null, contract: null })}
           details={inceptionModal.details}
+          contract={inceptionModal.contract}
+          canEdit={canWriteSales}
+          onSaved={async (updatedDetails) => {
+            setInceptionModal((prev) => ({
+              ...prev,
+              details: updatedDetails,
+              contract: prev.contract
+                ? {
+                    ...prev.contract,
+                    tenant_name: updatedDetails.tenantName || prev.contract.tenant_name,
+                    monthly_rent: updatedDetails.monthlyRent ?? prev.contract.monthly_rent,
+                    booking_amount: updatedDetails.bookingAmount ?? prev.contract.booking_amount,
+                    contract_fee: updatedDetails.contractFee ?? prev.contract.contract_fee,
+                    security_deposit: updatedDetails.securityDeposit ?? prev.contract.security_deposit,
+                    advance_rent: updatedDetails.advanceRent ?? prev.contract.advance_rent,
+                  }
+                : null,
+            }));
+            await fetchContractsData(true);
+          }}
         />
       )}
 
