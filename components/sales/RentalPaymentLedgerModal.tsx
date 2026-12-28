@@ -27,10 +27,20 @@ import {
   Wrench,
   Image as ImageIcon,
   Trash2,
-  Loader2
+  Loader2,
+  Pencil,
+  Calculator
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import CurrencyInput from '@/components/ui/CurrencyInput';
+import { canEditSalesRole } from '@/lib/sales/leadStage';
+import { broadcastSalesSync } from '@/lib/sales/salesSyncBroadcast';
+import {
+  computeInclusiveDayCount,
+  computeProratedRent,
+  formatProratedPeriodLabel,
+  saveRentalInstallmentTerms,
+} from '@/lib/sales/rentalContractEdit';
 import { 
   RentalContract, 
   RentalPaymentRecord, 
@@ -107,6 +117,23 @@ export default function RentalPaymentLedgerModal({
   const [viewingSlip, setViewingSlip] = useState<{ url: string; isCash: boolean } | null>(null);
   const slipFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Per-Installment Edit Dialog State (e.g. prorated 1st month 24-30 Sep or fixing rent typo)
+  const [editPeriodDialog, setEditPeriodDialog] = useState<{
+    isOpen: boolean;
+    period: RentalPaymentRecord | null;
+  }>({ isOpen: false, period: null });
+  const [editAmountDue, setEditAmountDue] = useState<string>('');
+  const [editPeriodLabel, setEditPeriodLabel] = useState<string>('');
+  const [editDueDate, setEditDueDate] = useState<string>('');
+  const [editNotes, setEditNotes] = useState<string>('');
+  const [editSyncPaidAmount, setEditSyncPaidAmount] = useState<boolean>(true);
+  const [prorateStartDate, setProrateStartDate] = useState<string>('');
+  const [prorateEndDate, setProrateEndDate] = useState<string>('');
+  const [editPeriodSaving, setEditPeriodSaving] = useState<boolean>(false);
+  const [editPeriodError, setEditPeriodError] = useState<string | null>(null);
+
+  const canEditInstallments = user?.role != null ? canEditSalesRole(user.role) : true;
+
   // Contract-specific history must never merge another tenancy on the same plot.
   const fetchData = useCallback(async () => {
     const version = ++loadVersion.current;
@@ -159,6 +186,9 @@ export default function RentalPaymentLedgerModal({
     setPayments([]);
     setUnlinkedPayments([]);
     setPaymentDialog({ isOpen: false, period: null });
+    setEditPeriodDialog({ isOpen: false, period: null });
+    setEditPeriodError(null);
+    setEditPeriodSaving(false);
     setReceiptModalData(null);
     setViewingSlip(null);
     setSlipWarningBanner(null);
@@ -299,6 +329,95 @@ export default function RentalPaymentLedgerModal({
     } finally {
       if (requestScope === currentScope.current) {
         setUploadingSlip(false);
+      }
+    }
+  };
+
+  // Open Per-Installment Edit Dialog (allows manual amount override & optional pro-rate calculation)
+  const handleOpenEditPeriodDialog = (period: RentalPaymentRecord) => {
+    if (loading || !contract || !canEditInstallments) return;
+    setEditPeriodError(null);
+    setEditPeriodDialog({ isOpen: true, period });
+    setEditAmountDue(String(period.amount_due ?? contract.monthly_rent ?? 0));
+    setEditPeriodLabel(period.period_label || `งวดที่ ${period.period_month}`);
+    const cleanDue = String(period.due_date || new Date().toISOString().split('T')[0]).split('T')[0];
+    setEditDueDate(cleanDue);
+    setEditNotes(period.notes || '');
+    setEditSyncPaidAmount(true);
+
+    // Pre-fill pro-rate range from due date to end of that month for quick 1-click calculation
+    const parts = cleanDue.split('-').map(Number);
+    if (parts.length === 3 && parts[0] && parts[1] && parts[2]) {
+      const lastDay = new Date(Date.UTC(parts[0], parts[1], 0)).getUTCDate();
+      setProrateStartDate(cleanDue);
+      setProrateEndDate(`${parts[0]}-${String(parts[1]).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`);
+    } else {
+      setProrateStartDate(cleanDue);
+      setProrateEndDate(cleanDue);
+    }
+  };
+
+  const proratePreview = useMemo(() => {
+    if (!contract || !prorateStartDate || !prorateEndDate) return null;
+    const span = computeInclusiveDayCount(prorateStartDate, prorateEndDate);
+    if (!span) return null;
+    const amount = computeProratedRent(Number(contract.monthly_rent || 0), span.days, span.daysInMonth);
+    return { ...span, amount };
+  }, [contract, prorateStartDate, prorateEndDate]);
+
+  const handleApplyProrate = () => {
+    if (!editPeriodDialog.period || !proratePreview) return;
+    setEditAmountDue(String(proratePreview.amount));
+    setEditPeriodLabel(
+      formatProratedPeriodLabel(editPeriodDialog.period.period_month, prorateStartDate, prorateEndDate)
+    );
+    if (!editNotes.trim()) {
+      setEditNotes(`คิดค่าเช่าเฉลี่ย ${proratePreview.days}/${proratePreview.daysInMonth} วัน`);
+    }
+  };
+
+  const handleSaveEditPeriod = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!contract || !editPeriodDialog.period || editPeriodSaving) return;
+    const requestScope = currentScope.current;
+    setEditPeriodSaving(true);
+    setEditPeriodError(null);
+    try {
+      const result = await saveRentalInstallmentTerms(supabase, contract, editPeriodDialog.period, {
+        amountDue: parseFloat(editAmountDue) || 0,
+        periodLabel: editPeriodLabel,
+        dueDate: editDueDate,
+        notes: editNotes,
+        syncPaidAmount: editSyncPaidAmount,
+        recordedBy: user?.username || user?.displayName || user?.email || 'ทีมงาน',
+      });
+
+      if (!result.success || !result.updatedPeriod) {
+        if (requestScope === currentScope.current) {
+          setEditPeriodError(result.error || 'ไม่สามารถบันทึกการแก้ไขค่างวดได้');
+        }
+        return;
+      }
+
+      if (requestScope === currentScope.current) {
+        setPayments((current) =>
+          current.map((item) =>
+            item.period_month === result.updatedPeriod!.period_month ? result.updatedPeriod! : item
+          )
+        );
+        setEditPeriodDialog({ isOpen: false, period: null });
+      }
+      broadcastSalesSync({
+        type: 'rental_payment_updated',
+        projectName: contract.project_name,
+        plotId: contract.plot_id,
+        leadId: contract.lead_id,
+      });
+      await fetchData();
+      onSaved?.();
+    } finally {
+      if (requestScope === currentScope.current) {
+        setEditPeriodSaving(false);
       }
     }
   };
@@ -714,7 +833,17 @@ export default function RentalPaymentLedgerModal({
 
                         {/* Amount Due */}
                         <td className="px-3.5 py-3 font-mono font-bold text-slate-800">
-                          ฿{Number(period.amount_due).toLocaleString()}
+                          <div className="flex items-center gap-1.5">
+                            <span>฿{Number(period.amount_due).toLocaleString()}</span>
+                            {contract && Math.abs(Number(period.amount_due) - Number(contract.monthly_rent || 0)) >= 0.01 && (
+                              <span
+                                className="px-1.5 py-0.5 rounded-md text-[9px] font-sans font-bold bg-amber-100 text-amber-800 border border-amber-200"
+                                title={`ปรับยอดเฉพาะงวด (ค่าเช่าปกติ ฿${Number(contract.monthly_rent || 0).toLocaleString()} บ./ด.)`}
+                              >
+                                ปรับยอด
+                              </span>
+                            )}
+                          </div>
                         </td>
 
                         {/* Program B Savings */}
@@ -773,6 +902,18 @@ export default function RentalPaymentLedgerModal({
                               title={period.payment_method === 'cash' ? 'ดูรูปหลักฐานการรับเงินสด' : 'ดูสลิปการโอน'}
                             >
                               <Eye size={15} />
+                            </button>
+                          )}
+                          {canEditInstallments && contract && ['Active', 'Renewed'].includes(contract.status) && (
+                            <button
+                              type="button"
+                              disabled={loading}
+                              aria-label={`แก้ไขค่างวด ${period.period_label}`}
+                              onClick={() => handleOpenEditPeriodDialog(period)}
+                              className="px-2 py-1 text-amber-800 bg-amber-50 hover:bg-amber-100 rounded-xl text-xs font-bold transition-colors cursor-pointer border border-amber-200 inline-flex items-center gap-1 disabled:opacity-50"
+                              title="แก้ไขยอดค่าเช่า / ช่วงวันที่ของงวดนี้"
+                            >
+                              <Pencil size={12} /> แก้ยอด
                             </button>
                           )}
                           <button
@@ -1053,6 +1194,202 @@ export default function RentalPaymentLedgerModal({
                     className="flex-1 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-bold rounded-xl shadow-md transition-all cursor-pointer disabled:opacity-50"
                   >
                     {uploadingSlip ? 'กำลังอัปโหลดรูป...' : submitting ? 'กำลังบันทึก...' : '✓ บันทึกรับเงิน'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </SalesOverlay>
+        )}
+
+        {/* ✏️ Sub-Modal: Edit Specific Installment Amount / Label / Due Date */}
+        {editPeriodDialog.isOpen && editPeriodDialog.period && contract && (
+          <SalesOverlay
+            className="fixed inset-0 z-[360] flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-fade-in"
+            onClick={() => { if (!editPeriodSaving) setEditPeriodDialog({ isOpen: false, period: null }); }}
+          >
+            <div
+              className="bg-white rounded-3xl w-full max-w-md shadow-2xl border border-slate-200 overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="bg-gradient-to-r from-amber-600 to-orange-600 px-5 py-4 flex items-center justify-between text-white">
+                <div>
+                  <h4 className="font-black text-sm flex items-center gap-1.5">
+                    <Pencil size={15} /> แก้ไขค่างวด: งวดที่ {editPeriodDialog.period.period_month}
+                  </h4>
+                  <p className="text-[11px] text-amber-100 mt-0.5">
+                    ค่าเช่าปกติตามสัญญา: ฿{Number(contract.monthly_rent || 0).toLocaleString()} บ./เดือน
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={editPeriodSaving}
+                  onClick={() => setEditPeriodDialog({ isOpen: false, period: null })}
+                  className="text-white/80 hover:text-white cursor-pointer disabled:opacity-50"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveEditPeriod} className="p-5 space-y-3.5 text-xs max-h-[78vh] overflow-y-auto">
+                {editPeriodError && (
+                  <div role="alert" className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 font-bold flex items-center gap-2">
+                    <AlertCircle size={14} className="shrink-0" />
+                    <span>{editPeriodError}</span>
+                  </div>
+                )}
+
+                {/* Optional Pro-rate Helper (e.g. 24-30 Sep = 7/30 days) */}
+                <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-2xl space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-indigo-950 text-[11px] flex items-center gap-1">
+                      <Calculator size={13} className="text-indigo-600" />
+                      ตัวช่วยคิดค่าเช่าเฉลี่ยรายวัน (ไม่บังคับ)
+                    </span>
+                    {proratePreview && (
+                      <span className="text-[10px] font-black text-indigo-700 bg-white px-2 py-0.5 rounded-full border border-indigo-200">
+                        {proratePreview.days}/{proratePreview.daysInMonth} วัน = ฿{proratePreview.amount.toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label htmlFor="prorate-start-date" className="block text-[10px] font-bold text-indigo-900 mb-0.5">
+                        วันเริ่มอยู่จริง
+                      </label>
+                      <input
+                        id="prorate-start-date"
+                        type="date"
+                        disabled={editPeriodSaving}
+                        value={prorateStartDate}
+                        onChange={(e) => setProrateStartDate(e.target.value)}
+                        className="w-full bg-white border border-indigo-200 rounded-lg px-2 py-1.5 text-[11px] font-mono text-slate-800"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="prorate-end-date" className="block text-[10px] font-bold text-indigo-900 mb-0.5">
+                        ถึงวันที่
+                      </label>
+                      <input
+                        id="prorate-end-date"
+                        type="date"
+                        disabled={editPeriodSaving}
+                        value={prorateEndDate}
+                        onChange={(e) => setProrateEndDate(e.target.value)}
+                        className="w-full bg-white border border-indigo-200 rounded-lg px-2 py-1.5 text-[11px] font-mono text-slate-800"
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={editPeriodSaving || !proratePreview}
+                    onClick={handleApplyProrate}
+                    className="w-full py-1.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] transition-colors cursor-pointer disabled:opacity-40"
+                  >
+                    ⚡ นำยอดเฉลี่ยรายวัน + ช่วงวันที่ใส่ในช่องด้านล่าง
+                  </button>
+                </div>
+
+                {/* Manual Rent Amount for This Period */}
+                <div>
+                  <label htmlFor="edit-period-amount-due" className="block text-slate-800 font-bold mb-1">
+                    ยอดค่าเช่างวดนี้ (บาท) * <span className="text-[10px] font-normal text-slate-500">(กรอกเลขเองได้อิสระ)</span>
+                  </label>
+                  <CurrencyInput
+                    id="edit-period-amount-due"
+                    required
+                    disabled={editPeriodSaving}
+                    value={editAmountDue}
+                    onValueChange={setEditAmountDue}
+                    placeholder="เช่น 7,000"
+                    className="w-full bg-white border-2 border-amber-300 rounded-xl px-3 py-2 font-black text-sm text-slate-900 focus:ring-2 focus:ring-amber-500 focus:outline-none font-mono"
+                  />
+                </div>
+
+                {/* Period Label */}
+                <div>
+                  <label htmlFor="edit-period-label" className="block text-slate-700 font-bold mb-1">
+                    ชื่อรอบ / คำอธิบายงวด * <span className="text-[10px] font-normal text-slate-500">(แสดงในใบแจ้งหนี้ & ใบเสร็จ)</span>
+                  </label>
+                  <input
+                    id="edit-period-label"
+                    type="text"
+                    required
+                    disabled={editPeriodSaving}
+                    value={editPeriodLabel}
+                    onChange={(e) => setEditPeriodLabel(e.target.value)}
+                    placeholder="เช่น งวดที่ 1 (24-30 ก.ย. 2569)"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                  />
+                </div>
+
+                {/* Due Date */}
+                <div>
+                  <label htmlFor="edit-period-due-date" className="block text-slate-700 font-bold mb-1">
+                    วันครบกำหนดชำระ (Due Date) *
+                  </label>
+                  <input
+                    id="edit-period-due-date"
+                    type="date"
+                    required
+                    disabled={editPeriodSaving}
+                    value={editDueDate}
+                    onChange={(e) => setEditDueDate(e.target.value)}
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono font-medium text-slate-800 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                  />
+                </div>
+
+                {/* Notes */}
+                <div>
+                  <label htmlFor="edit-period-notes" className="block text-slate-700 font-bold mb-1">
+                    หมายเหตุงวดนี้
+                  </label>
+                  <input
+                    id="edit-period-notes"
+                    type="text"
+                    disabled={editPeriodSaving}
+                    value={editNotes}
+                    onChange={(e) => setEditNotes(e.target.value)}
+                    placeholder="เช่น ลูกค้าเข้าอยู่ก่อน 24-30 ก.ย. คิดเฉลี่ย 7 วัน"
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-medium text-slate-800 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                  />
+                </div>
+
+                {/* Paid Period Sync Option */}
+                {editPeriodDialog.period.payment_status === 'Paid' && (
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50 border border-amber-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editSyncPaidAmount}
+                      disabled={editPeriodSaving}
+                      onChange={(e) => setEditSyncPaidAmount(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded text-amber-600 focus:ring-amber-500 cursor-pointer shrink-0"
+                    />
+                    <div className="text-[11px]">
+                      <span className="font-bold text-amber-950 block">
+                        งวดนี้ชำระแล้ว — ปรับยอดรับชำระจริงให้ตรงกับยอดค่าเช่าใหม่ด้วย
+                      </span>
+                      <span className="text-[10px] text-amber-800">
+                        ยอดรับเดิม: ฿{Number(editPeriodDialog.period.amount_paid || 0).toLocaleString()} บ. (เอาติ๊กออกหากต้องการคงยอดรับจริงเดิมไว้)
+                      </span>
+                    </div>
+                  </label>
+                )}
+
+                <div className="pt-2 flex gap-2">
+                  <button
+                    type="button"
+                    disabled={editPeriodSaving}
+                    onClick={() => setEditPeriodDialog({ isOpen: false, period: null })}
+                    className="flex-1 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={editPeriodSaving}
+                    className="flex-1 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl shadow-md transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {editPeriodSaving ? 'กำลังบันทึก...' : '✓ บันทึกการแก้ไขงวดนี้'}
                   </button>
                 </div>
               </form>

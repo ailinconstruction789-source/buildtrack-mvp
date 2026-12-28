@@ -1,5 +1,5 @@
-import type { RentalContract, RentalProgramType } from '@/types/sales';
-import type { RentalInceptionDetails } from '@/lib/rentalHelper';
+import type { RentalContract, RentalPaymentRecord, RentalProgramType } from '@/types/sales';
+import { getBangkokTodayDateStr, type RentalInceptionDetails } from '@/lib/rentalHelper';
 
 export interface RentalInceptionEditTarget {
   id: string;
@@ -342,6 +342,210 @@ export async function updateRentalInceptionFinancials(
     return {
       success: false,
       error: err?.message || 'เกิดข้อผิดพลาดในการบันทึกการแก้ไขสัญญาเช่า',
+    };
+  }
+}
+
+// ============================================================================
+// 📅 Per-Installment Rent Adjustment & Pro-rate Helpers (แก้ไขค่างวดรายงวด)
+// ============================================================================
+const THAI_SHORT_MONTHS = [
+  'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
+  'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.',
+];
+
+function parseIsoDateYmd(dateStr: string): { year: number; month: number; day: number } | null {
+  const clean = String(dateStr || '').trim().split('T')[0];
+  const m = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
+    return null;
+  }
+  return { year, month, day };
+}
+
+/**
+ * Computes inclusive calendar days between startDate and endDate (e.g. 24-30 Sep = 7 days)
+ * and total calendar days in startDate's month (e.g. 30 for September).
+ */
+export function computeInclusiveDayCount(
+  startDateStr: string,
+  endDateStr: string
+): { days: number; daysInMonth: number } | null {
+  const start = parseIsoDateYmd(startDateStr);
+  const end = parseIsoDateYmd(endDateStr);
+  if (!start || !end) return null;
+  const startMs = Date.UTC(start.year, start.month - 1, start.day);
+  const endMs = Date.UTC(end.year, end.month - 1, end.day);
+  if (endMs < startMs) return null;
+  const days = Math.round((endMs - startMs) / (24 * 60 * 60 * 1000)) + 1;
+  const daysInMonth = new Date(Date.UTC(start.year, start.month, 0)).getUTCDate();
+  return { days, daysInMonth };
+}
+
+/**
+ * Computes pro-rated rent rounded to 2 decimal places: (monthlyRent / daysInMonth) * daysOccupied.
+ */
+export function computeProratedRent(
+  monthlyRent: number,
+  daysOccupied: number,
+  daysInMonth: number = 30
+): number {
+  if (!Number.isFinite(monthlyRent) || monthlyRent <= 0) return 0;
+  if (!Number.isFinite(daysOccupied) || daysOccupied <= 0) return 0;
+  if (!Number.isFinite(daysInMonth) || daysInMonth <= 0) return 0;
+  return roundBaht((monthlyRent / daysInMonth) * daysOccupied);
+}
+
+/**
+ * Formats a clear Thai period label for a custom/pro-rated date span,
+ * e.g. "งวดที่ 1 (24-30 ก.ย. 2569)".
+ */
+export function formatProratedPeriodLabel(
+  periodMonth: number,
+  startDateStr: string,
+  endDateStr: string
+): string {
+  const start = parseIsoDateYmd(startDateStr);
+  const end = parseIsoDateYmd(endDateStr);
+  if (!start || !end) return `งวดที่ ${periodMonth}`;
+  const startMonthLabel = THAI_SHORT_MONTHS[start.month - 1] || '';
+  const endMonthLabel = THAI_SHORT_MONTHS[end.month - 1] || '';
+  const startThaiYear = start.year + 543;
+  const endThaiYear = end.year + 543;
+
+  if (start.year === end.year && start.month === end.month) {
+    return `งวดที่ ${periodMonth} (${start.day}-${end.day} ${startMonthLabel} ${startThaiYear})`;
+  }
+  if (start.year === end.year) {
+    return `งวดที่ ${periodMonth} (${start.day} ${startMonthLabel}-${end.day} ${endMonthLabel} ${startThaiYear})`;
+  }
+  return `งวดที่ ${periodMonth} (${start.day} ${startMonthLabel} ${startThaiYear}-${end.day} ${endMonthLabel} ${endThaiYear})`;
+}
+
+export interface SaveRentalInstallmentInput {
+  amountDue: number;
+  periodLabel: string;
+  dueDate: string;
+  notes?: string;
+  syncPaidAmount?: boolean;
+  recordedBy?: string;
+}
+
+export interface SaveRentalInstallmentResult {
+  success: boolean;
+  error?: string;
+  updatedPeriod?: RentalPaymentRecord;
+}
+
+/**
+ * Saves edited terms (amount_due, period_label, due_date, notes) for a single installment
+ * in `rental_payments` (inserting if it was a virtual schedule row, or updating if persisted).
+ * Supports editing both unpaid (Pending/Overdue) and already Paid installments.
+ */
+export async function saveRentalInstallmentTerms(
+  supabaseClient: any,
+  contract: Pick<RentalContract, 'id' | 'lead_id' | 'plot_id' | 'plot_name' | 'project_name' | 'tenant_name' | 'program_type' | 'savings_per_month'>,
+  period: RentalPaymentRecord,
+  input: SaveRentalInstallmentInput
+): Promise<SaveRentalInstallmentResult> {
+  const amountDue = roundBaht(input.amountDue);
+  const periodLabel = input.periodLabel.trim();
+  const dueDate = String(input.dueDate || '').trim().split('T')[0];
+
+  if (!Number.isFinite(amountDue) || amountDue < 0) {
+    return { success: false, error: 'ยอดค่าเช่าต้องเป็นตัวเลขและไม่ติดลบ' };
+  }
+  if (!periodLabel) {
+    return { success: false, error: 'กรุณาระบุชื่อรอบ / คำอธิบายงวด' };
+  }
+  if (!parseIsoDateYmd(dueDate)) {
+    return { success: false, error: 'กรุณาระบุวันครบกำหนดชำระให้ถูกต้อง' };
+  }
+
+  const nowIso = new Date().toISOString();
+  const todayStr = getBangkokTodayDateStr();
+  const wasPaid = period.payment_status === 'Paid';
+  const wasWaived = period.payment_status === 'Waived';
+  const existingAmountPaid = roundBaht(Number(period.amount_paid || 0));
+  const nextAmountPaid = wasPaid && input.syncPaidAmount ? amountDue : existingAmountPaid;
+
+  let nextStatus: RentalPaymentRecord['payment_status'];
+  if (wasPaid) {
+    nextStatus = 'Paid';
+  } else if (wasWaived) {
+    nextStatus = 'Waived';
+  } else if (nextAmountPaid >= amountDue && amountDue > 0) {
+    nextStatus = 'Paid';
+  } else if (dueDate < todayStr) {
+    nextStatus = 'Overdue';
+  } else {
+    nextStatus = 'Pending';
+  }
+
+  const savingsNum =
+    period.savings_amount !== undefined && period.savings_amount !== null
+      ? Number(period.savings_amount)
+      : contract.program_type === 'program_b' && nextStatus === 'Paid'
+      ? Number(contract.savings_per_month || 5000)
+      : 0;
+
+  const payload = {
+    contract_id: contract.id,
+    lead_id: contract.lead_id || null,
+    plot_id: contract.plot_id,
+    plot_name: contract.plot_name || contract.plot_id,
+    project_name: contract.project_name,
+    tenant_name: contract.tenant_name,
+    period_month: period.period_month,
+    period_label: periodLabel,
+    due_date: dueDate,
+    amount_due: amountDue,
+    amount_paid: nextAmountPaid,
+    savings_amount: savingsNum,
+    paid_date: period.paid_date || null,
+    payment_status: nextStatus,
+    payment_method: period.payment_method || null,
+    slip_url: period.slip_url || null,
+    notes: input.notes?.trim() || null,
+    recorded_by: period.recorded_by || input.recordedBy || 'ทีมงาน',
+    updated_at: nowIso,
+  };
+
+  try {
+    const query = period.id
+      ? supabaseClient
+          .from('rental_payments')
+          .update(payload)
+          .eq('id', period.id)
+          .eq('contract_id', contract.id)
+      : supabaseClient.from('rental_payments').insert([{ ...payload, created_at: nowIso }]);
+
+    const { data, error } = await query.select('id').single();
+    if (error) {
+      return { success: false, error: error.message || 'ไม่สามารถบันทึกการแก้ไขงวดค่าเช่าได้' };
+    }
+    if (!data?.id) {
+      return { success: false, error: 'ไม่พบรายการงวดค่าเช่าที่บันทึกได้' };
+    }
+
+    const updatedPeriod: RentalPaymentRecord = {
+      ...period,
+      ...payload,
+      id: String(data.id),
+      payment_status: nextStatus,
+    };
+
+    return { success: true, updatedPeriod };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'เกิดข้อผิดพลาดในการบันทึกการแก้ไขงวดค่าเช่า',
     };
   }
 }
