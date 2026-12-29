@@ -2353,14 +2353,14 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
         
         {/* HEADER */}
         {summaryViewMode === 'ceo' ? (
-          <div className="bg-white px-5 py-3.5 sm:px-6 sm:py-4 rounded-[18px] shadow-[0_3px_9px_rgba(20,53,98,0.03)] border border-[#dfe7f1] flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3.5">
-            <div className="flex items-center gap-3">
-              {/* AILIN House Mark */}
-              <div className="flex items-center gap-2.5">
+          <div className="bg-white px-3.5 py-3 sm:px-6 sm:py-4 rounded-[18px] shadow-[0_3px_9px_rgba(20,53,98,0.03)] border border-[#dfe7f1] overflow-hidden flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-2 gap-y-2.5 lg:gap-3.5">
+            {/* Brand (Row 1 Left on Mobile, Left on Desktop) */}
+            <div className="order-1 flex items-center gap-2 sm:gap-3 min-w-0 flex-1 lg:flex-none">
+              <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
                 <svg
                   aria-hidden="true"
                   viewBox="0 0 36 34"
-                  className="w-8 h-8 text-[#154eb3] shrink-0"
+                  className="w-7 h-7 sm:w-8 sm:h-8 text-[#154eb3] shrink-0"
                   fill="none"
                   stroke="currentColor"
                   strokeWidth="2.4"
@@ -2372,28 +2372,34 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                   <path d="M13 30V20H23V30" />
                   <path d="M18 20V30" />
                 </svg>
-                <span className="text-xl sm:text-[22px] font-bold tracking-[0.22em] text-[#132c50] leading-none">
-                  AILIN
-                </span>
-              </div>
-              <span className="h-5 w-px bg-[#d6e0ee] shrink-0" aria-hidden="true" />
-              <div className="min-w-0">
-                <div className="text-sm font-semibold text-[#5c718a] leading-tight">CEO Dashboard</div>
-                <h1 className="text-[11px] font-medium text-[#8394aa] truncate">
-                  Monthly Sale Report {selectedYear} • SOMSAMAI PROPERTY
-                </h1>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-base sm:text-[22px] font-bold tracking-[0.16em] sm:tracking-[0.22em] text-[#132c50] leading-none">
+                      AILIN
+                    </span>
+                    <span className="hidden sm:inline-block h-5 w-px bg-[#d6e0ee] shrink-0" aria-hidden="true" />
+                    <span className="hidden sm:inline text-sm font-semibold text-[#5c718a] leading-tight">
+                      CEO Dashboard
+                    </span>
+                  </div>
+                  <h1 className="text-[10px] sm:text-[11px] font-medium text-[#8394aa] truncate mt-0.5">
+                    <span className="sm:hidden">CEO • </span>Monthly Sale Report {selectedYear}
+                    <span className="hidden sm:inline"> • SOMSAMAI PROPERTY</span>
+                  </h1>
+                </div>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto lg:justify-end">
+            {/* Filters (Row 2 full-width 50/50 grid on Mobile, Center-Right on Desktop) */}
+            <div className="order-3 lg:order-2 grid grid-cols-2 lg:flex lg:items-center gap-2 w-full lg:w-auto lg:ml-auto">
               {/* Project Filter */}
-              <div className="flex items-center gap-1.5 bg-[#f4f7fc] py-1.5 px-3 rounded-xl border border-[#dce5f2]">
+              <div className="flex items-center gap-1.5 bg-[#f4f7fc] py-1.5 px-2.5 sm:px-3 rounded-xl border border-[#dce5f2] min-w-0">
                 <Building2 className="w-3.5 h-3.5 text-[#154eb3] shrink-0" />
                 <select
                   aria-label="เลือกโครงการ"
                   value={selectedProjectFilter ?? ''}
                   onChange={e => setSelectedProjectFilter(e.target.value || null)}
-                  className="bg-transparent border-none text-xs sm:text-sm font-bold text-[#132c50] focus:ring-0 cursor-pointer outline-none"
+                  className="bg-transparent border-none text-xs sm:text-sm font-bold text-[#132c50] focus:ring-0 cursor-pointer outline-none w-full min-w-0 truncate"
                 >
                   <option value="">ทุกโครงการ</option>
                   {(data.projects || []).filter((p: any) => !p.is_closed).map((p: any) => (
@@ -2405,7 +2411,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
               </div>
 
               {/* Date Picker */}
-              <div className="flex items-center gap-1.5 bg-[#f4f7fc] py-1.5 px-3 rounded-xl border border-[#dce5f2]">
+              <div className="flex items-center gap-1.5 bg-[#f4f7fc] py-1.5 px-2.5 sm:px-3 rounded-xl border border-[#dce5f2] min-w-0">
                 <Calendar className="w-3.5 h-3.5 text-[#154eb3] shrink-0" />
                 <input
                   type="date"
@@ -2414,18 +2420,20 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                     setUserSelectedDate(true);
                     setSelectedDateStr(e.target.value);
                   }}
-                  className="bg-transparent border-none text-xs sm:text-sm font-bold text-[#132c50] focus:ring-0 cursor-pointer outline-none"
+                  className="bg-transparent border-none text-xs sm:text-sm font-bold text-[#132c50] focus:ring-0 cursor-pointer outline-none w-full min-w-0"
                 />
-                <span className="hidden xl:inline text-xs font-semibold text-[#60728b] border-l border-[#d6e0ee] pl-2">
+                <span className="hidden xl:inline text-xs font-semibold text-[#60728b] border-l border-[#d6e0ee] pl-2 whitespace-nowrap">
                   {formatThaiSnapshotDate(selectedDateStr)}
                 </span>
               </div>
+            </div>
 
-              {/* Background Sync Indicator & Manual Refresh */}
+            {/* Actions: Mode Switcher + Refresh (Row 1 Right on Mobile, Far Right on Desktop) */}
+            <div className="order-2 lg:order-3 flex items-center gap-1.5 shrink-0">
               {cacheUserScope && (
-                <div className="flex items-center gap-1.5">
+                <>
                   {isRevalidating ? (
-                    <span className="px-2.5 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-[11px] font-bold flex items-center gap-1">
+                    <span className="hidden sm:inline-flex px-2.5 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-[11px] font-bold items-center gap-1">
                       <RefreshCw size={11} className="animate-spin" /> กำลังซิงค์...
                     </span>
                   ) : null}
@@ -2433,20 +2441,20 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                     type="button"
                     onClick={() => setRetryRevision(n => n + 1)}
                     disabled={isRevalidating}
-                    className="p-2 rounded-xl bg-[#f4f7fc] hover:bg-[#e7f0ff] border border-[#dce5f2] text-[#5c718a] hover:text-[#154eb3] transition-colors cursor-pointer disabled:opacity-50"
+                    className="p-1.5 sm:p-2 rounded-xl bg-[#f4f7fc] hover:bg-[#e7f0ff] border border-[#dce5f2] text-[#5c718a] hover:text-[#154eb3] transition-colors cursor-pointer disabled:opacity-50 shrink-0"
                     title="รีเฟรชข้อมูลล่าสุดจากเซิร์ฟเวอร์"
                     aria-label="รีเฟรชข้อมูลล่าสุดจากเซิร์ฟเวอร์"
                   >
                     <RefreshCw size={14} className={isRevalidating ? 'animate-spin text-blue-600' : ''} />
                   </button>
-                </div>
+                </>
               )}
 
               {/* Summary Mode Switcher: CEO vs Detailed */}
               <div
                 role="group"
                 aria-label="สลับโหมดการแสดงผลสรุป"
-                className="inline-flex items-center bg-[#e3eaf5] p-1 rounded-xl gap-0.5"
+                className="inline-flex items-center bg-[#e3eaf5] p-0.5 sm:p-1 rounded-[10px] sm:rounded-xl gap-0.5 shrink-0"
               >
                 <button
                   type="button"
@@ -2454,18 +2462,22 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                     setSummaryViewMode('ceo');
                     setIsEditingLayout(false);
                   }}
+                  aria-label="มุมมองผู้บริหาร"
                   aria-pressed={true}
-                  className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-white text-[#154eb3] shadow-xs transition-all cursor-pointer"
+                  className="px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-bold bg-white text-[#154eb3] shadow-xs transition-all cursor-pointer whitespace-nowrap"
                 >
-                  มุมมองผู้บริหาร
+                  <span className="sm:hidden">ผู้บริหาร</span>
+                  <span className="hidden sm:inline">มุมมองผู้บริหาร</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setSummaryViewMode('detailed')}
+                  aria-label="มุมมองละเอียด"
                   aria-pressed={false}
-                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[#4c607a] hover:text-[#132c50] transition-all cursor-pointer"
+                  className="px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold text-[#4c607a] hover:text-[#132c50] transition-all cursor-pointer whitespace-nowrap"
                 >
-                  มุมมองละเอียด
+                  <span className="sm:hidden">ละเอียด</span>
+                  <span className="hidden sm:inline">มุมมองละเอียด</span>
                 </button>
               </div>
             </div>
