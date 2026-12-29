@@ -235,6 +235,7 @@ describe('SalesDashboard and WaitingForTransferDetails Price & Transfer Sync', (
     await waitFor(() => {
       expect(screen.getByText(/Monthly Sale Report/)).toBeInTheDocument();
     });
+    fireEvent.click(screen.getByRole('button', { name: 'มุมมองละเอียด' }));
 
     // The line charts exist and render without crash
     expect(screen.getByText('ยอดโอน ปี 2023 - 2026 (หลัง)')).toBeInTheDocument();
@@ -350,6 +351,7 @@ describe('SalesDashboard and WaitingForTransferDetails Price & Transfer Sync', (
     await waitFor(() => {
       expect(screen.getByText(/Monthly Sale Report/)).toBeInTheDocument();
     });
+    fireEvent.click(screen.getByRole('button', { name: 'มุมมองละเอียด' }));
 
     const drilldownButtons = await screen.findAllByRole('button', { name: /โอนสำเร็จ \+ รอโอน/ });
     fireEvent.click(drilldownButtons[0]);
@@ -434,6 +436,7 @@ describe('SalesDashboard and WaitingForTransferDetails Price & Transfer Sync', (
     await waitFor(() => {
       expect(screen.getByText(/Monthly Sale Report/)).toBeInTheDocument();
     });
+    fireEvent.click(screen.getByRole('button', { name: 'มุมมองละเอียด' }));
 
     // Card 1 shows cross-year breakdown badge under ยอดลูกค้ายกเลิกสะสม
     expect(screen.getByText(/จองปี 2026: 1 ราย/)).toBeInTheDocument();

@@ -1,5 +1,5 @@
 import React from 'react';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('recharts', () => ({
@@ -93,6 +93,7 @@ describe('SalesDashboardExcelStyle - Lead vs Visit vs Survey & Agent Performance
     render(<SalesDashboardExcelStyle />);
 
     await screen.findByText(/Monthly Sale Report 2026/);
+    fireEvent.click(screen.getByRole('button', { name: 'มุมมองละเอียด' }));
 
     // Annual & Monthly Lead counts should be 3 (all 3 leads), while Visit counts should be 2 (only the 2 visited leads)
     expect(screen.getByText('ยอด Lead สะสม')).toBeInTheDocument();

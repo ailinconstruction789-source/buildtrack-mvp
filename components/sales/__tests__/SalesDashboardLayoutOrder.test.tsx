@@ -136,6 +136,7 @@ describe('SalesDashboardExcelStyle - Mobile Portfolio First & Customizable Card 
     await waitFor(() => {
       expect(container.querySelector('[data-dashboard-mode="mobile"]')).not.toBeNull();
     });
+    fireEvent.click(screen.getByRole('button', { name: 'มุมมองละเอียด' }));
 
     const getMobileSectionIds = () =>
       Array.from(
@@ -170,6 +171,7 @@ describe('SalesDashboardExcelStyle - Mobile Portfolio First & Customizable Card 
     await waitFor(() => {
       expect(remounted.container.querySelector('[data-dashboard-mode="mobile"]')).not.toBeNull();
     });
+    fireEvent.click(screen.getByRole('button', { name: 'มุมมองละเอียด' }));
     const restoredIds = Array.from(
       remounted.container.querySelectorAll('[data-dashboard-mode="mobile"] > [data-dashboard-section]')
     ).map(el => el.getAttribute('data-dashboard-section'));
@@ -193,6 +195,7 @@ describe('SalesDashboardExcelStyle - Mobile Portfolio First & Customizable Card 
     await waitFor(() => {
       expect(mobileRender.container.querySelector('[data-dashboard-mode="mobile"]')).not.toBeNull();
     });
+    fireEvent.click(screen.getByRole('button', { name: 'มุมมองละเอียด' }));
     fireEvent.click(screen.getByRole('button', { name: /จัดเรียงการ์ด/ }));
     fireEvent.click(screen.getByRole('button', { name: 'เลื่อนสรุปมูลค่าพอร์ตบ้านลง' }));
     mobileRender.unmount();
@@ -205,6 +208,7 @@ describe('SalesDashboardExcelStyle - Mobile Portfolio First & Customizable Card 
     await waitFor(() => {
       expect(container.querySelector('[data-dashboard-mode="desktop"]')).not.toBeNull();
     });
+    fireEvent.click(screen.getByRole('button', { name: 'มุมมองละเอียด' }));
 
     const getDesktopSectionIds = () =>
       Array.from(

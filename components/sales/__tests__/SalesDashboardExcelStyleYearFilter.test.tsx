@@ -131,6 +131,7 @@ describe('SalesDashboardExcelStyle - Year Scoped Metrics', () => {
 
     // Wait for data load
     await screen.findByText(/Monthly Sale Report 2026/);
+    fireEvent.click(screen.getByRole('button', { name: 'มุมมองละเอียด' }));
 
     // Red Box 1: KPI Badge should show 2026 sales (4,000,000 transferred + 2,500,000 waiting = 6,500,000, 2 units)
     // and NOT 3,000,000 from 2024
@@ -156,6 +157,7 @@ describe('SalesDashboardExcelStyle - Year Scoped Metrics', () => {
     const { container } = render(<SalesDashboardExcelStyle />);
 
     await screen.findByText(/Monthly Sale Report 2026/);
+    fireEvent.click(screen.getByRole('button', { name: 'มุมมองละเอียด' }));
 
     // Find date input and change to 2024-12-31
     const dateInput = container.querySelector('input[type="date"]') as HTMLInputElement;
@@ -221,6 +223,7 @@ describe('SalesDashboardExcelStyle - Year Scoped Metrics', () => {
     render(<SalesDashboardExcelStyle />);
 
     await screen.findByText(/Monthly Sale Report 2026/);
+    fireEvent.click(screen.getByRole('button', { name: 'มุมมองละเอียด' }));
 
     // Click on Card 4 to open breakdown modal
     const card4 = screen.getByText(/บ้านทั้งหมด \(ปี 2026\)/).closest('div[class*="cursor-pointer"]');

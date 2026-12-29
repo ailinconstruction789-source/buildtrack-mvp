@@ -562,6 +562,100 @@ describe('Issues 3–6 Regression Suite (A: Conflict/Project Map, B: Availabilit
       });
       expect(in2025.bucket).toBe('transferred');
     });
+
+    it('keeps total house count consistent across adjacent dates when a transfer or booking is dated for tomorrow', () => {
+      // Case 1: Plot booked earlier and already marked Transferred with transferDate = 2026-12-30
+      const transferredPlot = mkPlot('ไอลิน 6-41', {
+        plot_name: '41',
+        has_customer: true,
+        sale_status: 'transferred',
+      });
+      const tomorrowTransferSale = {
+        saleId: 'sale-al6-41',
+        isSyntheticLead: false,
+        plot_id: 'ไอลิน 6-41',
+        stage: 'transferred',
+        status: 'Transferred',
+        bookDate: '2026-11-10',
+        transferDate: '2026-12-30',
+      };
+      const transferRecClass = classifyDashboardRecord({
+        record: tomorrowTransferSale,
+        matchingLead: { id: 'lead-41', deal_type: 'buy', status: 'Transferred' },
+        matchingPlot: transferredPlot,
+        matchingLiveContract: undefined,
+        isCancelled: false,
+        isTransferred: true,
+      });
+
+      const onDec29 = classifyDashboardPlotBucket({
+        plot: transferredPlot,
+        plotRecords: [{ ...tomorrowTransferSale, ...transferRecClass }],
+        plotContracts: [],
+        plotLeads: [],
+        selectedYear: '2026',
+        targetDateStr: '2026-12-29',
+        isCanonical: false,
+      });
+      expect(onDec29.bucket).toBe('waiting');
+
+      const onDec30 = classifyDashboardPlotBucket({
+        plot: transferredPlot,
+        plotRecords: [{ ...tomorrowTransferSale, ...transferRecClass }],
+        plotContracts: [],
+        plotLeads: [],
+        selectedYear: '2026',
+        targetDateStr: '2026-12-30',
+        isCanonical: false,
+      });
+      expect(onDec30.bucket).toBe('transferred');
+
+      // Case 2: Plot booked on 2026-12-30 (future relative to 2026-12-29) stays available on Dec 29, then waiting on Dec 30
+      const futureBookedPlot = mkPlot('ไอลิน 6-42', {
+        plot_name: '42',
+        has_customer: true,
+        sale_status: 'reserved',
+      });
+      const tomorrowBookSale = {
+        saleId: 'sale-al6-42',
+        isSyntheticLead: false,
+        plot_id: 'ไอลิน 6-42',
+        stage: 'booked',
+        status: 'Reserved',
+        bookDate: '2026-12-30',
+        transferDate: null,
+      };
+      const bookRecClass = classifyDashboardRecord({
+        record: tomorrowBookSale,
+        matchingLead: { id: 'lead-42', deal_type: 'buy', status: 'Reserved' },
+        matchingPlot: futureBookedPlot,
+        matchingLiveContract: undefined,
+        isCancelled: false,
+        isTransferred: false,
+      });
+
+      const bookedOnDec29 = classifyDashboardPlotBucket({
+        plot: futureBookedPlot,
+        plotRecords: [{ ...tomorrowBookSale, ...bookRecClass }],
+        plotContracts: [],
+        plotLeads: [],
+        selectedYear: '2026',
+        targetDateStr: '2026-12-29',
+        isCanonical: false,
+      });
+      expect(bookedOnDec29.bucket).toBe('available');
+
+      const bookedOnDec30 = classifyDashboardPlotBucket({
+        plot: futureBookedPlot,
+        plotRecords: [{ ...tomorrowBookSale, ...bookRecClass }],
+        plotContracts: [],
+        plotLeads: [],
+        selectedYear: '2026',
+        targetDateStr: '2026-12-30',
+        isCanonical: false,
+      });
+      expect(bookedOnDec30.bucket).toBe('waiting');
+    });
   });
 
   // =========================================================================

@@ -215,6 +215,8 @@ describe('SalesDashboard Card 3 Pipeline - Sales vs Rental Separation', () => {
   it('correctly separates monthly sales transfers from rental contracts and pending bookings', async () => {
     render(<SalesDashboardExcelStyle isActive={true} />);
 
+    fireEvent.click(await screen.findByRole('button', { name: 'มุมมองละเอียด' }));
+
     await waitFor(() => {
       expect(screen.getByText(/ภาพรวมการโอน & สัญญาเดือนนี้/)).toBeInTheDocument();
     });
@@ -248,6 +250,8 @@ describe('SalesDashboard Card 3 Pipeline - Sales vs Rental Separation', () => {
 
   it('displays YTD house status summary (โอน+รอโอน, เช่าทำสัญญาแล้ว A/B/C, จองเช่า A/B/C, บ้านว่าง) and opens drilldown modal on click', async () => {
     render(<SalesDashboardExcelStyle isActive={true} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'มุมมองละเอียด' }));
 
     let ytdSection!: HTMLElement;
     await waitFor(() => {
@@ -331,6 +335,8 @@ describe('SalesDashboard Card 3 Pipeline - Sales vs Rental Separation', () => {
 
   it('opens monthly booking (buy/rent), transfer, cancellation, and monthly house status drilldown modals from Card 2', async () => {
     render(<SalesDashboardExcelStyle isActive={true} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'มุมมองละเอียด' }));
 
     await waitFor(() => {
       expect(screen.getByTitle('คลิกเพื่อดูรายชื่อลูกค้าจองประจำเดือนนี้')).toBeInTheDocument();

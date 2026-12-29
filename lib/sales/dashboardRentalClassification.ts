@@ -413,14 +413,42 @@ export function classifyDashboardPlotBucket(params: {
     };
   }
 
-  // 3. Active waiting purchase sale (strictly excludes rentals!)
-  const waitingSale = purchaseRecords.find(
+  // 2.5 Purchase sale scheduled/recorded for a future date relative to targetDateStr
+  const futureTransferSale = purchaseRecords.find(
     s =>
       s.stage !== 'cancelled' &&
       s.status !== 'Cancelled' &&
-      !['transferred', 'handover'].includes(normLower(s.stage || s.status)) &&
-      (!s.bookDate || s.bookDate <= targetDateStr) &&
-      (!s.cancelDate || s.cancelDate > targetDateStr)
+      ['transferred', 'handover'].includes(normLower(s.stage || s.status)) &&
+      Boolean(s.transferDate) &&
+      s.transferDate > targetDateStr
+  );
+
+  // 3. Active waiting purchase sale (strictly excludes rentals!)
+  //    Also includes a purchase sale already marked transferred whose transferDate is
+  //    strictly AFTER targetDateStr, provided it was already booked on/before targetDateStr
+  //    (or has no bookDate and transfers within selectedYear) so total house count stays
+  //    consistent across adjacent dates (e.g., Dec 29 vs Dec 30).
+  const waitingSale = purchaseRecords.find(s => {
+    if (s.stage === 'cancelled' || s.status === 'Cancelled') return false;
+    if (s.cancelDate && s.cancelDate <= targetDateStr) return false;
+
+    const isTransferredStage = ['transferred', 'handover'].includes(normLower(s.stage || s.status));
+    if (isTransferredStage) {
+      if (!s.transferDate || s.transferDate <= targetDateStr) return false;
+      if (s.bookDate) return s.bookDate <= targetDateStr;
+      return s.transferDate.startsWith(selectedYear);
+    }
+
+    return !s.bookDate || s.bookDate <= targetDateStr;
+  });
+
+  const hasFutureBookedSale = purchaseRecords.some(
+    s =>
+      s.stage !== 'cancelled' &&
+      s.status !== 'Cancelled' &&
+      (!s.cancelDate || s.cancelDate > targetDateStr) &&
+      Boolean(s.bookDate) &&
+      s.bookDate > targetDateStr
   );
 
   const plotSaleStatusLower = normLower(plot.sale_status);
@@ -428,6 +456,7 @@ export function classifyDashboardPlotBucket(params: {
     waitingSale ||
     (!isCanonical &&
       !transferPrior &&
+      !hasFutureBookedSale &&
       !canonicalOccupancy.isConflictOrUnknown &&
       ['booked', 'contracted', 'reserved'].includes(plotSaleStatusLower))
   ) {
@@ -441,7 +470,7 @@ export function classifyDashboardPlotBucket(params: {
     };
   }
 
-  if (transferPrior || (!isCanonical && plotSaleStatusLower === 'transferred')) {
+  if (transferPrior || (!isCanonical && !futureTransferSale && plotSaleStatusLower === 'transferred')) {
     return {
       bucket: 'priorTransferred',
       isPendingRental: false,
@@ -452,7 +481,17 @@ export function classifyDashboardPlotBucket(params: {
     };
   }
 
-  if (canonicalOccupancy.isAvailable) {
+  // If the only occupancy on this plot comes from a future purchase booking/transfer
+  // (bookDate > targetDateStr) with no conflict and no prior transfer/rental, the plot
+  // was still available (vacant) as of targetDateStr.
+  if (
+    canonicalOccupancy.isAvailable ||
+    (hasFutureBookedSale &&
+      !transferPrior &&
+      !canonicalOccupancy.isConflictOrUnknown &&
+      (canonicalOccupancy.status === 'purchase_booked' ||
+        canonicalOccupancy.status === 'purchase_transferred'))
+  ) {
     return {
       bucket: 'available',
       isPendingRental: false,

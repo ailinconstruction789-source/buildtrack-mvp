@@ -216,6 +216,7 @@ describe('Admin-only booking date editing', () => {
   it('allows Admin (and NOT non-admin) to edit booking dates inside Dashboard Bookings modal including cancelled bookings', async () => {
     // 1. Non-admin sees read-only dates in Bookings modal
     const { unmount } = render(<SalesDashboardExcelStyle isActive={true} isAdmin={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'มุมมองละเอียด' }));
     await waitFor(() => {
       expect(screen.getByText('ยอดลูกค้าจองสะสม')).toBeInTheDocument();
     });
@@ -230,6 +231,7 @@ describe('Admin-only booking date editing', () => {
 
     // 2. Admin sees editable booking date inputs for both active AND cancelled rows
     render(<SalesDashboardExcelStyle isActive={true} isAdmin={true} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'มุมมองละเอียด' }));
     await waitFor(() => {
       expect(screen.getByText('ยอดลูกค้าจองสะสม')).toBeInTheDocument();
     });

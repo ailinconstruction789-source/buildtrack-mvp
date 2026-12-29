@@ -43,6 +43,7 @@ import {
   type MobileSectionId,
 } from '@/lib/sales/dashboardLayoutOrder';
 import { appAlert } from '@/lib/ui/appDialog';
+import CeoExecutiveSummary, { formatThaiSnapshotDate } from './CeoExecutiveSummary';
 
 const getTodayDateStr = () => {
   const d = new Date();
@@ -93,6 +94,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
   const [layoutOrder, setLayoutOrder] = useState<DashboardLayoutState>(() =>
     loadDashboardLayout(cacheUserScope)
   );
+  const [summaryViewMode, setSummaryViewMode] = useState<'ceo' | 'detailed'>('ceo');
   const [isEditingLayout, setIsEditingLayout] = useState(false);
   const [dragState, setDragState] = useState<{
     group: 'mobile' | 'desktop_sections' | 'desktop_kpi' | 'desktop_right';
@@ -1537,7 +1539,9 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
         statusLabel = 'โอนสำเร็จ';
         statusTone = 'emerald';
       } else if (kind === 'waiting') {
-        const exp = getPlotExpectedTransferDate(plot);
+        const futureTransfer =
+          sale?.transferDate && sale.transferDate > targetDateStr ? sale.transferDate : null;
+        const exp = getPlotExpectedTransferDate(plot) || futureTransfer;
         dateLabel = exp ? 'คาดโอน' : 'จอง';
         dateValue = exp || sale?.bookDate || sale?.bookedAt?.split('T')[0] || matchedLead?.booking_date?.split('T')[0] || '-';
         statusLabel = 'รอโอน';
@@ -1570,9 +1574,14 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
         agentName,
         price,
         landOfficePrice,
+        appraisalPrice: Number(plot.appraisal || sale?.tdPrice || plot.land_appraisal_price || price || 0),
         monthlyRent,
         dateLabel,
         dateValue,
+        expectedTransferDate:
+          kind === 'waiting'
+            ? (getPlotExpectedTransferDate(plot) || (sale?.transferDate && sale.transferDate > targetDateStr ? sale.transferDate : null))
+            : null,
         statusLabel,
         statusTone,
         programKey: resolvedProg,
@@ -2332,7 +2341,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
     : metrics.rawValidRecords;
 
   return (
-    <div className="bg-[#f8fafc] h-full overflow-y-auto">
+    <div className={`${summaryViewMode === 'ceo' ? 'bg-[#f2f5fa]' : 'bg-[#f8fafc]'} h-full overflow-y-auto`}>
       <div className="max-w-[1600px] mx-auto p-4 md:p-6 lg:p-8 space-y-6">
         {metrics.unknownHistory && Object.values(metrics.unknownHistory).some(count => count > 0) && (
           <div role="note" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
@@ -2343,6 +2352,125 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
         )}
         
         {/* HEADER */}
+        {summaryViewMode === 'ceo' ? (
+          <div className="bg-white px-5 py-3.5 sm:px-6 sm:py-4 rounded-[18px] shadow-[0_3px_9px_rgba(20,53,98,0.03)] border border-[#dfe7f1] flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3.5">
+            <div className="flex items-center gap-3">
+              {/* AILIN House Mark */}
+              <div className="flex items-center gap-2.5">
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 36 34"
+                  className="w-8 h-8 text-[#154eb3] shrink-0"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M4 16L18 4L32 16" />
+                  <path d="M7 14V30H29V14" />
+                  <path d="M13 30V20H23V30" />
+                  <path d="M18 20V30" />
+                </svg>
+                <span className="text-xl sm:text-[22px] font-bold tracking-[0.22em] text-[#132c50] leading-none">
+                  AILIN
+                </span>
+              </div>
+              <span className="h-5 w-px bg-[#d6e0ee] shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[#5c718a] leading-tight">CEO Dashboard</div>
+                <h1 className="text-[11px] font-medium text-[#8394aa] truncate">
+                  Monthly Sale Report {selectedYear} • SOMSAMAI PROPERTY
+                </h1>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto lg:justify-end">
+              {/* Project Filter */}
+              <div className="flex items-center gap-1.5 bg-[#f4f7fc] py-1.5 px-3 rounded-xl border border-[#dce5f2]">
+                <Building2 className="w-3.5 h-3.5 text-[#154eb3] shrink-0" />
+                <select
+                  aria-label="เลือกโครงการ"
+                  value={selectedProjectFilter ?? ''}
+                  onChange={e => setSelectedProjectFilter(e.target.value || null)}
+                  className="bg-transparent border-none text-xs sm:text-sm font-bold text-[#132c50] focus:ring-0 cursor-pointer outline-none"
+                >
+                  <option value="">ทุกโครงการ</option>
+                  {(data.projects || []).filter((p: any) => !p.is_closed).map((p: any) => (
+                    <option key={p.name} value={p.name}>
+                      {p.name}{isExternalProject(p) ? ' 🏷️ (งานนอกโครงการ)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Date Picker */}
+              <div className="flex items-center gap-1.5 bg-[#f4f7fc] py-1.5 px-3 rounded-xl border border-[#dce5f2]">
+                <Calendar className="w-3.5 h-3.5 text-[#154eb3] shrink-0" />
+                <input
+                  type="date"
+                  value={selectedDateStr}
+                  onChange={e => {
+                    setUserSelectedDate(true);
+                    setSelectedDateStr(e.target.value);
+                  }}
+                  className="bg-transparent border-none text-xs sm:text-sm font-bold text-[#132c50] focus:ring-0 cursor-pointer outline-none"
+                />
+                <span className="hidden xl:inline text-xs font-semibold text-[#60728b] border-l border-[#d6e0ee] pl-2">
+                  {formatThaiSnapshotDate(selectedDateStr)}
+                </span>
+              </div>
+
+              {/* Background Sync Indicator & Manual Refresh */}
+              {cacheUserScope && (
+                <div className="flex items-center gap-1.5">
+                  {isRevalidating ? (
+                    <span className="px-2.5 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-[11px] font-bold flex items-center gap-1">
+                      <RefreshCw size={11} className="animate-spin" /> กำลังซิงค์...
+                    </span>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => setRetryRevision(n => n + 1)}
+                    disabled={isRevalidating}
+                    className="p-2 rounded-xl bg-[#f4f7fc] hover:bg-[#e7f0ff] border border-[#dce5f2] text-[#5c718a] hover:text-[#154eb3] transition-colors cursor-pointer disabled:opacity-50"
+                    title="รีเฟรชข้อมูลล่าสุดจากเซิร์ฟเวอร์"
+                    aria-label="รีเฟรชข้อมูลล่าสุดจากเซิร์ฟเวอร์"
+                  >
+                    <RefreshCw size={14} className={isRevalidating ? 'animate-spin text-blue-600' : ''} />
+                  </button>
+                </div>
+              )}
+
+              {/* Summary Mode Switcher: CEO vs Detailed */}
+              <div
+                role="group"
+                aria-label="สลับโหมดการแสดงผลสรุป"
+                className="inline-flex items-center bg-[#e3eaf5] p-1 rounded-xl gap-0.5"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSummaryViewMode('ceo');
+                    setIsEditingLayout(false);
+                  }}
+                  aria-pressed={true}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-white text-[#154eb3] shadow-xs transition-all cursor-pointer"
+                >
+                  มุมมองผู้บริหาร
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSummaryViewMode('detailed')}
+                  aria-pressed={false}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[#4c607a] hover:text-[#132c50] transition-all cursor-pointer"
+                >
+                  มุมมองละเอียด
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
         <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
           <div className="flex items-center gap-4">
             <div className="bg-blue-900 text-white w-12 h-12 flex items-center justify-center rounded-lg text-2xl font-bold font-serif shadow-inner">A</div>
@@ -2431,6 +2559,32 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
                 </button>
               </div>
             )}
+            {/* Summary Mode Switcher: CEO vs Detailed */}
+            <div
+              role="group"
+              aria-label="สลับโหมดการแสดงผลสรุป"
+              className="inline-flex items-center bg-[#e3eaf5] p-1 rounded-xl gap-0.5"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setSummaryViewMode('ceo');
+                  setIsEditingLayout(false);
+                }}
+                aria-pressed={false}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[#4c607a] hover:text-[#132c50] transition-all cursor-pointer"
+              >
+                มุมมองผู้บริหาร
+              </button>
+              <button
+                type="button"
+                onClick={() => setSummaryViewMode('detailed')}
+                aria-pressed={true}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-white text-[#154eb3] shadow-xs transition-all cursor-pointer"
+              >
+                มุมมองละเอียด
+              </button>
+            </div>
             {/* Customize Layout Toggle Button */}
             <button
               type="button"
@@ -2451,6 +2605,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
             </button>
           </div>
         </div>
+        )}
 
         {isEditingLayout && (
           <div className="bg-indigo-50/90 border border-indigo-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-xs">
@@ -4341,6 +4496,106 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
             );
           };
 
+          if (summaryViewMode === 'ceo') {
+            return (
+              <div className="space-y-6" data-dashboard-mode={isMobileViewport ? 'mobile' : 'desktop'} data-summary-mode="ceo">
+                <CeoExecutiveSummary
+                  selectedYear={selectedYear}
+                  selectedDateStr={selectedDateStr}
+                  selectedProjectFilter={selectedProjectFilter}
+                  activeProjects={metrics.activeProjects}
+                  sumYearTotalVal={metrics.sumYearTotalVal}
+                  sumYearTotalCnt={metrics.sumYearTotalCnt}
+                  sumYearTransCnt={metrics.sumYearTransCnt}
+                  sumYearTransVal={metrics.sumYearTransVal}
+                  sumYearTransAppraisal={metrics.sumYearTransAppraisal}
+                  sumYearWaitCnt={metrics.sumYearWaitCnt}
+                  sumYearWaitVal={metrics.sumYearWaitVal}
+                  sumYearWaitAppraisal={metrics.sumYearWaitAppraisal}
+                  sumRentedCnt={metrics.sumRentedCnt || 0}
+                  sumRentedVal={metrics.sumRentedVal || 0}
+                  sumAvailCnt={metrics.sumAvailCnt}
+                  sumAvailVal={metrics.sumAvailVal}
+                  sumYearSalesCnt={metrics.sumYearSalesCnt}
+                  sumYearSalesVal={metrics.sumYearSalesVal}
+                  sumYearSalesAppraisal={metrics.sumYearSalesAppraisal}
+                  ytdTransferredItems={metrics.ytdTransferredItems || []}
+                  ytdWaitingItems={metrics.ytdWaitingItems || []}
+                  ytdAvailableItems={metrics.ytdAvailableItems || []}
+                  ytdRentContractedItems={metrics.ytdRentContracted?.all || []}
+                  ytdRentPendingItems={metrics.ytdRentPending?.all || []}
+                  ytdAllHouseItems={metrics.ytdAllHouseItems || []}
+                  funnel={{
+                    selectedMonth,
+                    leadsAcc: metrics.leadsAcc,
+                    viewsAcc: metrics.viewsAcc,
+                    surveysAcc: metrics.surveysAcc,
+                    bookedAccCount: metrics.bookedAcc.length,
+                    bookedAccBuy: metrics.bookedAccBuy,
+                    bookedAccRent: metrics.bookedAccRent,
+                    cancelAccCount: metrics.cancelAcc.length,
+                    cancelAccSameYearCount: metrics.cancelAccSameYearCount,
+                    cancelAccCrossYearCount: metrics.cancelAccCrossYearCount,
+                    leadsAccList: metrics.leadsAccList || [],
+                    viewsAccList: metrics.viewsAccList || [],
+                    bookedAccItems: metrics.bookedAccItems || [],
+                    bookedAccBuyItems: metrics.bookedAccBuyItems || [],
+                    bookedAccRentItems: metrics.bookedAccRentItems || [],
+                    cancelAccItems: metrics.cancelAccItems || [],
+                    leadsMonth: metrics.leadsMonth || [],
+                    viewsMonth: metrics.viewsMonth || [],
+                    surveysMonth: metrics.surveysMonth,
+                    bookedMonthCount: metrics.bookedMonth.length,
+                    bookedMonthBuy: metrics.bookedMonthBuy,
+                    bookedMonthRent: metrics.bookedMonthRent,
+                    cancelMonthCount: metrics.cancelMonth.length,
+                    cancelMonthSameYearCount: metrics.cancelMonthSameYearCount,
+                    cancelMonthCrossYearCount: metrics.cancelMonthCrossYearCount,
+                    bookedMonthItems: metrics.bookedMonthItems || [],
+                    bookedMonthBuyItems: metrics.bookedMonthBuyItems || [],
+                    bookedMonthRentItems: metrics.bookedMonthRentItems || [],
+                    cancelMonthItems: metrics.cancelMonthItems || [],
+                    currentWeek: metrics.currentWeek,
+                    leadsWeek: metrics.leadsWeek || [],
+                    leadsPrevWeek: metrics.leadsPrevWeek || [],
+                    leadsWeekDiff: metrics.leadsWeekDiff,
+                    viewsWeek: metrics.viewsWeek || [],
+                    viewsPrevWeek: metrics.viewsPrevWeek || [],
+                    surveysWeek: metrics.surveysWeek,
+                    surveysPrevWeek: metrics.surveysPrevWeek,
+                    viewsWeekDiff: metrics.viewsWeekDiff,
+                  }}
+                  onOpenDrilldown={(type, title, subtitle, items) =>
+                    setDrilldownModal({
+                      isOpen: true,
+                      title,
+                      subtitle,
+                      type,
+                      items,
+                    })
+                  }
+                  onOpenPlotsDrilldown={(title, subtitle, items) =>
+                    setDrilldownModal({
+                      isOpen: true,
+                      title,
+                      subtitle,
+                      type: 'plots',
+                      items,
+                    })
+                  }
+                  onOpenTotalBreakdown={() => setShowTotalBreakdown(true)}
+                  cacheUserScope={cacheUserScope}
+                />
+                {projectChartSection}
+                {projectTableSection}
+                {agentPerformanceSection}
+                {cumulativeChartsSection}
+                {waitingDetailsSection}
+                {customerListSection}
+              </div>
+            );
+          }
+
           if (isMobileViewport) {
             const mobileNodeMap: Record<MobileSectionId, React.ReactNode> = {
               portfolio: portfolioCard,
@@ -4525,7 +4780,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
       </div>
 
       {showTotalBreakdown && (
-        <SalesOverlay className="fixed inset-0 z-[500] bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
+        <SalesOverlay className="fixed inset-0 z-[550] bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl shadow-2xl w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden animate-in fade-in zoom-in duration-200">
             <div className="p-6 border-b border-gray-100 flex justify-between items-center bg-gray-50/50 shrink-0">
               <div>
@@ -4595,7 +4850,7 @@ export default function SalesDashboardExcelStyle({ project, onViewDefects, isAct
 
       {/* DRILL-DOWN MODAL FOR LEADS, VISITS, BOOKINGS & PLOTS */}
       {drilldownModal.isOpen && (
-        <SalesOverlay className="fixed inset-0 z-[500] bg-black/50 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 lg:p-6 animate-in fade-in duration-150">
+        <SalesOverlay className="fixed inset-0 z-[550] bg-black/50 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 lg:p-6 animate-in fade-in duration-150">
           <div className="bg-white rounded-3xl shadow-2xl w-full max-w-7xl max-h-[88vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-150 border border-slate-200">
             {/* Modal Header */}
             <div className="p-5 sm:p-6 border-b border-gray-100 flex items-start justify-between gap-4 bg-slate-50/70 shrink-0">
